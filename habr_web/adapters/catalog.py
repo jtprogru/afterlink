@@ -5,7 +5,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..catalog import plan_merge
-from ..ports import Article, Artifact, Conflict, Record, Report, StorageError
+from ..ports import Article, Artifact, ArtifactStore, Conflict, Record, Report, StorageError
+from ..processing import ProcessingError, extract_body
 from .db import connect
 
 HAS_ERROR = """error IS NOT NULL OR (
@@ -15,6 +16,8 @@ HAS_ERROR = """error IS NOT NULL OR (
 
 def read_article(row: sqlite3.Row) -> Article:
     try:
+        # Backups made before schema 3 have no publication or availability fields.
+        extra = dict(row)
         record = Record(
             row["id"],
             row["url"],
@@ -23,6 +26,9 @@ def read_article(row: sqlite3.Row) -> Article:
             row["published_at"],
             tuple(json.loads(row["hubs"])) if row["hubs"] else None,
             row["page"],
+            tuple(json.loads(row["labels"])) if extra.get("labels") else None,
+            extra.get("complexity"),
+            extra.get("modified_at"),
         )
         return Article(
             record,
@@ -34,9 +40,36 @@ def read_article(row: sqlite3.Row) -> Article:
             Artifact(**json.loads(row["md"])) if row["md"] else None,
             row["error"],
             row["updated_at"],
+            extra.get("checked_at"),
+            extra.get("unavailable_since"),
+            extra.get("check_error"),
         )
     except (TypeError, ValueError) as exc:
         raise StorageError("Ошибка в данных статьи") from exc
+
+
+def save_publication(conn: sqlite3.Connection, record: Record) -> None:
+    conn.execute(
+        "UPDATE articles SET labels=?, complexity=?, modified_at=? WHERE id=?",
+        (
+            json.dumps(record.labels) if record.labels else None,
+            record.complexity,
+            record.modified_at,
+            record.id,
+        ),
+    )
+
+
+def backfill_publications(conn: sqlite3.Connection, files: ArtifactStore) -> None:
+    for row in conn.execute("SELECT * FROM articles WHERE html IS NOT NULL").fetchall():
+        article = read_article(row)
+        assert article.html
+        try:
+            record, _ = extract_body(article.record, files.open(article.html.key))
+        except ProcessingError, RecursionError:
+            # Older archives can contain pages with unsupported markup.
+            continue
+        save_publication(conn, record)
 
 
 def _get(conn: sqlite3.Connection, article_id: int) -> Article | None:
@@ -89,6 +122,8 @@ class Catalog:
                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (*values, record.url, seq, batch, source, now),
                     )
+                if record.labels or record.complexity or record.modified_at is not None:
+                    save_publication(conn, record)
             return report
 
     def list_page(self, page: int, limit: int = 30, *, status: str = "total") -> list[Article]:

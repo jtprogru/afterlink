@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .adapters import db
-from .adapters.catalog import Catalog
+from .adapters.catalog import Catalog, backfill_publications
 from .adapters.files import Files
 from .catalog import parse_url, plan_merge
 from .imports import MAX_BYTES, parse_snapshot
@@ -169,6 +169,8 @@ def _transfer(
                     )
                 )
         catalog.import_snapshot(updates)
+        with db.connect(stage, write=True) as conn:
+            backfill_publications(conn, files)
         if catalog.summary() != dict(counts):
             raise StorageError("Не совпали счётчики каталога")
         if (stage / "source.json").read_bytes() != data:

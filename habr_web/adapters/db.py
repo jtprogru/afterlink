@@ -61,7 +61,15 @@ CREATE TABLE articles (
 );
 CREATE INDEX display_order ON articles(display_batch DESC, seq);
 """
-VERSION = 2
+PUBLICATIONS = """
+ALTER TABLE articles ADD COLUMN labels TEXT;
+ALTER TABLE articles ADD COLUMN complexity TEXT;
+ALTER TABLE articles ADD COLUMN modified_at REAL;
+ALTER TABLE articles ADD COLUMN checked_at REAL;
+ALTER TABLE articles ADD COLUMN unavailable_since REAL;
+ALTER TABLE articles ADD COLUMN check_error TEXT;
+"""
+VERSION = 3
 
 
 def _queue_schema() -> str:
@@ -77,16 +85,18 @@ def _schema(conn: sqlite3.Connection) -> dict[str, str]:
 def _version(conn: sqlite3.Connection) -> int:
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     with closing(sqlite3.connect(":memory:")) as reference:
-        if version in (1, VERSION):
+        if version >= 1:
             reference.executescript(ARTICLES)
-        if version == VERSION:
+        if version >= 2:
             reference.executescript(_queue_schema())
-        if version not in (0, 1, VERSION) or _schema(conn) != _schema(reference):
+        if version >= 3:
+            reference.executescript(PUBLICATIONS)
+        if not 0 <= version <= VERSION or _schema(conn) != _schema(reference):
             raise StorageError(f"Неизвестная схема (версия {version}). Проверьте make habr-migrate")
     return version
 
 
-def _backup(root: Path) -> Path:
+def _backup(root: Path, version: int) -> Path:
     from .catalog import read_article
     from .files import Files
 
@@ -99,7 +109,10 @@ def _backup(root: Path) -> Path:
         stage = Path(tmp)
         with connect(root) as src, closing(sqlite3.connect(stage / "db.sqlite3")) as dest:
             src.backup(dest)
-            if dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or _version(dest) != 1:
+            if (
+                dest.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+                or _version(dest) != version
+            ):
                 raise StorageError("Не удалось проверить резервную копию БД")
         if target.exists():
             shutil.copytree(target, stage / "target", symlinks=True)
@@ -114,7 +127,7 @@ def _backup(root: Path) -> Path:
                 for artifact in (article.html, article.md):
                     if artifact and files.inspect(artifact.key) != artifact:
                         raise StorageError(f"Повреждён файл статьи №{article.record.id}")
-        return stage.rename(backups / f"v1-{stage.name}")
+        return stage.rename(backups / f"v{version}-{stage.name}")
 
 
 def initialize(root: Path, *, create: bool = True) -> None:
@@ -127,13 +140,23 @@ def _prepare(root: Path, *, create: bool, migrate: bool) -> None:
             root.mkdir(exist_ok=True, parents=True)
         with _transaction(root, "rwc" if create else "ro") as conn:
             version = _version(conn)
-            if version == 0 and create or version == 1 and migrate:
-                if version == 1:
-                    print(f"Резервная копия: {_backup(root)}")
-                initial = ARTICLES if version == 0 else ""
-                conn.executescript(initial + _queue_schema() + f"PRAGMA user_version = {VERSION};")
-            elif version != VERSION:
+            if version == VERSION:
+                return
+            if not create or (version and not migrate):
                 raise StorageError(f"Схема версии {version}. Выполните make habr-migrate")
+            if version:
+                print(f"Резервная копия: {_backup(root, version)}")
+            if version == 0:
+                conn.executescript(ARTICLES)
+            if version < 2:
+                conn.executescript(_queue_schema())
+            conn.executescript(PUBLICATIONS)
+            if version:
+                from .catalog import backfill_publications
+                from .files import Files
+
+                backfill_publications(conn, Files(root))
+            conn.execute(f"PRAGMA user_version = {VERSION}")
     except OSError as exc:
         raise StorageError("Ошибка доступа к каталогу. Проверьте make habr-migrate") from exc
 
@@ -151,7 +174,7 @@ def main() -> None:
             with connect(root) as conn:
                 version = _version(conn)
         step = (
-            "обновлений нет" if version == VERSION else f"{version} → {VERSION}: каталог и очередь"
+            "обновлений нет" if version == VERSION else f"{version} → {VERSION}: метаданные статей"
         )
         print(f"Версия схемы: {version}; {step}")
     except StorageError as exc:

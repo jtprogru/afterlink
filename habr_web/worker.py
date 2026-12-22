@@ -189,7 +189,7 @@ class Worker:
                 if self.files.inspect(html.key) != html:
                     raise StorageError("Ошибка проверки HTML")
             if not images_only:
-                job = self.jobs.checkpoint(job, "convert", self.clock(), html=html)
+                job = self.jobs.checkpoint(job, "convert", self.clock(), html=html, details=details)
                 log.info("%s Конвертация HTML в Markdown через Pandoc", context)
                 markdown = convert(markdown_source(details, body))
             warning = None

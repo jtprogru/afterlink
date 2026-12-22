@@ -2,12 +2,12 @@ import json
 import secrets
 import sqlite3
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..catalog import merge_record
 from ..ports import Artifact, Conflict, Job, Record, StorageError
-from .catalog import read_article
+from .catalog import read_article, save_publication
 from .db import connect
 
 SCHEMA = """
@@ -191,6 +191,7 @@ class Jobs:
         now: float,
         *,
         html: Artifact | None = None,
+        details: Record | None = None,
         attempt: bool = False,
     ) -> Job:
         with connect(self.root, write=True) as db:
@@ -205,11 +206,15 @@ class Jobs:
                 data,
             )
             if html:
-                db.execute(
+                inserted = db.execute(
                     """UPDATE articles SET html=?,status='html',updated_at=?
                     WHERE id=? AND html IS NULL AND md IS NULL""",
                     (data, now, job.article_id),
                 )
+                if inserted.rowcount and details is not None:
+                    if details.id != job.article_id:
+                        raise Conflict("Статья не соответствует заданию")
+                    save_publication(db, details)
             return saved
 
     def finish_images(self, job: Job, now: float, warning: str | None) -> None:
@@ -247,7 +252,12 @@ class Jobs:
             )
             row = db.execute("SELECT * FROM articles WHERE id=?", (job.article_id,)).fetchone()
             previous = read_article(row)
-            merged, _ = merge_record(previous.record, record)
+            if job.mode == "refresh":
+                # A verified new edition takes precedence over the old snapshot, not its URL.
+                merged, _ = merge_record(replace(record, url=previous.record.url), previous.record)
+            else:
+                merged, _ = merge_record(previous.record, record)
+            save_publication(db, record)
             if previous.md or previous.error or (previous.html and previous.html != html):
                 db.execute(
                     """INSERT INTO archive_versions

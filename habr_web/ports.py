@@ -46,6 +46,9 @@ class Article:
     md: Artifact | None = None
     error: str | None = None
     updated_at: float = 0.0
+    checked_at: float | None = None
+    unavailable_since: float | None = None
+    check_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +110,7 @@ class JobStore(Protocol):
         now: float,
         *,
         html: Artifact | None = None,
+        details: Record | None = None,
         attempt: bool = False,
     ) -> Job: ...
     def complete(
