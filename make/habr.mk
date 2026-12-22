@@ -12,7 +12,7 @@ habr-run: ## Запустить веб-приложение на 127.0.0.1
 	uv run --locked python -m habr_web
 
 .PHONY: habr-worker habr-worker-once habr-schedule habr-db-status habr-migrate
-.PHONY: habr-verify
+.PHONY: habr-import-preview habr-import habr-verify
 habr-worker: ## Обрабатывать очередь (нужен Pandoc)
 	uv run --locked python -m habr_web.worker
 
@@ -27,6 +27,12 @@ habr-db-status: ## Проверить версию схемы без измен�
 
 habr-migrate: ## Создать БД или обновить схему с резервированием
 	uv run --locked python -m habr_web.adapters.db migrate
+
+habr-import-preview: ## Проверить перенос старого архива без записи в цель
+	uv run --locked python -m habr_web.legacy preview
+
+habr-import: ## Перенести архив HABR_LEGACY_DIR в пустой HABR_DATA_DIR
+	uv run --locked python -m habr_web.legacy import
 
 habr-verify: ## Сверить размеры и контрольные суммы файлов архива
 	uv run --locked python -m habr_web.verify
