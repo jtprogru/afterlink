@@ -289,7 +289,10 @@ def test_c09_post_protection_and_escaping(client):
     assert client.post("/imports/confirm", data=fields).status_code == 303
     for path in ["/", "/articles/1"]:
         page = html(client.get(path))
-        assert payload in page.text and not page.find("script")
+        assert payload in page.text
+        scripts = page.find_all("script")
+        assert len(scripts) == 1 and scripts[0]["src"] == "/static/live.js"
+        assert not scripts[0].text
 
 
 def test_c04_restart(client, tmp_path):

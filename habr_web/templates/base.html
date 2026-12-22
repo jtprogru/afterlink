@@ -18,9 +18,23 @@
   } %}
   <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
 {%- endmacro %}
+{% macro refresh() %}
+  {% if live %}
+    <div class="refresh" hidden>
+      <label for="interval">Авто<span class="long">обновление</span></label>
+      <select id="interval">
+        <option value="5">5 с</option><option value="15">15 с</option>
+        <option value="30">30 с</option><option value="60">1 мин</option>
+        <option value="0">Выкл.</option>
+      </select>
+      <button type="button" class="secondary" id="sync" aria-label="Обновить сейчас" title="Обновить сейчас">{{ icon('sync') }}</button>
+    </div>
+  {% endif %}
+{% endmacro %}
 {% macro metric(label, number, glyph, tone) %}
   <div class="{{ tone }}"><dt>{{ icon(glyph) }}{{ label }}</dt><dd>{{ number }}</dd></div>
 {% endmacro %}
+{% set live = last_seen is defined and request.method == 'GET' %}
 {% set recent = last_seen is defined and last_seen is not none and now - last_seen < 30 %}
 <!doctype html>
 <html lang="ru">
@@ -29,6 +43,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Закладки Хабра{% endblock %}</title>
     <link rel="stylesheet" href="/static/style.css">
+    {% if live %}<script defer src="/static/live.js"></script>{% endif %}
   </head>
   <body>
     <header class="top">
@@ -46,7 +61,7 @@
         </nav>
         {% if last_seen is defined %}
           <a class="signal" href="/processing">
-            <span id="worker" title="Последний сигнал: {{ last_seen|timestamp if last_seen is not none else 'нет данных' }}" class="{{ 'online' if recent }}">
+            <span id="worker" data-live title="Последний сигнал: {{ last_seen|timestamp if last_seen is not none else 'нет данных' }}" class="{{ 'online' if recent }}">
               {% if recent %}<span><span class="long">Обработчик </span>активен</span>{% else %}Нет сигнала{% endif %}
             </span>
           </a>
@@ -54,6 +69,7 @@
       </div>
     </header>
     <main class="wrap">
+      {% if live %}<div id="notice" role="status" class="sr"></div>{% endif %}
       {% block content %}{% endblock %}
     </main>
   </body>

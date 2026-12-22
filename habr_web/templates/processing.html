@@ -2,14 +2,14 @@
 {% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 {% block title %}Обработка · Закладки Хабра{% endblock %}
 {% block content %}
-  <div class="heading"><h1>Обработка</h1></div>
-  <div id="activity">
+  <div class="heading"><h1>Обработка</h1>{{ refresh() }}</div>
+  <div id="activity" data-live>
     <dl class="stats">
       {% for key, label, glyph in [('queued','В очереди','clock'), ('running','В работе','pulse'), ('retry_wait','Ждут повтора','sync'), ('succeeded','Выполнено','check'), ('failed','Ошибки','error'), ('cancelled','Отменено','stop')] %}
         {{ metric(label, counts[key], glyph, key) }}
       {% endfor %}
     </dl>
-    <span class="sr">В очереди: {{ counts.queued }}. В работе: {{ counts.running }}. Ожидают повтора: {{ counts.retry_wait }}. Выполнено: {{ counts.succeeded }}. Ошибок: {{ counts.failed }}.</span>
+    <span class="sr" data-announce>В очереди: {{ counts.queued }}. В работе: {{ counts.running }}. Ожидают повтора: {{ counts.retry_wait }}. Выполнено: {{ counts.succeeded }}. Ошибок: {{ counts.failed }}.</span>
     <div class="activity {{ 'stale' if not recent and (counts.running or counts.queued or counts.retry_wait) }}">
       {% for id in running %}<div>Активная статья: <a id="running-{{ id }}" href="/articles/{{ id }}">№{{ id }}</a></div>{% endfor %}
       {% if next_retry %}<div>Ближайшая попытка: {{ next_retry|timestamp }}.</div>{% endif %}
@@ -41,7 +41,8 @@
           <button>Обработать ожидающие ({{ preview.ids|length }})</button>
         </form>
       {% endif %}
-      <div id="retries">
+      <p class="hint" id="recalculate" hidden>Данные изменились. Нажмите «Рассчитать», чтобы обновить состав партии.</p>
+      <div id="retries" data-live>
         {% if preview.failed %}
           <form method="post" action="/processing/batches">
             {{ token() }}
@@ -56,7 +57,7 @@
     </section>
     <section class="panel">
       <h2>{{ icon('clock') }} Расписание</h2>
-      <div id="schedule">
+      <div id="schedule" data-live>
         {% if schedule %}
           <p>Каждые {{ schedule.period }} мин, до {{ schedule.cap }} статей. Ближайший запуск: {{ schedule.local_time }} ({{ schedule.zone }}).</p>
           <form method="post" action="/processing/schedule/disable">
@@ -87,7 +88,7 @@
     </section>
   </div>
   <h2>Партии</h2>
-  <div id="batches">
+  <div id="batches" data-live>
     {% for batch in history.values() %}
       {% set totals = batch.counts %}
       {% set finished = totals.succeeded + totals.failed + totals.cancelled %}
@@ -117,7 +118,7 @@
       </section>
     {% else %}<p class="panel hint">Партий ещё нет.</p>{% endfor %}
   </div>
-  <div id="runs">
+  <div id="runs" data-live>
     {% if runs %}
       <h3>Журнал запусков</h3>
       <ul>

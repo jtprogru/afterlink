@@ -1,0 +1,99 @@
+const interval = document.querySelector('#interval');
+const sync = document.querySelector('#sync');
+const notice = document.querySelector('#notice');
+let timer;
+let pending;
+
+function schedule() {
+  clearTimeout(timer);
+  if (!document.hidden && Number(interval.value) && !pending) {
+    timer = setTimeout(() => refresh(), Number(interval.value) * 1000);
+  }
+}
+
+function update(page, manual) {
+  const announcement = document.querySelector('[data-announce]')?.textContent;
+  const worker = document.querySelector('#worker').textContent.trim();
+  const focused = document.activeElement.id;
+  const regions = [...document.querySelectorAll('[data-live]')];
+  if (regions.some(region => !page.getElementById(region.id))) throw Error('Incomplete page');
+
+  // Keep the reviewed batch and its confirmation together, even if new articles arrive.
+  const recalculate = document.querySelector('#recalculate');
+  if (recalculate) {
+    recalculate.hidden = document.querySelector('[name=expected]')?.value ===
+                         page.querySelector('[name=expected]')?.value;
+  }
+  for (const region of regions) {
+    const next = page.getElementById(region.id);
+    // A schedule preview includes a changing timestamp. Don't reset the user's edits.
+    if (region.querySelector('.schedule-form') && next.querySelector('.schedule-form')) continue;
+    for (const item of region.querySelectorAll('details[open], input:checked')) {
+      const copy = page.getElementById(item.id);
+      if (!copy) continue;
+      if (item.matches('details')) copy.open = true;
+      else copy.checked = true;
+    }
+    if (!region.isEqualNode(next)) region.replaceWith(next);
+  }
+  document.title = page.title;
+  if (focused && document.activeElement === document.body) {
+    document.getElementById(focused)?.focus({ preventScroll: true });
+  }
+  const status = document.querySelector('[data-announce]')?.textContent;
+  notice.className = 'sr';
+  const signal = document.querySelector('#worker').textContent.trim();
+  if (status && status !== announcement) notice.textContent = status;
+  else if (worker !== signal) notice.textContent = signal;
+  else if (manual || notice.dataset.error) notice.textContent = 'Данные обновлены';
+  delete notice.dataset.error;
+  sync.title = `Обновлено в ${new Date().toLocaleTimeString('ru')}`;
+}
+
+async function refresh(manual = false) {
+  if (pending || document.hidden) return;
+  clearTimeout(timer);
+  pending = new AbortController();
+  const timeout = setTimeout(() => pending.abort(), 15000);
+  sync.setAttribute('aria-busy', 'true');
+  try {
+    const response = await fetch(location.href, {
+      signal: pending.signal,
+      mode: 'same-origin',
+    });
+    if (!response.ok) throw Error(response.status);
+    const html = await response.text();
+    if (pending.signal.aborted) return;
+    update(new DOMParser().parseFromString(html, 'text/html'), manual);
+  } catch {
+    if (!document.hidden && (manual || Number(interval.value)) && !notice.dataset.error) {
+      notice.dataset.error = 'true';
+      notice.className = 'stale';
+      notice.textContent = 'Не удалось обновить данные. Показаны последние доступные сведения.';
+    }
+  } finally {
+    clearTimeout(timeout);
+    pending = null;
+    sync.removeAttribute('aria-busy');
+    schedule();
+  }
+}
+
+try {
+  const saved = localStorage.getItem('refreshInterval');
+  if ([...interval.options].some(option => option.value === saved)) interval.value = saved;
+} catch { /* Storage is optional. */ }
+interval.closest('.refresh').hidden = false;
+interval.addEventListener('change', () => {
+  try { localStorage.setItem('refreshInterval', interval.value); } catch { /* Session only. */ }
+  if (!Number(interval.value)) pending?.abort();
+  schedule();
+});
+sync.addEventListener('click', () => refresh(true));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(timer);
+    pending?.abort();
+  } else if (Number(interval.value)) refresh();
+});
+schedule();

@@ -130,7 +130,7 @@ class LocalOnly:
                         (
                             b"content-security-policy",
                             b"default-src 'none'; style-src 'self'; img-src 'self'; "
-                            b"base-uri 'none'; "
+                            b"script-src 'self'; connect-src 'self'; base-uri 'none'; "
                             b"form-action 'self'; frame-ancestors 'none'",
                         ),
                         (b"x-content-type-options", b"nosniff"),
