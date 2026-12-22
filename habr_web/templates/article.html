@@ -1,17 +1,18 @@
 {% extends "base.html" %}
 {% set record = article.record %}
 {% set state = 'paused' if paused else job.state if job else '' %}
-{% block title %}{{ record.title or 'Статья №' ~ record.id }} · Закладки Хабра{% endblock %}
+{% set page_title = record.title or 'Статья №' ~ record.id %}
+{% set back_url = '/' ~ catalog_query ~ ('#articles' if catalog_query else '') %}
+{% set back_label = 'В каталог' %}
 {% block content %}
-  <div class="heading"><a class="back" href="/{{ catalog_query }}{% if catalog_query %}#articles{% endif %}">{{ icon('back') }} В каталог</a>{{ refresh() }}</div>
   {% if duplicate %}<p role="status">Уже в коллекции</p>{% endif %}
   <div id="article" data-live>
-    <h1>{{ record.title or 'Статья №' ~ record.id }}</h1>
-    <p class="row">
+    <h1>{{ page_title }}</h1>
+    <div class="metadata row">
       <span class="badge {{ article.status }}">{{ archive_states[article.status] }}</span>
       {% if article.html and 'html' not in bad %}<a class="button" id="read" href="/articles/{{ record.id }}/read{{ catalog_query }}">{{ icon('book') }} Читать</a>{% endif %}
       <a id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a>
-    </p>
+    </div>
     <div class="columns">
       <section class="panel job {{ state }}">
         <div class="row"><h2>{{ icon('pulse') }} Обработка</h2>
@@ -50,7 +51,7 @@
         {% endfor %}
       </section>
       <section class="panel">
-        <h2>О статье</h2>
+        <h2>{{ icon('file') }} О статье</h2>
         <dl class="facts">
           <dt>ID</dt><dd>{{ record.id }}</dd>
           <dt>Автор</dt><dd>{{ record.author or '—' }}</dd>

@@ -1,62 +1,72 @@
 {% extends "base.html" %}
-{% block title %}Импорт JSON · Закладки Хабра{% endblock %}
+{% set page_title = 'Импорт JSON' %}
 {% block content %}
-  <h1>Импорт JSON</h1>
   {% if report %}
-  <section class="panel">
-    <h2>{{ 'План изменений' if token else 'Итоги импорта' }}</h2>
-    <p>Всего строк: {{ count }}</p>
-    <ul>
-      <li>Добавлено: {{ report.added }}</li>
-      <li>Дополнено: {{ report.enriched }}</li>
-      <li>Без изменений: {{ report.unchanged }}</li>
-      <li>Повторов: {{ report.duplicates }}</li>
-    </ul>
-    {% if duplicates %}<p>Повторные строки: {{ duplicates|join(", ") }}</p>{% endif %}
-    {% if report.warnings %}
-      <h3>Предупреждения</h3>
-      <ul>{% for warning in report.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
-    {% endif %}
-  </section>
+    <section class="panel">
+      <h2>{{ icon('list') }} {{ 'План изменений' if token else 'Итоги импорта' }}</h2>
+      <ul class="row totals">
+        <li>Всего строк: {{ count }}</li>
+        <li>Добавлено: {{ report.added }}</li>
+        <li>Дополнено: {{ report.enriched }}</li>
+        <li>Без изменений: {{ report.unchanged }}</li>
+        <li>Повторов: {{ report.duplicates }}</li>
+      </ul>
+      {% if duplicates %}<p>Повторные строки: {{ duplicates|join(", ") }}</p>{% endif %}
+      {% if report.warnings %}
+        <h3>Предупреждения</h3>
+        <ul>{% for warning in report.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+      {% endif %}
+    </section>
   {% endif %}
   {% if token %}
-    <div class="scroll" tabindex="0" role="region" aria-label="Предпросмотр импорта">
-      <table>
-        <caption>Предпросмотр первых {{ records|length }} строк</caption>
-        <thead><tr><th>ID</th><th>Заголовок</th><th>Автор</th><th>Публикация</th><th>Хабы</th><th>Страница</th></tr></thead>
-        <tbody>
-          {% for record in records %}
-            <tr>
-              <td>{{ record.id }}</td><td>{{ record.title }}</td><td>{{ record.author }}</td>
-              <td>{{ record.published_at }}</td><td>{{ record.hubs|join(', ') or '—' }}</td><td>{{ record.page }}</td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <p>Каталог пока не изменён. Подтвердите импорт в течение 10 минут.</p>
-    <form method="post" action="/imports/confirm">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="token" value="{{ token }}">
-      <button>Подтвердить импорт</button>
-      <button formaction="/imports/cancel">Отменить</button>
-    </form>
-  {% else %}
-    <section class="panel">
-      <h2>{{ icon('upload') }} Загрузить закладки</h2>
-      {% if error %}<p role="alert" id="file-error">{{ error }}</p>{% endif %}
-      <p>Выберите выгрузку в UTF-8: не более 5 МиБ и 10 000 записей.</p>
-      <form method="post" action="/imports/preview" enctype="multipart/form-data" class="upload">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <label for="file">Файл JSON</label>
-        <input type="file" id="file" name="file" accept=".json,application/json" required {% if error %}aria-describedby="file-error"{% endif %}>
-        <button>Предпросмотр</button>
-      </form>
-      <form method="post" action="/imports/preview">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="source" value="source.json">
-        <button class="secondary">Открыть локальный source.json</button>
-      </form>
+    <section class="surface">
+      <div class="toolbar"><h2 id="preview">Предпросмотр первых {{ records|length }} строк</h2></div>
+      <div class="scroll" tabindex="0" role="region" aria-labelledby="preview">
+        <table aria-labelledby="preview">
+          <thead><tr><th>ID</th><th>Заголовок</th><th>Автор</th><th>Публикация</th><th>Хабы</th><th>Страница</th></tr></thead>
+          <tbody>
+            {% for record in records %}
+              <tr>
+                <td>{{ record.id }}</td><td>{{ record.title }}</td><td>{{ record.author }}</td>
+                <td>{{ record.published_at }}</td><td>{{ record.hubs|join(', ') or '—' }}</td><td>{{ record.page }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="toolbar">
+        <span>Каталог пока не изменён. Подтвердите импорт в течение 10 минут.</span>
+        <form method="post" action="/imports/confirm">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="token" value="{{ token }}">
+          <button>Подтвердить импорт</button>
+          <button class="secondary" formaction="/imports/cancel">Отменить</button>
+        </form>
+      </div>
     </section>
+  {% else %}
+    {% if error %}<p role="alert" id="file-error">{{ error }}</p>{% endif %}
+    <div class="columns">
+      <section class="panel">
+        <h2>{{ icon('upload') }} Загрузить закладки</h2>
+        <p>Выберите выгрузку в UTF-8: не более 5 МиБ и 10 000 записей.</p>
+        <form method="post" action="/imports/preview" enctype="multipart/form-data" class="upload">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label for="file">Файл JSON</label>
+          <input type="file" id="file" name="file" accept=".json,application/json" required {% if error %}aria-describedby="file-error"{% endif %}>
+          <button>Предпросмотр</button>
+        </form>
+      </section>
+      <section class="panel">
+        <h2>{{ icon('file') }} Локальный файл</h2>
+        <p>Если выгрузка уже лежит в каталоге данных приложения, откройте <code>source.json</code> без загрузки.</p>
+        <form method="post" action="/imports/preview">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="source" value="source.json">
+          <button class="secondary">Открыть локальный source.json</button>
+        </form>
+        <p class="hint">В обоих случаях вы увидите план изменений до записи в каталог.</p>
+      </section>
+    </div>
   {% endif %}
 {% endblock %}

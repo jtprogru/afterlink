@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{% set page_title = heading %}
 {% block content %}
-  <h1>{{ heading }}</h1>
-  <p role="alert">{{ detail }}</p>
-  <a href="/">Вернуться в каталог</a>
+  <section class="panel">
+    <p role="alert">{{ detail }}</p>
+    <a class="button secondary" href="/">{{ icon('back') }} Вернуться в каталог</a>
+  </section>
 {% endblock %}

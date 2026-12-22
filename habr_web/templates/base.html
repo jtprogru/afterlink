@@ -19,19 +19,6 @@
   } %}
   <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
 {%- endmacro %}
-{% macro refresh() %}
-  {% if live %}
-    <div class="refresh" hidden>
-      <label for="interval">Авто<span class="long">обновление</span></label>
-      <select id="interval">
-        <option value="5">5 с</option><option value="15">15 с</option>
-        <option value="30">30 с</option><option value="60">1 мин</option>
-        <option value="0">Выкл.</option>
-      </select>
-      <button type="button" class="secondary" id="sync" aria-label="Обновить сейчас" title="Обновить сейчас">{{ icon('sync') }}</button>
-    </div>
-  {% endif %}
-{% endmacro %}
 {% macro metric(label, number, glyph, tone, href='') %}
   <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a href="{{ href }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd>{{ number }}</dd></div>
 {% endmacro %}
@@ -42,11 +29,12 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}Закладки Хабра{% endblock %}</title>
+    <title>{{ page_title }} · Закладки Хабра</title>
     <link rel="stylesheet" href="/static/style.css">
     {% if live %}<script defer src="/static/live.js"></script>{% endif %}
   </head>
   <body>
+    <a class="skip" href="#main">К содержимому</a>
     <header class="top">
       <div class="wrap">
         <a class="brand" href="/">
@@ -69,7 +57,25 @@
         {% endif %}
       </div>
     </header>
-    <main class="wrap">
+    <main class="wrap" id="main">
+      <header class="heading">
+        {% if back_url %}
+          <a class="button secondary" href="{{ back_url }}">{{ icon('back') }} {{ back_label }}</a>
+        {% else %}
+          <h1>{{ page_title }}</h1>
+        {% endif %}
+        {% if live %}
+          <div class="refresh" hidden>
+            <label for="interval">Авто<span class="long">обновление</span></label>
+            <select id="interval">
+              <option value="5">5 с</option><option value="15">15 с</option>
+              <option value="30">30 с</option><option value="60">1 мин</option>
+              <option value="0">Выкл.</option>
+            </select>
+            <button type="button" class="secondary" id="sync" aria-label="Обновить сейчас" title="Обновить сейчас">{{ icon('sync') }}</button>
+          </div>
+        {% endif %}
+      </header>
       {% if live %}<div id="notice" role="status" class="sr"></div>{% endif %}
       {% block content %}{% endblock %}
     </main>

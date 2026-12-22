@@ -1,9 +1,8 @@
 {% extends "base.html" %}
 {% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
-{% block title %}Обработка · Закладки Хабра{% endblock %}
+{% set page_title = 'Обработка' %}
 {% block content %}
-  <div class="heading"><h1>Обработка</h1>{{ refresh() }}</div>
-  <div id="activity" data-live>
+  <div id="activity" class="surface" data-live>
     <dl class="stats">
       {% for key, label, glyph in [('queued','В очереди','clock'), ('running','В работе','pulse'), ('retry_wait','Ждут повтора','sync'), ('succeeded','Выполнено','check'), ('failed','Ошибки','error'), ('cancelled','Отменено','stop')] %}
         {{ metric(label, counts[key], glyph, key) }}
@@ -21,7 +20,7 @@
   <div class="columns">
     <section class="panel">
       <h2>{{ icon('plus') }} Новая партия</h2>
-      <form method="get" action="/processing">
+      <form method="get" action="/processing" class="limit-form">
         <label for="limit">Первые N (пусто — все ожидающие)</label>
         <input id="limit" type="number" min="1" name="limit" value="{{ limit }}">
         <button class="secondary">Рассчитать</button>
@@ -120,8 +119,8 @@
   </div>
   <div id="runs" data-live>
     {% if runs %}
-      <h3>Журнал запусков</h3>
-      <ul>
+      <h2>Журнал запусков</h2>
+      <ul class="panel runs">
         {% for run in runs %}
           <li>{{ run.run_at|timestamp }} (план: {{ run.scheduled_at|timestamp }}) · {{ run.message }}
             {% if run.batch_id %}

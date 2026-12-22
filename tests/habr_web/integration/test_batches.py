@@ -318,7 +318,7 @@ def test_schedule_page(tmp_path):
     assert "Расписание выключено" in page
     assert "Запуск по расписанию" in page
     journal = (
-        BeautifulSoup(page, "html.parser").find("h3", string="Журнал запусков").find_next("ul")
+        BeautifulSoup(page, "html.parser").find("h2", string="Журнал запусков").find_next("ul")
     )
     assert "Поступления: 2–2" in journal.text and "Ошибок: 1" in journal.text
     assert "Задание №1" in page and "Статья №24" in page and "Партия №1" in page
