@@ -53,11 +53,12 @@ class Address:
         return (1 << 62) | (int.from_bytes(digest[:8]) >> 2)
 
     def same_article(self, url: str) -> str:
-        host, path = split_url(url)
-        parsed = self.source.parse(host, path)
-        if not parsed or parsed[0] != self.key:
+        from . import resolve
+
+        other = resolve(url)
+        if other.source is not self.source or other.key != self.key:
             raise ValueError("Другой источник или ID статьи")
-        return f"https://{host}{parsed[1]}"
+        return other.url
 
     def verify(self, page: BeautifulSoup, ids: tuple[str, ...] = ()) -> None:
         links = page.select('link[rel=canonical][href], meta[property="og:url"][content]')
