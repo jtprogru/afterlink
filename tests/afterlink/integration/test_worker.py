@@ -272,18 +272,25 @@ if '--version' not in sys.argv:
 
 
 def test_p05_renew_during_download(tmp_path, queue, monkeypatch):
-    import time
+    from threading import Event
 
     monkeypatch.setattr(worker, "RENEW_INTERVAL", 0.01)
     now = 100.0
+    renewed = Event()
+    heartbeat = queue.heartbeat
+
+    def notify_after_commit(timestamp):
+        heartbeat(timestamp)
+        if timestamp == 150.0:
+            renewed.set()
+
+    monkeypatch.setattr(queue, "heartbeat", notify_after_commit)
 
     def reply(request):
         nonlocal now
         now = 150.0
-        deadline = time.monotonic() + 2
-        while queue.last_seen() < now:
-            assert time.monotonic() < deadline, "No heartbeat during processing"
-            time.sleep(0.01)
+        assert renewed.wait(timeout=2), "No heartbeat during processing"
+        assert queue.last_seen() == now
         now = 170.0
         assert Jobs(tmp_path).claim("competitor", now, 60) is None
         return response(request)
