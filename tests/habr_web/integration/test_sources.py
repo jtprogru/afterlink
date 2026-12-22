@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 from bs4 import BeautifulSoup
@@ -5,8 +7,9 @@ from fastapi.testclient import TestClient
 
 from habr_web import processing, sources, worker
 from habr_web.app import create_app
-from habr_web.catalog import parse_url
-from habr_web.ports import Record
+from habr_web.catalog import parse_url, plan_merge
+from habr_web.imports import parse_snapshot
+from habr_web.ports import Conflict, Record
 
 NEWS = "https://xakep.ru/2026/12/14/ai-games/"
 POST = "https://xakep.ru/2026/12/21/htb-enigma/"
@@ -32,6 +35,21 @@ MEDIUM_HTML = f'''<meta property="og:url" content="{MEDIUM}"><link rel="canonica
 <figcaption>Caption</figcaption></figure></section>
 <section><h2>Second section</h2><pre><code>print(1)</code></pre></section>
 <footer>Noise</footer></article>'''.encode()
+
+
+def test_mixed_import_and_stable_keys():
+    urls = [NEWS, POST, MEDIUM, SHORT, "https://habr.com/ru/articles/1/"]
+    rows = parse_snapshot(json.dumps([{"url": url} for url in urls]).encode())
+    records, report = plan_merge(rows, {})
+    assert report.added == 4 and report.duplicates == 1
+    assert rows[-1].id == 1 and rows[2].id == rows[3].id
+    assert parse_url(NEWS[:-1] + "?from=feed#x") == (rows[0].id, NEWS)
+    assert parse_url("https://user.medium.com/another-title-9f9e6005e9ed")[0] == rows[2].id
+    assert parse_url("https://medium.com/@writer/another-9f9e6005e9ed/")[0] == rows[2].id
+    assert all(0 < item.id < 2**63 for item in records)
+    collision = Record(rows[0].id, f"https://habr.com/ru/articles/{rows[0].id}/")
+    with pytest.raises(Conflict):
+        plan_merge([collision], {rows[0].id: rows[0]})
 
 
 @pytest.mark.parametrize(

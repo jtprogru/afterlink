@@ -49,14 +49,16 @@ def _text(value: object, field: str) -> str:
 def _record(row: object) -> Record:
     if not isinstance(row, dict):
         raise ValueError("ожидается объект JSON")
-    raw_id = _text(row.get("id"), "id")
     url = _text(row.get("url"), "url")
     try:
         article_id, url = parse_url(url)
     except ValueError as exc:
         raise ValueError(f"url: {exc}") from exc
+    if row.keys() == {"url"}:
+        return Record(article_id, url)
+    raw_id = _text(row.get("id"), "id")
     if raw_id.lstrip("0") != str(article_id):
-        raise ValueError("id: ожидается числовой ID из url")
+        raise ValueError("id: не совпадает с ID статьи по url")
     title = _text(row.get("title"), "title")
     if not title.strip():
         raise ValueError("title: заголовок не должен быть пустым")

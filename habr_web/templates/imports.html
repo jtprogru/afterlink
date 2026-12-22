@@ -27,8 +27,8 @@
           <tbody>
             {% for record in records %}
               <tr>
-                <td>{{ record.id }}</td><td>{{ record.title }}</td><td>{{ record.author }}</td>
-                <td>{{ record.published_at }}</td><td>{{ record.hubs|join(', ') or '—' }}</td><td>{{ record.page }}</td>
+                <td>{{ record.id }}</td><td>{{ record.title or record.url }}</td><td>{{ record.author or '—' }}</td>
+                <td>{{ record.published_at or '—' }}</td><td>{{ (record.hubs or [])|join(', ') or '—' }}</td><td>{{ record.page if record.page is not none else '—' }}</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -49,7 +49,7 @@
     <div class="columns">
       <section class="panel">
         <h2>{{ icon('upload') }} Загрузить закладки</h2>
-        <p>Выберите выгрузку в UTF-8: не более 5 МиБ и 10 000 записей.</p>
+        <p>Выберите выгрузку в UTF-8: не более 5 МиБ и 10 000 записей. Для списка ссылок достаточно <code>[{"url":"https://…"}]</code>.</p>
         <form method="post" action="/imports/preview" enctype="multipart/form-data" class="upload">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <label for="file">Файл JSON</label>
