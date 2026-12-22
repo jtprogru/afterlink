@@ -1,11 +1,17 @@
 import hashlib
 import re
+import time
+from collections.abc import Callable
 
+import httpx
 from bs4 import Tag
 
 from .ports import ArtifactStore, StorageError
+from .processing import TemporaryError
 
 MAX_IMAGE = 8 * 1024 * 1024
+MAX_TOTAL = 64 * 1024 * 1024
+MAX_IMAGES = 100
 
 
 def image_url(tag: Tag) -> str | None:
@@ -44,3 +50,72 @@ def cached_image(
     if not mime or len(data) > MAX_IMAGE or hashlib.sha256(data).hexdigest() != name[65:]:
         return None
     return data, mime
+
+
+def _download(client: httpx.Client, url: str, limit: int) -> bytes | None:
+    deadline = time.monotonic() + 30
+    try:
+        with client.stream(
+            "GET", url, timeout=15, follow_redirects=False, headers={"Accept-Encoding": "identity"}
+        ) as response:
+            if response.status_code == 429:
+                raise TemporaryError("HTTP 429", response.headers.get("retry-after", ""), True)
+            if (
+                response.status_code != 200
+                or response.headers.get("content-encoding", "identity").lower() != "identity"
+            ):
+                return None
+            mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+            if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
+                return None
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                if len(data) + len(chunk) > limit or time.monotonic() > deadline:
+                    return None
+                data.extend(chunk)
+            result = bytes(data)
+            return result if media_type(result) == mime else None
+    except httpx.HTTPError, httpx.InvalidURL, ValueError:
+        return None
+
+
+def save_images(
+    body: Tag,
+    article_id: int,
+    version: str,
+    files: ArtifactStore,
+    client: httpx.Client,
+    reserve: Callable[[], None],
+) -> str | None:
+    tags = body.select("img")
+    if not tags:
+        return None
+    sources = [url for tag in tags if (url := image_url(tag))]
+    urls = list(dict.fromkeys(sources))
+    skipped = len(tags) - len(sources) + max(0, len(urls) - MAX_IMAGES)
+    index = files.images(article_id, version)
+    remaining = MAX_TOTAL
+    existing = 0
+    pending = {}
+    for url in urls[:MAX_IMAGES]:
+        key = image_id(url)
+        if key in index and (
+            cached := cached_image(files, article_id, version, f"{key}.{index[key]}")
+        ):
+            remaining -= len(cached[0])
+            existing += 1
+        else:
+            pending[key] = url
+    saved = existing
+    for key, url in pending.items():
+        if remaining <= 0:
+            break
+        reserve()
+        data = _download(client, url, min(remaining, MAX_IMAGE))
+        if data is not None:
+            files.put(article_id, f"{version}.{key}", "img", data)
+            remaining -= len(data)
+            saved += 1
+    if skipped or saved < len(urls):
+        return f"Не все изображения доступны локально (сохранено: {saved})."
+    return None

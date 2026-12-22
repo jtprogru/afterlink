@@ -66,6 +66,7 @@ def test_local_reader(server, tmp_path, javascript, width):
         expect(page.get_by_alt_text("Схема")).to_have_js_property("naturalWidth", 1)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_text("К карточке статьи").click()
+        expect(page.get_by_role("button", name="Скачать изображения")).to_be_visible()
         page.get_by_role("link", name="Читать", exact=True).click()
         expect(page.get_by_text("Локальная копия")).to_be_visible()
         assert not external

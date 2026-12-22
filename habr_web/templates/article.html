@@ -20,7 +20,7 @@
         {% if article.error and article.error != job.error %}<p role="alert">{{ article.error }}</p>{% endif %}
         {% if job %}
           <p>Задание №{{ job.id }} · {{ job.updated_at|timestamp }}{% if job.batch_id %} · <a id="batch-link" href="/processing#batch-{{ job.batch_id }}">Партия №{{ job.batch_id }}</a>{% endif %}</p>
-          <p>Этап: {{ job_stages.get(job.stage, job.stage) }} · Попыток HTTP: {{ job.attempts }}</p>
+          <p>Этап: {{ job_stages.get(job.stage, job.stage) }} · Попыток HTTP: {{ job.attempts }} (HTML)</p>
           {% if job.next_at and not paused %}<p>Следующая попытка: {{ job.next_at|timestamp }}</p>{% endif %}
           {% if job.error %}<p role="alert">{{ job.error }}</p>{% endif %}
           {% if job.html and job.html != article.html %}<p>Сохранён промежуточный HTML для повторной обработки.</p>{% endif %}
@@ -32,7 +32,10 @@
             <input type="hidden" name="csrf" value="{{ csrf }}">
             {% if job and job.state == 'failed' %}<button id="retry" name="mode" value="retry">Повторить</button>
             {% elif not article.md and article.status != 'check' %}<button id="process" name="mode" value="process">Обработать</button>{% endif %}
-            {% if article.html and 'html' not in bad %}<button id="rebuild" name="mode" value="rebuild">Пересобрать Markdown</button>{% endif %}
+            {% if article.html and 'html' not in bad %}
+              <button id="images" name="mode" value="images" class="secondary">Скачать изображения</button>
+              <button id="rebuild" name="mode" value="rebuild" class="secondary">Пересобрать Markdown</button>
+            {% endif %}
             {% if article.html or article.status == 'check' or (job and job.state == 'failed') %}<button id="reload" name="mode" value="refresh" class="secondary">Обновить с Хабра</button>{% endif %}
           </form>
         {% else %}

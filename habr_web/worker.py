@@ -23,6 +23,7 @@ from .adapters import db
 from .adapters.catalog import Catalog
 from .adapters.files import Files
 from .adapters.jobs import Jobs
+from .images import save_images
 from .ports import ArtifactStore, CatalogStore, Conflict, Job, JobStore, StorageError
 from .processing import (
     ConverterUnavailable,
@@ -123,13 +124,13 @@ class Worker:
     def _process(self, job: Job) -> None:
         context = _context(job)
         started = time.monotonic()
+        images_only = job.stage == "images"
         log.info("%s Начало обработки, режим=%s", context, job.mode)
         article = self.catalog.get(job.article_id)
         if article is None:
             raise StorageError("Статья не найдена")
 
-        def reserve(first: bool) -> None:
-            nonlocal job
+        def throttle(first: bool) -> None:
             while True:
                 now = self.clock()
                 until = self.jobs.reserve_request(now, random.uniform(4.2, 6))
@@ -138,6 +139,10 @@ class Worker:
                 if first or until - now > 6:
                     raise _Throttled(until)
                 time.sleep(until - now)
+
+        def reserve(first: bool) -> None:
+            nonlocal job
+            throttle(first)
             job = self.jobs.checkpoint(job, "download", self.clock(), attempt=first)
             log.info(
                 "%s %s, попытка %d/%d",
@@ -147,10 +152,18 @@ class Worker:
                 MAX_ATTEMPTS,
             )
 
+        def reserve_image() -> None:
+            nonlocal job
+            throttle(False)
+            job = self.jobs.checkpoint(
+                job, "images" if images_only else "illustrations", self.clock()
+            )
+
         try:
             html = job.html or (article.html if job.mode != "refresh" else None)
             if html:
-                job = self.jobs.checkpoint(job, "verify", self.clock())
+                if not images_only:
+                    job = self.jobs.checkpoint(job, "verify", self.clock())
                 log.info("%s Сохранённый HTML: проверка %d байт", context, html.size)
                 try:
                     raw = self.files.open(html.key)
@@ -161,7 +174,7 @@ class Worker:
                         self.catalog.record_verification(job.article_id, "check", expected=article)
                     raise ProcessingError("HTML недоступен. Обновите статью с Хабра") from exc
             else:
-                if job.mode == "rebuild":
+                if images_only or job.mode == "rebuild":
                     raise ProcessingError("Сначала загрузите HTML с Хабра")
                 if job.attempts >= MAX_ATTEMPTS:
                     raise ProcessingError("Исчерпаны попытки загрузки")
@@ -172,14 +185,36 @@ class Worker:
                 html = self.files.put(job.article_id, version, "html", raw)
                 if self.files.inspect(html.key) != html:
                     raise StorageError("Ошибка проверки HTML")
-            job = self.jobs.checkpoint(job, "convert", self.clock(), html=html)
-            log.info("%s Конвертация HTML в Markdown через Pandoc", context)
-            markdown = convert(markdown_source(details, body))
+            if not images_only:
+                job = self.jobs.checkpoint(job, "convert", self.clock(), html=html)
+                log.info("%s Конвертация HTML в Markdown через Pandoc", context)
+                markdown = convert(markdown_source(details, body))
+            warning = None
+            if job.mode != "rebuild":
+                try:
+                    warning = save_images(
+                        body,
+                        job.article_id,
+                        html.sha256,
+                        self.files,
+                        self.client,
+                        reserve_image,
+                    )
+                except (_Throttled, TemporaryError) as exc:
+                    if isinstance(exc, TemporaryError):
+                        self.jobs.defer_requests(_next_at(self.clock(), 1, exc.retry_after))
+                    warning = "Загрузка изображений прервана из-за лимита HTTP. Повторите позже."
+                if warning:
+                    log.warning("%s %s", context, warning)
+            if images_only:
+                self.jobs.finish_images(job, self.clock(), warning)
+                log.info("%s Загрузка изображений завершена", context)
+                return
             job = self.jobs.checkpoint(job, "publish", self.clock())
             md = self.files.put(job.article_id, version, "md", markdown)
             if self.files.inspect(html.key) != html or self.files.inspect(md.key) != md:
                 raise StorageError("Ошибка проверки комплекта файлов")
-            self.jobs.complete(job, details, html, md, self.clock())
+            self.jobs.complete(job, details, html, md, self.clock(), warning)
             log.info(
                 "%s Готово за %.1f с: HTML %d байт, Markdown %d байт",
                 context,

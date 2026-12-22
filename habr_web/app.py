@@ -173,7 +173,7 @@ def enqueue(
     article_id: int, catalog: CatalogDep, jobs: JobsDep, mode: Annotated[str, Form()] = "process"
 ) -> RedirectResponse:
     find(catalog, article_id)
-    if mode not in {"process", "refresh", "rebuild", "retry"}:
+    if mode not in {"process", "refresh", "rebuild", "retry", "images"}:
         raise HTTPException(422, "Неизвестный режим обработки")
     jobs.enqueue(article_id, mode)
     return RedirectResponse(f"/articles/{article_id}", status_code=303)

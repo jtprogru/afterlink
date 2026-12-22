@@ -1,11 +1,12 @@
 from base64 import b64decode
 from dataclasses import replace
 
+import httpx
 import pytest
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
-from habr_web import images
+from habr_web import images, worker
 from habr_web.app import create_app
 from habr_web.ports import Record, StorageError
 
@@ -40,6 +41,20 @@ def read(client):
     assert response.status_code == 200
     assert "script-src 'none'" in response.headers["content-security-policy"]
     return BeautifulSoup(response.text, "html.parser")
+
+
+def run(client, monkeypatch, respond, now=100):
+    state = client.app.state
+
+    def advance(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr(worker.time, "sleep", advance)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        runner = worker.Worker(state.catalog, state.files, state.jobs, http, lambda: now)
+        assert runner.run_once()
+    return state.jobs.latest(17)
 
 
 def test_read_html_only_and_no_untrusted_markup(client, tmp_path):
@@ -78,6 +93,147 @@ def test_read_html_only_and_no_untrusted_markup(client, tmp_path):
 def test_wrong_article(client):
     archive(client, PAGE.replace(b'="17"', b'="18"'))
     assert client.get("/articles/17/read").status_code == 409
+
+
+def test_worker_downloads_once_and_rebuild_is_local(client, monkeypatch, tmp_path):
+    state = client.app.state
+    state.jobs.enqueue(17)
+    requests = []
+
+    def respond(request):
+        requests.append(str(request.url))
+        if str(request.url) == ARTICLE:
+            return httpx.Response(200, headers={"Content-Type": "text/html"}, content=PAGE)
+        return httpx.Response(200, headers={"Content-Type": "image/png"}, content=PNG)
+
+    assert run(client, monkeypatch, respond).state == "succeeded"
+    assert requests == [ARTICLE, IMAGE]
+    page = read(client)
+    assert "Скачать Markdown" in page.text
+    src = page.select_one(".prose img")["src"]
+    assert src.startswith("/articles/17/assets/")
+    image = client.get(src)
+    assert image.content == PNG and image.headers["content-type"] == "image/png"
+    assert client.get(src.replace("/17/", "/99/")).status_code == 404
+    assert client.get("/articles/17/assets/source.html").status_code == 404
+    assert client.get("/articles/17/files/img").status_code == 404
+    (path,) = (tmp_path / "target/17/assets").iterdir()
+    path.write_bytes(PNG[:-1] + b"x")
+    assert client.get(src).status_code == 404
+    state.jobs.enqueue(17, "rebuild")
+    assert run(client, monkeypatch, respond, 200).state == "succeeded"
+    assert requests == [ARTICLE, IMAGE]
+    before = state.catalog.get(17)
+    state.jobs.enqueue(17, "images")
+    assert run(client, monkeypatch, respond, 300).state == "succeeded"
+    assert state.catalog.get(17) == before
+    assert client.get(src).content == PNG and requests == [ARTICLE, IMAGE, IMAGE]
+    state.jobs.enqueue(17, "images")
+    run(client, monkeypatch, lambda _: pytest.fail("cached"), 400)
+
+
+def test_refresh_does_not_mix_versions_when_image_times_out(client, monkeypatch):
+    before = archive(client)
+    state = client.app.state
+    state.files.put(17, f"{before.html.sha256}.{images.image_id(IMAGE)}", "img", PNG)
+    old = read(client).select_one(".prose img")["src"]
+    assert client.get(old).status_code == 200
+
+    def respond(request):
+        if str(request.url) == ARTICLE:
+            updated = PAGE.replace(b"<p>", b"<p>New: ")
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=updated)
+        raise httpx.ReadTimeout("timeout")
+
+    state.jobs.enqueue(17, "refresh")
+    job = run(client, monkeypatch, respond)
+    assert job.state == "succeeded" and job.error
+    page = read(client)
+    assert "New:" in page.text and not page.select("img")
+    assert client.get(old).status_code == 404
+
+
+def test_backfill_job_without_html_request_or_markdown(client, monkeypatch):
+    endpoint = "/articles/17/jobs"
+    assert client.post(endpoint, data={"mode": "images"}).status_code == 403
+    form = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    data = {"mode": "images", "csrf": form.select_one("[name=csrf]")["value"]}
+    assert client.post(endpoint, data=data).status_code == 409
+    before = archive(client)
+    assert client.post(endpoint, data=data, follow_redirects=False).status_code == 303
+    assert client.post(endpoint, data=data, follow_redirects=False).status_code == 303
+    jobs = client.app.state.jobs
+    assert jobs.summary()["queued"] == 1
+    assert jobs.claim("interrupted", 1, 10).stage == "images"
+    monkeypatch.setattr(worker, "convert", lambda _: pytest.fail("Pandoc"))
+
+    def respond(request):
+        assert str(request.url) == IMAGE
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    assert run(client, monkeypatch, respond).state == "succeeded"
+    assert client.app.state.catalog.get(17) == before
+    assert client.get(read(client).select_one(".prose img")["src"]).content == PNG
+
+
+def test_unsupported_hosts_and_redirects(client, monkeypatch):
+    refs = [
+        "http://habrastorage.org/a",
+        "https://habrastorage.org.evil.test/a",
+        "https://habrastorage.org@127.0.0.1/a",
+        "https://habrastorage.org:888/a",
+        "https://localhost/a",
+        "//habr.com/ru/articles/17/",
+    ]
+    archive(
+        client, PAGE.replace(b"<p>", ("".join(f'<img src="{u}">' for u in refs) + "<p>").encode())
+    )
+    client.app.state.jobs.enqueue(17, "images")
+    seen = []
+
+    def respond(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"location": "http://localhost/"})
+
+    job = run(client, monkeypatch, respond)
+    assert seen == [IMAGE] and job.error
+    assert not read(client).select("img")
+
+
+@pytest.mark.parametrize(
+    "mime,content",
+    [
+        ("image/png", b"<html>"),
+        ("image/svg+xml", b"<svg/>"),
+        ("image/jpeg", PNG),
+        ("image/png", PNG * 2),
+    ],
+)
+def test_image_limits(client, monkeypatch, mime, content):
+    archive(client)
+    client.app.state.jobs.enqueue(17, "images")
+    monkeypatch.setattr(images, "MAX_IMAGE", len(PNG))
+    job = run(
+        client,
+        monkeypatch,
+        lambda _: httpx.Response(200, headers={"content-type": mime}, content=content),
+    )
+    assert job.error and not read(client).select("img")
+
+
+def test_rate_limit_does_not_lose_article(client, monkeypatch):
+    state = client.app.state
+    state.jobs.enqueue(17)
+
+    def respond(request):
+        if str(request.url) == ARTICLE:
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=PAGE)
+        return httpx.Response(429, headers={"Retry-After": "120"})
+
+    job = run(client, monkeypatch, respond)
+    assert job.state == "succeeded" and "лимита" in job.error
+    assert state.jobs.request_after() >= 224
+    assert state.catalog.get(17).status == "saved" and not read(client).select("img")
 
 
 def test_no_symlinks_in_image_archive(client, tmp_path):

@@ -103,7 +103,7 @@ class Jobs:
         self.root = root
 
     def enqueue(self, article_id: int, mode: str = "process") -> Job:
-        if mode not in ("process", "refresh", "rebuild", "retry"):
+        if mode not in ("process", "refresh", "rebuild", "retry", "images"):
             raise Conflict("Неизвестный режим задания")
         with connect(self.root, write=True) as db:
             latest = _latest(db, article_id)
@@ -113,16 +113,24 @@ class Jobs:
             if article is None:
                 raise Conflict("Статья не найдена")
             html = None
+            stage = "queued"
+            if mode == "images":
+                if not article["html"]:
+                    raise Conflict("Сначала загрузите HTML статьи")
+                # Resume directly at the optional image stage, without HTML or Markdown work.
+                mode, stage = "process", "images"
             if mode == "retry":
                 if latest is None or latest.state != "failed":
                     raise Conflict("Нет неудачного задания для повтора")
                 mode, html = latest.mode, latest.html
+                if latest.stage == "images":
+                    stage = "images"
             if mode == "rebuild" and not (article["html"] or html):
                 raise Conflict("Сначала загрузите HTML статьи")
             row = db.execute(
-                """INSERT INTO jobs(article_id,mode,html,updated_at)
-                VALUES(?,?,?,?) RETURNING *""",
-                (article_id, mode, _dump(html), time.time()),
+                """INSERT INTO jobs(article_id,mode,stage,html,updated_at)
+                VALUES(?,?,?,?,?) RETURNING *""",
+                (article_id, mode, stage, _dump(html), time.time()),
             ).fetchone()
             return _job(row)
 
@@ -204,7 +212,26 @@ class Jobs:
                 )
             return saved
 
-    def complete(self, job: Job, record: Record, html: Artifact, md: Artifact, now: float) -> None:
+    def finish_images(self, job: Job, now: float, warning: str | None) -> None:
+        with connect(self.root, write=True) as db:
+            _update(
+                db,
+                job,
+                now,
+                """state='succeeded', stage='done',error=?,token=NULL,owner=NULL,lease_until=0""",
+                warning,
+            )
+            _finish_batch(db, job)
+
+    def complete(
+        self,
+        job: Job,
+        record: Record,
+        html: Artifact,
+        md: Artifact,
+        now: float,
+        warning: str | None = None,
+    ) -> None:
         if record.id != job.article_id:
             raise Conflict("Статья не соответствует заданию")
         data = _dump(html)
@@ -213,9 +240,10 @@ class Jobs:
                 db,
                 job,
                 now,
-                """state='succeeded', stage='done',html=?,error=NULL,
+                """state='succeeded', stage='done',html=?,error=?,
                 token=NULL,owner=NULL,lease_until=0""",
                 data,
+                warning,
             )
             row = db.execute("SELECT * FROM articles WHERE id=?", (job.article_id,)).fetchone()
             previous = read_article(row)
@@ -264,12 +292,13 @@ class Jobs:
                 error,
                 next_at or 0,
             )
-            if state == "failed":
+            if state == "failed" and job.stage != "images":
                 db.execute(
                     """UPDATE articles SET error=CASE WHEN error LIKE 'legacy:%' THEN error
                        ELSE ? END, updated_at=? WHERE id=?""",
                     (error, now, job.article_id),
                 )
+            if state == "failed":
                 _finish_batch(db, job)
 
     def request_after(self) -> float:

@@ -37,6 +37,8 @@ TEMPLATES.env.globals.update(
         "download": "Загрузка HTML",
         "verify": "Проверка HTML",
         "convert": "Конвертация в Markdown",
+        "images": "Загрузка изображений",
+        "illustrations": "Загрузка изображений",
         "publish": "Сохранение файлов",
         "done": "Готово",
     },
