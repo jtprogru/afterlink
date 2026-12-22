@@ -1,0 +1,33 @@
+[project]
+name = "habr-pfp"
+version = "0.1.0"
+requires-python = "==3.14.*"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "fastapi>=0.168.4",
+    "httpx>=0.29.0",
+    "jinja2>=3.1.6",
+    "python-multipart>=0.0.37",
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.0.0",
+    "mypy>=2.5.0",
+    "playwright>=1.66.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+include = ["habr_web/**/*.py", "tests/habr_web/**/*.py"]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/habr_web"]
+norecursedirs = ["smoke", "e2e"]
