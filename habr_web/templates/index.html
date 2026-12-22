@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+  <h1>Каталог</h1>
+  <section class="panel">
+    <form method="post" action="/articles" class="link-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="url">Ссылка на статью</label>
+      <input id="url" name="url" type="url" placeholder="https://habr.com/ru/articles/123/" value="{{ url }}" required {% if error %}aria-invalid="true" aria-describedby="link-error" autofocus{% endif %}>
+      <button>Добавить</button>
+    </form>
+    {% if error %}<p role="alert" id="link-error">{{ error }}</p>{% endif %}
+  </section>
+  <dl class="stats">
+    {% for key, label in [('total','Всего'), ('waiting','Ожидают'), ('html','Только HTML'), ('saved','Сохранены'), ('check','Проверить'), ('errors','Ошибки')] %}
+      <div><dt>{{ label }}</dt><dd>{{ summary[key] }}</dd></div>
+    {% endfor %}
+  </dl>
+  {% if articles %}
+    <div class="scroll">
+      <table>
+        <thead><tr><th>ID</th><th>Статья</th><th>Автор</th><th>Публикация</th><th>Источник</th><th>Архив</th></tr></thead>
+        <tbody>
+          {% for item in articles %}{% set record = item.record %}
+            <tr>
+              <td>{{ record.id }}</td><td><a href="/articles/{{ record.id }}">{{ record.title or 'Статья №' ~ record.id }}</a></td>
+              <td>{{ record.author or '—' }}</td><td>{{ (record.published_at or '—')[:10] }}</td>
+              <td>{{ sources.get(item.source, item.source) }}</td>
+              <td><span class="badge {{ item.status }}">{{ archive_states[item.status] }}</span>{% if item.error %} · Ошибка{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if pages > 1 %}<nav class="pager" aria-label="Страницы каталога">
+      {% if page > 1 %}<a rel="prev" href="/?page={{ page - 1 }}">← Назад</a>{% endif %}
+      <span>{{ page }} из {{ pages }}</span>
+      {% if page < pages %}<a rel="next" href="/?page={{ page + 1 }}">Дальше →</a>{% endif %}
+    </nav>{% endif %}
+  {% else %}<section class="empty">В каталоге пока нет статей.</section>{% endif %}
+{% endblock %}

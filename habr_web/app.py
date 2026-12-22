@@ -1,0 +1,168 @@
+import secrets
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as HTTPError
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .adapters import db
+from .adapters.catalog import Catalog
+from .adapters.files import Files
+from .adapters.jobs import Jobs
+from .archive import damaged, verified
+from .catalog import parse_url
+from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
+from .web import ROOT, LocalOnly, get_catalog, get_files, get_jobs, render, require_csrf
+
+router = APIRouter()
+CatalogDep = Annotated[CatalogStore, Depends(get_catalog)]
+JobsDep = Annotated[JobStore, Depends(get_jobs)]
+FilesDep = Annotated[ArtifactStore, Depends(get_files)]
+PAGE_SIZE = 30
+
+
+@router.get("/healthz")
+def health(catalog: CatalogDep) -> dict[str, str]:
+    catalog.list_page(1, 1)
+    return {"status": "ok"}
+
+
+@router.get("/")
+def index(
+    request: Request, catalog: CatalogDep, page: Annotated[int, Query(ge=1)] = 1
+) -> HTMLResponse:
+    return listing(request, catalog, page)
+
+
+def listing(
+    request: Request, catalog: CatalogStore, page: int = 1, *, url: str = "", error: str = ""
+) -> HTMLResponse:
+    counts = catalog.summary()
+    pages = max(1, (counts["total"] + PAGE_SIZE - 1) // PAGE_SIZE)
+    if page > pages:
+        raise HTTPException(404, "Нет такой страницы каталога")
+    return render(
+        request,
+        "index.html",
+        status_code=422 if error else 200,
+        summary=counts,
+        articles=catalog.list_page(page, PAGE_SIZE),
+        page=page,
+        pages=pages,
+        url=url,
+        error=error,
+    )
+
+
+@router.post("/articles", dependencies=[Depends(require_csrf)])
+def add_article(
+    request: Request, catalog: CatalogDep, url: Annotated[str, Form()] = ""
+) -> Response:
+    try:
+        article_id, normalized = parse_url(url)
+    except ValueError as exc:
+        return listing(request, catalog, url=url, error=str(exc))
+    report = catalog.merge_batch([Record(article_id, normalized)], "manual")
+    suffix = "" if report.added else "?duplicate=1"
+    return RedirectResponse(f"/articles/{article_id}{suffix}", status_code=303)
+
+
+def find(catalog: CatalogStore, article_id: int) -> Article:
+    item = catalog.get(article_id) if 0 < article_id <= 2**63 - 1 else None
+    if item is None:
+        raise HTTPException(404, "Статьи с таким ID нет в каталоге.")
+    return item
+
+
+@router.get("/articles/{article_id}")
+def article(
+    request: Request,
+    article_id: int,
+    catalog: CatalogDep,
+    jobs: JobsDep,
+    files: FilesDep,
+    duplicate: bool = False,
+) -> HTMLResponse:
+    item = find(catalog, article_id)
+    bad = damaged(catalog, files, item)
+    if bad:
+        item = find(catalog, article_id)
+    return render(
+        request,
+        "article.html",
+        article=item,
+        duplicate=duplicate,
+        bad=bad,
+        job=jobs.latest(article_id),
+        last_seen=jobs.last_seen(),
+    )
+
+
+@router.get("/articles/{article_id}/files/{fmt}")
+def download(article_id: int, fmt: str, catalog: CatalogDep, files: FilesDep) -> Response:
+    item = find(catalog, article_id)
+    if not {"html": item.html, "md": item.md}.get(fmt):
+        raise HTTPException(404, "Файл не найден")
+    data = verified(catalog, files, item, fmt)
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{article_id}.{fmt}"'},
+    )
+
+
+@router.post("/articles/{article_id}/jobs", dependencies=[Depends(require_csrf)])
+def enqueue(
+    article_id: int, catalog: CatalogDep, jobs: JobsDep, mode: Annotated[str, Form()] = "process"
+) -> RedirectResponse:
+    find(catalog, article_id)
+    if mode not in {"process", "refresh", "rebuild", "retry"}:
+        raise HTTPException(422, "Неизвестный режим обработки")
+    jobs.enqueue(article_id, mode)
+    return RedirectResponse(f"/articles/{article_id}", status_code=303)
+
+
+def http_error(request: Request, exc: Exception) -> HTMLResponse:
+    assert isinstance(exc, HTTPError)
+    return render(
+        request,
+        "error.html",
+        status_code=exc.status_code,
+        heading=f"Ошибка {exc.status_code}",
+        detail=exc.detail,
+    )
+
+
+def storage_error(request: Request, exc: Exception) -> HTMLResponse:
+    return render(
+        request,
+        "error.html",
+        status_code=409 if isinstance(exc, Conflict) else 503,
+        heading="Операция не выполнена",
+        detail=str(exc),
+    )
+
+
+def create_app(root: Path) -> FastAPI:
+    db.initialize(root)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.root = root
+    app.state.secret = secrets.token_bytes(32)
+    catalog: CatalogStore = Catalog(root)
+    jobs: JobStore = Jobs(root)
+    app.state.catalog = catalog
+    app.state.jobs = jobs
+    files: ArtifactStore = Files(root)
+    app.state.files = files
+    app.add_middleware(LocalOnly)
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+    )
+    app.add_exception_handler(HTTPError, http_error)
+    app.add_exception_handler(StorageError, storage_error)
+    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    app.include_router(router)
+    return app

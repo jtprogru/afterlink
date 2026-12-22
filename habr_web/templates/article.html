@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% set record = article.record %}
+{% block title %}{{ record.title or 'Статья №' ~ record.id }} · Закладки Хабра{% endblock %}
+{% block content %}
+  <a href="/">← В каталог</a>
+  {% if duplicate %}<p role="status">Уже в коллекции</p>{% endif %}
+  <h1>{{ record.title or 'Статья №' ~ record.id }}</h1>
+  <p><span class="badge {{ article.status }}">{{ archive_states[article.status] }}</span> · <a href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a></p>
+  <dl class="facts">
+    <dt>ID</dt><dd>{{ record.id }}</dd>
+    <dt>Автор</dt><dd>{{ record.author or '—' }}</dd>
+    <dt>Публикация</dt><dd>{{ record.published_at or '—' }}</dd>
+    <dt>Хабы</dt><dd>{{ record.hubs|join(', ') if record.hubs else '—' }}</dd>
+    <dt>Источник</dt><dd>{{ sources.get(article.source, article.source) }}</dd>
+    <dt>Добавлена</dt><dd>{{ article.created_at|timestamp }}</dd>
+    {% for fmt, name, ref in [('html', 'HTML', article.html), ('md', 'Markdown', article.md)] %}
+      <dt>{{ name }}</dt><dd>{% if fmt in bad %}Файл отсутствует или повреждён{% elif ref %}<a href="/articles/{{ record.id }}/files/{{ fmt }}" download>Скачать {{ name }}</a> · {{ ref.size }} байт{% else %}Нет файла{% endif %}</dd>
+    {% endfor %}
+  </dl>
+  <section class="panel">
+    <h2>Обработка</h2>
+    {% if article.error and article.error != job.error %}<p role="alert">{{ article.error }}</p>{% endif %}
+    {% if job %}
+      <p><strong>Задание №{{ job.id }}</strong> · {{ job_states[job.state] }} · {{ job.updated_at|timestamp }}</p>
+      <p>Этап: {{ job.stage }} · Попыток HTTP: {{ job.attempts }}{% if job.next_at %} · Следующая попытка: {{ job.next_at|timestamp }}{% endif %}</p>
+      {% if job.error %}<p role="alert">{{ job.error }}</p>{% endif %}
+      {% if job.html and job.html != article.html %}<p>Сохранён промежуточный HTML для повторной обработки.</p>{% endif %}
+    {% endif %}
+    {% if not job or job.state not in ('running', 'queued', 'retry_wait') %}
+      <form method="post" action="/articles/{{ record.id }}/jobs">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if job and job.state == 'failed' %}<button name="mode" value="retry">Повторить</button>
+        {% elif not article.md and article.status != 'check' %}<button name="mode" value="process">Обработать</button>{% endif %}
+        {% if article.html and 'html' not in bad %}<button name="mode" value="rebuild">Пересобрать Markdown</button>{% endif %}
+        {% if article.html or article.status == 'check' or (job and job.state == 'failed') %}<button name="mode" value="refresh" class="secondary">Обновить с Хабра</button>{% endif %}
+      </form>
+    {% else %}
+      <a href="/articles/{{ record.id }}">Обновить статус</a>
+    {% endif %}
+    <p class="hint">Для выполнения заданий запустите <code>make habr-worker</code> в отдельном терминале. {% if last_seen %}Последний сигнал: {{ last_seen|timestamp }}.{% endif %}</p>
+  </section>
+{% endblock %}
