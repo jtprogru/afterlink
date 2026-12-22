@@ -76,7 +76,7 @@ def data_dir(request: Request) -> Path:
 
 def session_id(request: Request) -> str:
     if not hasattr(request.state, "session"):
-        cookie = request.cookies.get("habr_session", "")
+        cookie = request.cookies.get("afterlink_session", "")
         request.state.session = (
             cookie if re.fullmatch(r"[a-f0-9]{64}", cookie) else secrets.token_hex(32)
         )
@@ -104,8 +104,10 @@ def render(
     response = TEMPLATES.TemplateResponse(
         request, template, {"csrf": csrf_token(request), **context}, status_code=status_code
     )
-    if request.cookies.get("habr_session") != session_id(request):
-        response.set_cookie("habr_session", session_id(request), httponly=True, samesite="strict")
+    if request.cookies.get("afterlink_session") != session_id(request):
+        response.set_cookie(
+            "afterlink_session", session_id(request), httponly=True, samesite="strict"
+        )
     return response
 
 

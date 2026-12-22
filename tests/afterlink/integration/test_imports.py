@@ -297,13 +297,20 @@ def test_c09_post_protection_and_escaping(client):
 
 def test_c04_restart(client, tmp_path):
     fields = confirmation(upload(client, dump(row())))
-    with TestClient(create_app(tmp_path), cookies=client.cookies) as restarted:
+    old = client.cookies["afterlink_session"]
+    with TestClient(create_app(tmp_path), cookies={"habr_session": old}) as restarted:
         refused = restarted.post("/imports/confirm", data=fields)
         assert refused.status_code == 403
         assert "предпросмотр" in refused.text
+        assert restarted.cookies["afterlink_session"] != old
+        cookie = refused.headers["set-cookie"].lower()
+        assert "httponly" in cookie and "samesite=strict" in cookie
         fields["csrf"] = csrf(restarted)
         assert restarted.post("/imports/confirm", data=fields).status_code == 410
         assert "пока нет статей" in restarted.get("/catalog").text
+        fresh = confirmation(upload(restarted, dump(row())))
+        assert restarted.post("/imports/confirm", data=fresh).status_code == 200
+        assert restarted.app.state.catalog.get(1).record.url == row()["url"]
 
 
 def test_c07_concurrent_confirm(client):
