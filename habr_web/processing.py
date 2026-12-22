@@ -5,7 +5,7 @@ from html import escape
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from bs4.exceptions import ParserRejectedMarkup
 
 from .catalog import parse_url
@@ -36,7 +36,7 @@ def check_pandoc() -> None:
         raise ConverterUnavailable("Нужен Pandoc с поддержкой --sandbox") from exc
 
 
-def extract(record: Record, raw: bytes) -> tuple[Record, str]:
+def extract_body(record: Record, raw: bytes) -> tuple[Record, Tag]:
     try:
         page = BeautifulSoup(raw.decode(), "html.parser")
     except (UnicodeDecodeError, ParserRejectedMarkup) as exc:
@@ -82,8 +82,17 @@ def extract(record: Record, raw: bytes) -> tuple[Record, str]:
         str(date["datetime"]) if date else None,
         hubs or None,
     )
-    header = f'<h1>{escape(headline)}</h1><a href="{escape(record.url)}">Оригинал</a>'
-    return details, header + str(body)
+    return details, body
+
+
+def extract(record: Record, raw: bytes) -> tuple[Record, str]:
+    details, body = extract_body(record, raw)
+    return details, markdown_source(details, body)
+
+
+def markdown_source(record: Record, body: Tag) -> str:
+    header = f'<h1>{escape(record.title or "")}</h1><a href="{escape(record.url)}">Оригинал</a>'
+    return header + str(body)
 
 
 def convert(fragment: str) -> bytes:

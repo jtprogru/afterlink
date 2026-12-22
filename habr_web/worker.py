@@ -30,8 +30,9 @@ from .processing import (
     TemporaryError,
     check_pandoc,
     convert,
-    extract,
+    extract_body,
     fetch,
+    markdown_source,
 )
 
 log = logging.getLogger("habr_web.worker")
@@ -165,7 +166,7 @@ class Worker:
                 if job.attempts >= MAX_ATTEMPTS:
                     raise ProcessingError("Исчерпаны попытки загрузки")
                 raw = fetch(article.record, self.client, reserve)
-            details, fragment = extract(article.record, raw)
+            details, body = extract_body(article.record, raw)
             version = uuid.uuid4().hex
             if not html:
                 html = self.files.put(job.article_id, version, "html", raw)
@@ -173,7 +174,7 @@ class Worker:
                     raise StorageError("Ошибка проверки HTML")
             job = self.jobs.checkpoint(job, "convert", self.clock(), html=html)
             log.info("%s Конвертация HTML в Markdown через Pandoc", context)
-            markdown = convert(fragment)
+            markdown = convert(markdown_source(details, body))
             job = self.jobs.checkpoint(job, "publish", self.clock())
             md = self.files.put(job.article_id, version, "md", markdown)
             if self.files.inspect(html.key) != html or self.files.inspect(md.key) != md:
