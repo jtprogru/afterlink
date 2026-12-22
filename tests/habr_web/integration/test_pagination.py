@@ -7,6 +7,13 @@ from habr_web.app import create_app
 from habr_web.ports import Record
 
 
+def test_page_validation_preserves_json_for_non_browser_clients(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        response = client.get("/?page=0", headers={"Accept": "application/json"})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", "page"]
+
+
 def test_catalog_filters_before_pagination(tmp_path):
     with TestClient(create_app(tmp_path)) as client:
         state = client.app.state

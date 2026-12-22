@@ -4,6 +4,8 @@ from typing import Annotated
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as HTTPError
@@ -222,6 +224,13 @@ def http_error(request: Request, exc: Exception) -> HTMLResponse:
     )
 
 
+async def validation_error(request: Request, exc: Exception) -> Response:
+    assert isinstance(exc, RequestValidationError)
+    if "text/html" not in request.headers.get("accept", ""):
+        return await request_validation_exception_handler(request, exc)
+    return http_error(request, HTTPException(422, "Проверьте адрес страницы или значения в форме."))
+
+
 def storage_error(request: Request, exc: Exception) -> HTMLResponse:
     return render(
         request,
@@ -248,6 +257,7 @@ def create_app(root: Path) -> FastAPI:
         TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
     )
     app.add_exception_handler(HTTPError, http_error)
+    app.add_exception_handler(RequestValidationError, validation_error)
     app.add_exception_handler(StorageError, storage_error)
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
     app.include_router(router)
