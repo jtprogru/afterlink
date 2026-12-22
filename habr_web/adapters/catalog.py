@@ -8,6 +8,10 @@ from ..catalog import plan_merge
 from ..ports import Article, Artifact, Conflict, Record, Report, StorageError
 from .db import connect
 
+HAS_ERROR = """error IS NOT NULL OR (
+    SELECT state FROM jobs WHERE article_id=articles.id ORDER BY id DESC LIMIT 1
+)='failed'"""
+
 
 def read_article(row: sqlite3.Row) -> Article:
     try:
@@ -87,30 +91,34 @@ class Catalog:
                     )
             return report
 
-    def list_page(self, page: int, limit: int = 30) -> list[Article]:
+    def list_page(self, page: int, limit: int = 30, *, status: str = "total") -> list[Article]:
         if page < 1 or limit < 1:
             raise ValueError("Нужны положительные номер страницы и размер выборки")
         offset = (page - 1) * limit
         if offset >= 2**63:
             return []
+        where = ""
+        args: tuple[str, ...] = ()
+        if status == "errors":
+            where = f"WHERE {HAS_ERROR}"
+        elif status != "total":
+            where, args = "WHERE status=?", (status,)
         with connect(self.root) as conn:
             rows = conn.execute(
-                "SELECT * FROM articles ORDER BY display_batch DESC, seq LIMIT ? OFFSET ?",
-                (limit, offset),
+                f"SELECT * FROM articles {where} ORDER BY display_batch DESC, seq LIMIT ? OFFSET ?",
+                (*args, limit, offset),
             )
             return [read_article(row) for row in rows]
 
     def summary(self) -> dict[str, int]:
         with connect(self.root) as conn:
             return dict(
-                conn.execute("""SELECT count(*) AS total,
+                conn.execute(f"""SELECT count(*) AS total,
                 count(*) FILTER(WHERE status='waiting') AS waiting,
                 count(*) FILTER(WHERE status='saved') AS saved,
                 count(*) FILTER(WHERE status='html') AS html,
                 count(*) FILTER(WHERE status='check') AS "check",
-                count(*) FILTER(WHERE error IS NOT NULL OR (
-                    SELECT state FROM jobs WHERE article_id=articles.id ORDER BY id DESC LIMIT 1
-                )='failed') AS errors FROM articles""").fetchone()
+                count(*) FILTER(WHERE {HAS_ERROR}) AS errors FROM articles""").fetchone()
             )
 
     def import_snapshot(self, articles: list[Article]) -> None:

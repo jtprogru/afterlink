@@ -81,6 +81,22 @@ def test_catalog_pages(store):
     assert store.summary() == dict(total=5, waiting=5, saved=0, html=0, check=0, errors=0)
 
 
+def test_filtered_pages(store):
+    store.merge_batch([record(i) for i in range(1, 7)], "json")
+    store.import_snapshot(
+        [
+            replace(store.get(1), status="saved", error="legacy: failed"),
+            replace(store.get(3), status="html"),
+            replace(store.get(4), status="check"),
+            replace(store.get(6), error="failed"),
+        ]
+    )
+    for key, count in store.summary().items():
+        assert len(store.list_page(1, status=key)) == count
+    assert [a.record.id for a in store.list_page(2, 2, status="waiting")] == [6]
+    assert [a.record.id for a in store.list_page(1, status="errors")] == [1, 6]
+
+
 def test_versions_survive_merge(store):
     store.merge_batch([record(7)], "legacy")
     article = replace(
@@ -128,8 +144,13 @@ class MemoryCatalog:
     def get(self, article_id: int) -> Article | None:
         return self.articles.get(article_id)
 
-    def list_page(self, page: int, limit: int = 30) -> list[Article]:
-        return [self.articles[i] for i in self.order[(page - 1) * limit : page * limit]]
+    def list_page(self, page: int, limit: int = 30, *, status: str = "total") -> list[Article]:
+        items = [self.articles[i] for i in self.order]
+        if status == "errors":
+            items = [item for item in items if item.error is not None]
+        elif status != "total":
+            items = [item for item in items if item.status == status]
+        return items[(page - 1) * limit : page * limit]
 
     def summary(self) -> dict[str, int]:
         summary = dict(total=len(self.order), waiting=0, saved=0, html=0, check=0, errors=0)
