@@ -130,6 +130,22 @@ class Jobs:
         with connect(self.root) as db:
             return _latest(db, article_id)
 
+    def active_states(self, article_ids: list[int]) -> dict[int, str]:
+        if not article_ids:
+            return {}
+        params = ",".join("?" for _ in article_ids)
+        with connect(self.root) as db:
+            return dict(
+                db.execute(
+                    f"""SELECT j.article_id,
+                    CASE WHEN b.state='paused' AND j.state!='running' THEN 'paused' ELSE j.state END
+                    FROM jobs j LEFT JOIN batches b ON b.id=j.batch_id
+                    WHERE j.state IN ('queued','running','retry_wait')
+                    AND j.article_id IN ({params})""",
+                    article_ids,
+                )
+            )
+
     def claim(self, owner: str, now: float, ttl: float) -> Job | None:
         with connect(self.root, write=True) as db:
             db.execute(

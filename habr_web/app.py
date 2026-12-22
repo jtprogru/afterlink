@@ -33,24 +33,33 @@ def health(catalog: CatalogDep) -> dict[str, str]:
 
 @router.get("/")
 def index(
-    request: Request, catalog: CatalogDep, page: Annotated[int, Query(ge=1)] = 1
+    request: Request, catalog: CatalogDep, jobs: JobsDep, page: Annotated[int, Query(ge=1)] = 1
 ) -> HTMLResponse:
-    return listing(request, catalog, page)
+    return listing(request, catalog, jobs, page)
 
 
 def listing(
-    request: Request, catalog: CatalogStore, page: int = 1, *, url: str = "", error: str = ""
+    request: Request,
+    catalog: CatalogStore,
+    jobs: JobStore,
+    page: int = 1,
+    *,
+    url: str = "",
+    error: str = "",
 ) -> HTMLResponse:
     counts = catalog.summary()
     pages = max(1, (counts["total"] + PAGE_SIZE - 1) // PAGE_SIZE)
     if page > pages:
         raise HTTPException(404, "Нет такой страницы каталога")
+    articles = catalog.list_page(page, PAGE_SIZE)
     return render(
         request,
         "index.html",
         status_code=422 if error else 200,
         summary=counts,
-        articles=catalog.list_page(page, PAGE_SIZE),
+        articles=articles,
+        active=jobs.active_states([item.record.id for item in articles]),
+        last_seen=jobs.last_seen(),
         page=page,
         pages=pages,
         url=url,
@@ -60,12 +69,12 @@ def listing(
 
 @router.post("/articles", dependencies=[Depends(require_csrf)])
 def add_article(
-    request: Request, catalog: CatalogDep, url: Annotated[str, Form()] = ""
+    request: Request, catalog: CatalogDep, jobs: JobsDep, url: Annotated[str, Form()] = ""
 ) -> Response:
     try:
         article_id, normalized = parse_url(url)
     except ValueError as exc:
-        return listing(request, catalog, url=url, error=str(exc))
+        return listing(request, catalog, jobs, url=url, error=str(exc))
     report = catalog.merge_batch([Record(article_id, normalized)], "manual")
     suffix = "" if report.added else "?duplicate=1"
     return RedirectResponse(f"/articles/{article_id}{suffix}", status_code=303)
@@ -91,13 +100,21 @@ def article(
     bad = damaged(catalog, files, item)
     if bad:
         item = find(catalog, article_id)
+    job = jobs.latest(article_id)
+    paused = (
+        job is not None
+        and job.batch_id is not None
+        and job.state in ("queued", "retry_wait")
+        and jobs.active_states([article_id]).get(article_id) == "paused"
+    )
     return render(
         request,
         "article.html",
         article=item,
         duplicate=duplicate,
         bad=bad,
-        job=jobs.latest(article_id),
+        job=job,
+        paused=paused,
         last_seen=jobs.last_seen(),
     )
 
