@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as HTTPError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -82,6 +82,17 @@ def set_theme(
     response = RedirectResponse(back, status_code=303)
     response.set_cookie("theme", theme, max_age=31536000, samesite="strict")
     return response
+
+
+@router.get("/favicon.ico")
+def favicon() -> FileResponse:
+    return FileResponse(ROOT / "static" / "favicon.ico", media_type="image/x-icon")
+
+
+@router.get("/apple-touch-icon.png")
+@router.get("/apple-touch-icon-precomposed.png")
+def apple_touch_icon() -> FileResponse:
+    return FileResponse(ROOT / "static" / "apple-touch-icon.png", media_type="image/png")
 
 
 @router.get("/healthz")
