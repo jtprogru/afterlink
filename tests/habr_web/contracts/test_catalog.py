@@ -6,6 +6,7 @@ import pytest
 from habr_web.adapters.catalog import Catalog
 from habr_web.adapters.db import initialize
 from habr_web.catalog import merge_record, plan_merge
+from habr_web.library import Library
 from habr_web.ports import Article, Artifact, CatalogStore, Conflict, Record, Report
 
 
@@ -97,6 +98,34 @@ def test_filtered_pages(store):
     assert [a.record.id for a in store.list_page(1, status="errors")] == [1, 6]
 
 
+def test_attention_union(store):
+    store.merge_batch([record(i) for i in range(1, 5)], "json")
+    store.import_snapshot(
+        [
+            replace(store.get(1), status="check", error="both"),
+            replace(store.get(2), status="check"),
+            replace(store.get(3), error="failed"),
+        ]
+    )
+    assert [a.record.id for a in store.library().select({"attention": "1"})] == [1, 2, 3]
+
+
+def test_readable_selection(store):
+    store.merge_batch([record(i) for i in range(1, 5)], "json")
+    ref = Artifact("1/v1.html", 5, "x")
+    store.import_snapshot(
+        [
+            replace(store.get(1), status="saved", html=ref),
+            replace(store.get(2), status="saved"),
+            replace(store.get(3), status="html", html=ref),
+            replace(store.get(4), status="check", html=ref),
+        ]
+    )
+    assert [a.record.id for a in store.library().select({"readable": "1"})] == [1, 3]
+    store.record_verification(3, "check")
+    assert [a.record.id for a in store.library().select({"readable": "1"})] == [1]
+
+
 def test_versions_survive_merge(store):
     store.merge_batch([record(7)], "legacy")
     article = replace(
@@ -151,6 +180,12 @@ class MemoryCatalog:
         elif status != "total":
             items = [item for item in items if item.status == status]
         return items[(page - 1) * limit : page * limit]
+
+    def library(self) -> Library:
+        return Library(
+            [self.articles[i] for i in self.order],
+            {i for i, a in self.articles.items() if a.error is not None},
+        )
 
     def summary(self) -> dict[str, int]:
         summary = dict(total=len(self.order), waiting=0, saved=0, html=0, check=0, errors=0)

@@ -4,9 +4,83 @@ import socket
 import subprocess
 import time
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 
 import httpx
 import pytest
+
+from habr_web.app import create_app
+from habr_web.catalog import parse_url
+from habr_web.ports import Record
+
+
+@pytest.fixture
+def library(tmp_path):
+    state = create_app(tmp_path).state
+    c = parse_url("https://xakep.ru/2020/08/20/example/")
+    d = parse_url("https://medium.com/p/9f9e6005e9ed")
+    records = [
+        Record(
+            1,
+            "https://habr.com/ru/articles/1/",
+            "Alpha",
+            "Анна",
+            "2020-05-01",
+            ("DevOps *", "DevOps", "Python"),
+            labels=("Туториал",),
+            complexity="Средний",
+        ),
+        Record(
+            2,
+            "https://habr.com/ru/articles/2/",
+            "Beta",
+            "Борис",
+            "2024-01-03",
+            ("Python",),
+            labels=("Обзор",),
+            complexity="Простой",
+        ),
+        Record(*c, "Gamma", "Анна", "2020-08-20", labels=("devops", "Linux")),
+        Record(*d, "Delta", "Chen", "2025-03-01"),
+        Record(
+            5,
+            "https://habr.com/ru/articles/5/",
+            "Echo",
+            "Анна",
+            "2018-02-01",
+            ("Linux",),
+            labels=("Обзор",),
+        ),
+        Record(6, "https://habr.com/ru/articles/6/"),
+    ]
+    state.catalog.merge_batch(records, "json")
+    for i, status in [(1, "saved"), (c[0], "saved"), (d[0], "html"), (5, "check")]:
+        item = state.catalog.get(i)
+        title = item.record.title
+        if i == c[0]:
+            body = (
+                '<article class="entry"><h1>Gamma</h1>'
+                '<div class="entry__content"><p>Local Gamma</p></div></article>'
+            )
+        elif i == d[0]:
+            body = "<article><section><h1>Delta</h1><p>Local Delta</p></section></article>"
+        else:
+            body = (
+                f'<article data-article-id="{i}"><h1>{title}</h1>'
+                f'<div id="post-content-body"><p>Local {title}</p></div></article>'
+            )
+        raw = f'<link rel="canonical" href="{item.record.url}">{body}'
+        html = state.files.put(i, "v1", "html", raw.encode())
+        md = state.files.put(i, "v1", "md", title.encode()) if status == "saved" else None
+        state.catalog.import_snapshot(
+            [replace(item, status=status, html=html, md=md, error="broken" if i == 5 else None)]
+        )
+    for i in (c[0], 6):
+        state.jobs.enqueue(i, "refresh")
+        job = state.jobs.claim("test", 10, 30)
+        state.jobs.record_check(job, 11, "offline", unavailable=i == c[0])
+        state.jobs.fail(job, "offline", 12)
+    return tuple(r.id for r in records)
 
 
 @pytest.fixture(autouse=True)

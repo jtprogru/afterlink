@@ -1,6 +1,9 @@
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from .library import Library
 
 
 class StorageError(Exception):
@@ -55,6 +58,10 @@ class Article:
     unavailable_since: float | None = None
     check_error: str | None = None
 
+    @property
+    def readable(self) -> bool:
+        return self.html is not None and self.status != "check"
+
 
 @dataclass(frozen=True)
 class Report:
@@ -66,6 +73,7 @@ class Report:
 
 
 class CatalogStore(Protocol):
+    def library(self) -> Library: ...
     def get(self, article_id: int) -> Article | None: ...
     def list_page(self, page: int, limit: int = 30, *, status: str = "total") -> list[Article]: ...
     def summary(self) -> dict[str, int]: ...

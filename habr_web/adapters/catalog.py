@@ -5,6 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..catalog import plan_merge
+from ..library import Library
 from ..ports import Article, Artifact, ArtifactStore, Conflict, Record, Report, StorageError
 from ..processing import ProcessingError, extract_body
 from .db import connect
@@ -144,6 +145,19 @@ class Catalog:
                 (*args, limit, offset),
             )
             return [read_article(row) for row in rows]
+
+    def library(self) -> Library:
+        with connect(self.root) as conn:
+            rows = conn.execute(
+                f"SELECT *, ({HAS_ERROR}) AS has_error FROM articles "
+                "ORDER BY display_batch DESC, seq"
+            )
+            library = Library([], set())
+            for row in rows:
+                library.articles.append(read_article(row))
+                if row["has_error"]:
+                    library.errors.add(row["id"])
+            return library
 
     def summary(self) -> dict[str, int]:
         with connect(self.root) as conn:
