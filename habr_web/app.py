@@ -1,5 +1,6 @@
 import secrets
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
@@ -77,10 +78,27 @@ def index(
 def dashboard(
     request: Request, catalog: CatalogStore, jobs: JobStore, *, url: str = "", error: str = ""
 ) -> HTMLResponse:
+    library = catalog.library()
+    older = library.older(datetime.now(UTC).date())
+    start = request.query_params.get("older")
+    if start:
+        position = next((i for i, item in enumerate(older) if str(item.record.id) == start), 0)
+        older = older[position:] + older[:position]
     return render(
         request,
         "dashboard.html",
-        summary=catalog.summary(),
+        topics=library.groups("topic")[:8],
+        years=library.groups("year"),
+        authors=library.groups("author")[:5],
+        labels=library.groups("label")[:8],
+        complexities=library.groups("complexity"),
+        recent_articles=library.articles[:3],
+        older=older[:3],
+        next_old=older[3].record.id if len(older) > 3 else None,
+        summary=library.summary(),
+        unavailable=len(library.select({"unavailable": "1"})),
+        attention=len(library.select({"attention": "1"})),
+        readable=len(library.select({"readable": "1"})),
         last_seen=jobs.last_seen(),
         url=url,
         error=error,

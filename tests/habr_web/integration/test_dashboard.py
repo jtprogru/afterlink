@@ -13,6 +13,60 @@ def ids(response):
     ]
 
 
+def test_recent_additions(tmp_path, library):
+    with TestClient(create_app(tmp_path)) as client:
+        catalog = client.app.state.catalog
+        catalog.merge_batch(
+            [
+                Record(8, "https://habr.com/ru/articles/8/"),
+                Record(7, "https://habr.com/ru/articles/7/"),
+            ],
+            "json",
+        )
+        catalog.merge_batch([Record(6, "https://habr.com/ru/articles/6/", "Обновлено")], "json")
+        doc = BeautifulSoup(client.get("/").text, "html.parser")
+        links = doc.select("#recent a[href^='/articles/']")
+        assert [x["href"] for x in links] == ["/articles/8", "/articles/7", "/articles/1"]
+        assert links[0].get_text(strip=True) == "Статья №8"
+
+
+def test_known_complexity(tmp_path, library, monkeypatch):
+    monkeypatch.setenv("HABR_DEFAULT_COMPLEXITY", "Средний")
+    a, b, *_ = library
+    with TestClient(create_app(tmp_path)) as client:
+        assert ids(client.get("/catalog", params={"complexity": "Средний"})) == [a]
+        assert ids(client.get("/catalog?known=1")) == [a, b]
+        tile = BeautifulSoup(client.get("/").text, "html.parser").select_one("#complexity")
+        assert "Указана у 2 из 6" in tile.text
+        assert [x.get_text(strip=True) for x in tile.select(".rank")] == ["Простой1", "Средний1"]
+
+
+def test_publication_types(tmp_path, library):
+    a, b, _, _, e, _ = library
+    with TestClient(create_app(tmp_path)) as client:
+        assert ids(client.get("/catalog", params={"label": "Обзор"})) == [b, e]
+        assert ids(client.get("/catalog", params={"label": "Туториал"})) == [a]
+        assert not ids(client.get("/catalog?label=Linux"))
+        names = [f"Тип {i}" for i in range(10)]
+        client.app.state.catalog.merge_batch(
+            [Record(7, "https://habr.com/ru/articles/7/", labels=("Обзор", "Обзор", *names))],
+            "manual",
+        )
+        doc = BeautifulSoup(client.get("/").text, "html.parser")
+        links = doc.select("#labels a[href^='/catalog?']")
+        assert len(links) == 8 and links[0].get_text(strip=True) == "Обзор3"
+        assert ids(client.get("/catalog", params={"label": names[-1]})) == [7]
+
+
+def test_top_authors(tmp_path, library):
+    a, _, c, _, e, _ = library
+    with TestClient(create_app(tmp_path)) as client:
+        doc = BeautifulSoup(client.get("/").text, "html.parser")
+        links = doc.select("#authors a[href^='/catalog?']")
+        assert len(links) == 3 and links[0].get_text(strip=True) == "Анна3"
+        assert ids(client.get(links[0]["href"])) == [a, c, e]
+
+
 def test_site_filter(tmp_path, library):
     from habr_web.catalog import parse_url
 
@@ -23,6 +77,40 @@ def test_site_filter(tmp_path, library):
         assert ids(client.get("/catalog?site=habr.com")) == [a, b, e, f]
         assert ids(client.get("/catalog?site=xakep.ru")) == [c]
         assert ids(client.get("/catalog?site=medium.com")) == [extra.id, d]
+
+
+def test_topic_drilldown(tmp_path, library):
+    a, _, c, *_ = library
+    with TestClient(create_app(tmp_path)) as client:
+        client.app.state.catalog.merge_batch(
+            [
+                Record(
+                    7,
+                    "https://habr.com/ru/articles/7/",
+                    published_at="2021-01-01",
+                    hubs=(" КОД & C++ ", "Go", "DEVOPS"),
+                ),
+                Record(8, "https://habr.com/ru/articles/8/", hubs=("Golang",)),
+            ],
+            "json",
+        )
+        assert ids(client.get("/catalog?topic=DevOps&year=2020")) == [a, c]
+        for name in ("код & c++", "  go "):
+            assert ids(client.get("/catalog", params={"topic": name})) == [7]
+        doc = BeautifulSoup(client.get("/").text, "html.parser")
+        assert ids(client.get(doc.find("a", string="КОД & C++")["href"])) == [7]
+
+
+def test_top_topics(tmp_path, library):
+    with TestClient(create_app(tmp_path)) as client:
+        doc = BeautifulSoup(client.get("/").text, "html.parser")
+        rows = doc.select("#topics .bar")
+        assert [[a.get_text(strip=True) for a in row.select("a")] for row in rows] == [
+            ["DevOps", "2", "2"],
+            ["Linux", "2", "1"],
+            ["Python", "2", "1"],
+        ]
+        assert len(doc.select("#topics meter")) == 3
 
 
 def test_search_title_author(tmp_path, library):
@@ -39,6 +127,17 @@ def test_search_title_author(tmp_path, library):
             [Record(7, "https://habr.com/ru/articles/7/", "100%_real")], "json"
         )
         assert search("%") == search("_") == [7]
+
+
+def test_archive_breakdown(tmp_path, library):
+    a, _, c, d, e, f = library
+    with TestClient(create_app(tmp_path)) as client:
+        archive = BeautifulSoup(client.get("/").text, "html.parser").select_one("#archive")
+        assert archive and "3 из 6 (50%)" in archive.text
+        links = archive.select('a[href^="/catalog"]')
+        for link, group in zip(links, [[a, c, d], [a, c], [d], [e], [c], [c, e, f]], strict=True):
+            assert str(len(group)) in link.text
+            assert ids(client.get(link["href"])) == group
 
 
 def test_attention_union(tmp_path, library):

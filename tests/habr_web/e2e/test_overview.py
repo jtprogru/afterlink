@@ -4,6 +4,60 @@ from habr_web.adapters.catalog import Catalog
 from habr_web.ports import Record
 
 
+def test_top_topics(server, tmp_path):
+    with server() as client, sync_playwright() as pw:
+        Catalog(tmp_path).merge_batch(
+            [
+                Record(i, f"https://habr.com/ru/articles/{i}/", hubs=(f"Тема {i:02}",))
+                for i in range(10, 0, -1)
+            ],
+            "json",
+        )
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/")
+        expect(page.locator("#topics .bar a:first-child")).to_have_text(
+            [f"Тема {i:02}" for i in range(1, 9)]
+        )
+        page.get_by_text("Все тематики", exact=False).click()
+        page.locator("#topic").select_option(label="Тема 10", timeout=1200)
+        expect(page.locator("tbody tr")).to_have_count(1)
+        expect(page.locator("#article-10")).to_be_visible()
+
+
+def test_refresh_failure_recovery(server, tmp_path, library):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.clock.install()
+        polls = []
+        page.on(
+            "request", lambda req: polls.append(req.url) if req.resource_type == "fetch" else None
+        )
+        page.goto("/")
+        catalog = Catalog(tmp_path)
+        catalog.merge_batch([Record(7, "https://habr.com/ru/articles/7/")], "manual")
+        page.route("**/?*", lambda route: route.fulfill(status=503), times=1)
+        page.clock.fast_forward(5100)
+        expect(page.locator("#notice.stale")).to_contain_text("Не удалось обновить")
+        expect(page.locator("#metrics .total dd")).to_have_text("6")
+        page.clock.fast_forward(5100)
+        expect(page.locator("#metrics .total dd")).to_have_text("7")
+        expect(page.locator("#notice.stale")).to_have_count(0)
+        page.evaluate(
+            "Object.defineProperty(document, 'hidden', {value: true, configurable: true});"
+            "document.dispatchEvent(new Event('visibilitychange'))"
+        )
+        page.clock.fast_forward(61000)
+        assert len(polls) == 2
+        page.locator("#interval").select_option("0")
+        page.evaluate(
+            "delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))"
+        )
+        page.clock.fast_forward(61000)
+        assert len(polls) == 2
+        page.goto("/articles/1/read")
+        expect(page.locator("script")).to_have_count(0)
+
+
 def test_search_title_author(server, library):
     with server() as client, sync_playwright() as pw:
         page = pw.chromium.launch().new_page(base_url=str(client.base_url))
@@ -20,6 +74,33 @@ def test_search_title_author(server, library):
         expect(page.locator("tbody tr")).to_have_count(3)
         field.press("Enter")
         expect(page.locator("tbody tr")).to_have_count(1)
+
+
+def test_summary_links(server, library):
+    a, b, c, d, e, f = library
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        for index, expected in enumerate([library, (a, c, d), (b, f), (c, e, f)]):
+            page.goto("/")
+            assert page.locator("#metrics dd").all_text_contents() == ["6", "3", "2", "3"]
+            page.locator("#metrics a").nth(index).click()
+            assert [
+                link.get_attribute("id") for link in page.locator("tbody a[id^=article-]").all()
+            ] == [f"article-{i}" for i in expected]
+
+
+def test_metric_to_reader_and_back(server, library):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/")
+        page.get_by_role("link", name="Можно читать локально").click(timeout=1500)
+        expect(page.locator("tbody tr")).to_have_count(3)
+        page.get_by_role("link", name="Читать: Delta").click()
+        expect(page.locator(".prose")).to_contain_text("Local Delta")
+        page.get_by_role("link", name="К карточке статьи").click()
+        page.get_by_role("link", name="В каталог").click()
+        assert "readable=1" in page.url
+        expect(page.locator("tbody tr")).to_have_count(3)
 
 
 def test_legacy_anchor(server, tmp_path):

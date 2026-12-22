@@ -52,25 +52,38 @@ function update(page, manual) {
   sync.title = `Обновлено в ${new Date().toLocaleTimeString('ru')}`;
 }
 
-async function refresh(manual = false) {
-  if (pending || document.hidden) return;
+document.addEventListener('click', event => {
+  const draw = event.target.closest('a[data-draw]');
+  if (!draw || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  refresh(true, draw);
+});
+
+async function refresh(manual = false, draw = null) {
+  if (document.hidden || (pending && !draw)) return;
   clearTimeout(timer);
-  pending = new AbortController();
-  const timeout = setTimeout(() => pending.abort(), 15000);
+  pending?.abort();
+  const controller = new AbortController();
+  pending = controller;
+  const timeout = setTimeout(() => controller.abort(), 15000);
   sync.setAttribute('aria-busy', 'true');
   try {
-    const response = await fetch(location.href, {
-      signal: pending.signal,
+    const url = new URL(draw?.href || location.href);
+    const older = document.querySelector('#discovery')?.dataset.older;
+    if (older && draw?.id !== 'other-old') url.searchParams.set('older', older);
+    const response = await fetch(url, {
+      signal: controller.signal,
       mode: 'same-origin',
       headers: etag && !manual && !notice.dataset.error ? { 'If-None-Match': etag } : {},
     });
     if (response.status === 304) return;
     if (!response.ok) throw Error(response.status);
     const html = await response.text();
-    if (pending.signal.aborted) return;
+    if (controller.signal.aborted) return;
     update(new DOMParser().parseFromString(html, 'text/html'), manual);
     etag = response.headers.get('ETag');
   } catch {
+    if (pending !== controller) return;
     if (!document.hidden && (manual || Number(interval.value)) && !notice.dataset.error) {
       notice.dataset.error = 'true';
       notice.className = 'stale';
@@ -78,9 +91,11 @@ async function refresh(manual = false) {
     }
   } finally {
     clearTimeout(timeout);
-    pending = null;
-    sync.removeAttribute('aria-busy');
-    schedule();
+    if (pending === controller) {
+      pending = null;
+      sync.removeAttribute('aria-busy');
+      schedule();
+    }
   }
 }
 
