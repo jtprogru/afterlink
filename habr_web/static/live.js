@@ -53,7 +53,8 @@ function update(page, manual, filterUrl) {
   const signal = document.querySelector('#worker').textContent.trim();
   if (filterUrl) {
     const result = document.querySelector('#collection .range, #collection .empty h3');
-    notice.textContent = `${document.querySelector('#metrics [aria-current]').textContent}: ${result.textContent}`;
+    const label = document.querySelector('#status').selectedOptions[0].textContent;
+    notice.textContent = `${label}: ${result.textContent}`;
   } else if (status && status !== announcement) notice.textContent = status;
   else if (worker !== signal) notice.textContent = signal;
   else if (manual || notice.dataset.error) notice.textContent = 'Данные обновлены';

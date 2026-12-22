@@ -57,6 +57,44 @@ def test_quick_status_in_place(server, library):
         expect(page.locator("tbody tr")).to_have_count(2)
 
 
+@pytest.mark.parametrize("javascript", [False, True])
+def test_attention_from_overview(server, library, javascript):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(
+            base_url=str(client.base_url),
+            java_script_enabled=javascript,
+            viewport={"width": 320, "height": 800},
+        )
+        page.goto("/")
+        page.get_by_role("link", name="Нужны действия").click()
+        expect(page.locator("#metric-errors")).to_have_attribute("aria-current", "true")
+        expect(page.locator("#metric-total")).not_to_have_attribute("aria-current", "true")
+        expect(page.locator("#applied")).to_contain_text("Нужны действия")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.locator("#metric-saved").click()
+        expect(page.locator("#metric-saved")).to_have_attribute("aria-current", "true")
+        expect(page.locator("#metric-errors")).not_to_have_attribute("aria-current", "true")
+        expect(page.locator("#attention")).to_be_checked()
+        page.get_by_role("link", name="Сбросить", exact=True).click()
+        expect(page.locator("#metric-total")).to_have_attribute("aria-current", "true")
+        expect(page.locator("tbody tr")).to_have_count(6)
+
+
+def test_attention_includes_review_without_error(server, tmp_path, library):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/catalog?attention=1")
+        Catalog(tmp_path).record_verification(library[1], "check")
+        page.locator("#sync").click()
+        expect(page.locator("#metrics .included a")).to_have_text(["Проверить", "Ошибки"])
+        expect(page.locator("#metrics [aria-current]")).to_have_count(0)
+        page.locator("#metric-errors").click()
+        expect(page.locator("#metric-errors")).to_have_attribute("aria-current", "true")
+        page.locator("#metric-total").click()
+        expect(page.locator("#notice")).to_contain_text("из 4")
+        expect(page.locator("#attention")).to_be_checked()
+
+
 def test_combined_filters(server, tmp_path):
     with server() as client, sync_playwright() as pw:
         Catalog(tmp_path).merge_batch(
@@ -122,6 +160,7 @@ def test_catalog_flags_and_groups(server, library):
             >= {"readable": "1", "attention": "1", "unavailable": "1"}.items()
         )
         page.goto("/catalog?known=1")
+        expect(page.locator("#metrics [aria-current]")).to_have_count(0)
         expect(page.locator("#known")).to_be_checked()
         expect(page.locator("tbody tr")).to_have_count(2)
         page.locator("#label").select_option(label="Туториал")

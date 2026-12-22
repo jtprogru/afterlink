@@ -204,6 +204,16 @@ def catalog_page(
         for key in context
         if key not in ("size", "sort") and not (key == "status" and status == "total")
     }
+    current_metric = status if status != "total" or not filters else None
+    included = set()
+    if status == "total" and "attention" in filters and total:
+        # Attention is a union: a record awaiting review need not have an error.
+        if counts["errors"] == total:
+            current_metric = "errors"
+        elif not counts["errors"]:
+            current_metric = "check"
+        else:
+            included = {"errors", "check"}
     if page > pages:
         if not filters:
             raise HTTPException(404, "Нет такой страницы каталога")
@@ -231,6 +241,8 @@ def catalog_page(
         sorts=SORTS,
         params=params,
         summary=counts,
+        current_metric=current_metric,
+        included=included,
         total=total,
         articles=articles,
         active=jobs.active_states([item.record.id for item in articles]),

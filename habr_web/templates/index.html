@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set page_title = 'Каталог' %}
-{% set statuses = dict(total='Все', waiting='Ожидают обработки', saved='Сохранены', html='Только HTML', check='Требуют проверки', errors='Ошибки') %}
+{% set statuses = dict(total='Все статусы', waiting='Ожидают обработки', saved='Сохранены', html='Только HTML', check='Требуют проверки', errors='Ошибки') %}
 {% macro page_url(n) -%}/catalog?{{ dict(page_context, page=n)|urlencode }}#articles{%- endmacro %}
 {% macro pager(position) %}
   {% if pages > 1 %}
@@ -25,10 +25,11 @@
 {% endmacro %}
 {% block content %}
   {% include 'add.html' %}
-  <h2 class="quick-heading">Фильтр по статусу</h2>
+  <h2 class="quick-heading">Фильтр по статусу{% if filters.keys() - ['status'] %} <span class="hint">· с учётом других условий</span>{% endif %}</h2>
   <dl id="metrics" data-live class="stats quick-filters">
-    {% for key, label, glyph in [('total','Всего','book'), ('saved','Сохранены','check'), ('waiting','Ожидают','clock'), ('html','Только HTML','code'), ('check','Проверить','inspect'), ('errors','Ошибки','error')] %}
-      {{ metric(label, summary[key], glyph, key, '/catalog?' ~ (dict(page_context, status=key, size=size)|urlencode)) }}
+    {% for key, label, glyph in [('total','Все статусы','book'), ('saved','Сохранены','check'), ('waiting','Ожидают','clock'), ('html','Только HTML','code'), ('check','Проверить','inspect'), ('errors','Ошибки','error')] %}
+      {% set href = '/catalog?' ~ (dict(page_context, status=key, size=size)|urlencode) %}
+      {{ metric(label, summary[key], glyph, key, href, current=key == current_metric, included=key in included) }}
     {% endfor %}
   </dl>
   <section class="surface library" id="articles">
