@@ -78,7 +78,7 @@
           <dt>Изменена на сайте</dt><dd>{{ record.modified_at|timestamp if record.modified_at is not none else 'Нет данных' }}</dd>
           <dt>Сложность</dt><dd>{{ complexity_label(record) }}</dd>
           <dt>Метки</dt><dd>{{ record.labels|join(' · ') if record.labels else 'Нет меток' }}</dd>
-          <dt>Хабы</dt><dd>{{ record.hubs|join(', ') if record.hubs else '—' }}</dd>
+          {% if record.hubs %}<dt>Хабы</dt><dd>{{ record.hubs|join(', ') }}</dd>{% endif %}
           <dt>Источник</dt><dd>{{ record.domain }}</dd>
           <dt>Способ добавления</dt><dd>{{ sources.get(article.source, article.source) }}</dd>
           <dt>Добавлена</dt><dd>{{ article.created_at|timestamp }}</dd>

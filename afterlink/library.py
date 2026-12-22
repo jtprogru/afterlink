@@ -18,14 +18,7 @@ def site(record: Record) -> str:
 
 
 def topics(record: Record) -> tuple[str, ...]:
-    match site(record):
-        case "habr.com":
-            values = [s.strip().removesuffix(" *") for s in record.hubs or ()]
-        case "xakep.ru":
-            values = list(record.labels or ())
-        case _:
-            return ()
-    return unique_names(values)
+    return unique_names(resolve(record.url).source.topics(record))
 
 
 def unique_names(values: Iterable[str]) -> tuple[str, ...]:
@@ -49,8 +42,8 @@ def values(record: Record, key: str) -> tuple[str, ...]:
     if key in ("author", "complexity"):
         text = record.author if key == "author" else record.complexity
         return unique_names((text or "",))
-    if key == "label" and record.labels and site(record) == "habr.com":
-        return unique_names(record.labels)
+    if key == "label":
+        return unique_names(resolve(record.url).source.publication_types(record))
     if key == "topic":
         return topics(record)
     if key == "year" and (day := published(record)):

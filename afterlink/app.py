@@ -27,7 +27,7 @@ from .library import FACETS, Library, published, topics
 from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
 from .processing import ProcessingError, extract_body
 from .reader import reader_html
-from .sources import SOURCES
+from .sources import domains
 from .web import (
     HTML_UPLOAD_MIB,
     MIB,
@@ -200,7 +200,7 @@ def catalog_page(
         raise HTTPException(422, "Укажите год публикации четырьмя цифрами")
     if any(params[key] != "1" for key in FLAGS if key in params):
         raise HTTPException(422, "Некорректный флаг каталога")
-    if params.get("site") and params["site"] not in {source.domain for source in SOURCES}:
+    if params.get("site") and params["site"] not in domains():
         raise HTTPException(422, "Неизвестный сайт публикации")
     selection = Library(library.select({**params, "status": "total"}), library.errors)
     counts = selection.summary()

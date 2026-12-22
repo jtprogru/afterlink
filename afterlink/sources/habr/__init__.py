@@ -3,8 +3,8 @@ import re
 
 from bs4 import BeautifulSoup, Tag
 
-from ..ports import Record
-from .base import Address, ProcessingError, text, timestamp
+from ...ports import Record
+from ..base import Address, ProcessingError, text, timestamp
 
 
 def _modified_at(page: BeautifulSoup, address: Address) -> float | None:
@@ -25,6 +25,12 @@ def _modified_at(page: BeautifulSoup, address: Address) -> float | None:
 class Habr:
     domain = "habr.com"
     image_hosts = frozenset({"habrastorage.org"})
+
+    def topics(self, record: Record) -> tuple[str, ...]:
+        return tuple(hub.strip().removesuffix(" *") for hub in record.hubs or ())
+
+    def publication_types(self, record: Record) -> tuple[str, ...]:
+        return record.labels or ()
 
     def parse(self, host: str, path: str) -> tuple[int, str] | None:
         if host != self.domain:

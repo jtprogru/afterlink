@@ -1,4 +1,5 @@
 import json
+from itertools import count
 
 import httpx
 import pytest
@@ -189,10 +190,16 @@ def test_browser_html_after_403(tmp_path):
         assert state.catalog.get(record.id).check_error == "HTTP 403"
 
 
-def test_fourth_source_only_needs_registration(monkeypatch):
+def test_fourth_source_only_needs_registration(tmp_path, monkeypatch):
     class Example:
         domain = "example.org"
-        image_hosts = frozenset()
+        image_hosts = frozenset({"img.example.org"})
+
+        def topics(self, record):
+            return ("Robotics",)
+
+        def publication_types(self, record):
+            return ("Research",)
 
         def parse(self, host, path):
             if host == self.domain and path == "/example":
@@ -202,9 +209,53 @@ def test_fourth_source_only_needs_registration(monkeypatch):
             address.verify(page)
             return Record(address.id, address.url, "Example"), page.main
 
-    monkeypatch.setattr(sources, "SOURCES", (*sources.SOURCES, Example()))
-    record = Record(*parse_url("https://example.org/example"))
-    _, body = processing.extract_body(
-        record, b'<link rel="canonical" href="/example"><main>Hi</main>'
-    )
-    assert body.get_text() == "Hi"
+    url = "https://example.org/example"
+    image = "https://img.example.org/photo.png"
+    raw = f'<link rel="canonical" href="/example"><main>Hi<img src="{image}"></main>'
+    seen = []
+
+    def reply(request):
+        seen.append(str(request.url))
+        if str(request.url) == url:
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=raw.encode())
+        assert str(request.url) == image
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    with (
+        TestClient(create_app(tmp_path)) as client,
+        httpx.Client(transport=httpx.MockTransport(reply)) as http,
+    ):
+        state = client.app.state
+        assert "example.org" not in client.get("/").text
+        monkeypatch.setattr(sources, "SOURCES", (*sources.SOURCES, Example()))
+        page = BeautifulSoup(client.get("/").text, "html.parser")
+        assert "example.org" in page.select_one(".add").text
+        csrf = page.select_one("[name=csrf]")["value"]
+        card = client.post("/articles", data={"url": url, "csrf": csrf})
+        article_id, _ = parse_url(url)
+        path = f"/articles/{article_id}"
+        assert card.url.path == path and 'id="read"' not in card.text
+
+        data = json.dumps([{"url": url}, {"url": url + "?from=feed"}]).encode()
+        preview = client.post(
+            "/imports/preview", data={"csrf": csrf}, files={"file": ("links.json", data)}
+        )
+        token = BeautifulSoup(preview.text, "html.parser").select_one("[name=token]")["value"]
+        report = client.post("/imports/confirm", data={"csrf": csrf, "token": token})
+        assert "Без изменений: 1" in report.text and "Повторов: 1" in report.text
+        assert state.catalog.summary()["total"] == 1
+        filters = {"site": "example.org", "topic": "Robotics", "label": "Research"}
+        catalog = client.get("/catalog", params=filters)
+        assert catalog.status_code == 200 and f'id="article-{article_id}"' in catalog.text
+        assert 'value="example.org"' in catalog.text
+
+        client.post(path + "/jobs", data={"csrf": csrf})
+        runner = worker.Worker(state.catalog, state.files, state.jobs, http, count(100, 2).__next__)
+        assert runner.run_once() and state.catalog.get(article_id).status == "saved"
+        state.jobs.enqueue(article_id, "rebuild")
+        assert runner.run_once() and state.jobs.latest(article_id).state == "succeeded"
+        reader = BeautifulSoup(client.get(path + "/read").text, "html.parser")
+        assert "Hi" in reader.select_one(".prose").text
+        src = reader.select_one(".prose img")["src"]
+        assert src.startswith(path + "/assets/") and client.get(src).content == PNG
+        assert seen == [url, image]

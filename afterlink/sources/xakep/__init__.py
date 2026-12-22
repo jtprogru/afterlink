@@ -4,13 +4,19 @@ from urllib.parse import quote, unquote
 
 from bs4 import BeautifulSoup, Tag
 
-from ..ports import Record
-from .base import Address, ProcessingError, UnavailableError, meta, published_at, text, timestamp
+from ...ports import Record
+from ..base import Address, ProcessingError, UnavailableError, meta, published_at, text, timestamp
 
 
 class Xakep:
     domain = "xakep.ru"
     image_hosts = frozenset({domain, "static.xakep.ru"})
+
+    def topics(self, record: Record) -> tuple[str, ...]:
+        return record.labels or ()
+
+    def publication_types(self, record: Record) -> tuple[str, ...]:
+        return ()
 
     def parse(self, host: str, path: str) -> tuple[str, str] | None:
         if host != self.domain:

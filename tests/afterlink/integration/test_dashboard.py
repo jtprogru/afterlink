@@ -99,6 +99,10 @@ def test_site_filter(tmp_path, library):
         assert ids(client.get("/catalog?site=habr.com")) == [a, b, e, f]
         assert ids(client.get("/catalog?site=xakep.ru")) == [c]
         assert ids(client.get("/catalog?site=medium.com")) == [extra.id, d]
+        card = BeautifulSoup(client.get(f"/articles/{extra.id}").text, "html.parser")
+        assert "user.medium.com" in card.find("a", href=extra.url).text
+        assert "Хабы" not in card.text
+        assert "Хабы" in client.get(f"/articles/{a}").text
 
 
 def test_topic_drilldown(tmp_path, library):

@@ -1,6 +1,8 @@
+from dataclasses import replace
 from datetime import date
 
 from afterlink.adapters.catalog import Catalog
+from afterlink.library import topics, values
 from afterlink.ports import Record
 
 
@@ -37,11 +39,15 @@ def test_publication_years(tmp_path, library):
 
 
 def test_topics_by_site(tmp_path, library):
-    from afterlink.library import topics
-
     a, _, c, d, _, f = [Catalog(tmp_path).get(i).record for i in library]
     assert topics(a) == ("DevOps", "Python")
     assert a.hubs == ("DevOps *", "DevOps", "Python")
     assert topics(c) == ("devops", "Linux")
     assert topics(d) == topics(f) == ()
     assert topics(Record(a.id, a.url, hubs=(" КОД * ", "код", "", "C*"))) == ("КОД", "C*")
+    for record, expected in [(a, (("C*",), ("Go",))), (c, (("Go",), ())), (d, ((), ()))]:
+        tagged = replace(record, hubs=("C* *",), labels=(" Go ", "go", ""))
+        assert (values(tagged, "topic"), values(tagged, "label")) == expected
+        assert tagged.hubs == ("C* *",) and tagged.labels == (" Go ", "go", "")
+        bare = Record(record.id, record.url)
+        assert values(bare, "topic") == values(bare, "label") == ()

@@ -13,7 +13,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .catalog import complexity_label
 from .ports import ArtifactStore, CatalogStore, JobStore
-from .sources import SOURCES
+from .sources import domains
 
 ROOT = Path(__file__).parent
 HTML_UPLOAD_MIB = 20
@@ -22,7 +22,6 @@ TEMPLATES = Jinja2Templates(directory=ROOT / "templates")
 TEMPLATES.env.globals.update(
     html_upload_mib=HTML_UPLOAD_MIB,
     complexity_label=complexity_label,
-    article_domains=tuple(source.domain for source in SOURCES),
     archive_states={
         "waiting": "Ожидает",
         "saved": "Сохранена",
@@ -101,6 +100,7 @@ def render(
     request: Request, template: str, *, status_code: int = 200, **context: object
 ) -> HTMLResponse:
     context.setdefault("now", time.time())
+    context["article_domains"] = domains()
     response = TEMPLATES.TemplateResponse(
         request, template, {"csrf": csrf_token(request), **context}, status_code=status_code
     )

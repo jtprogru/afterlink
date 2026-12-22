@@ -3,8 +3,8 @@ from urllib.parse import quote, unquote
 
 from bs4 import BeautifulSoup, Tag
 
-from ..ports import Record
-from .base import Address, ProcessingError, UnavailableError, meta, published_at, text, timestamp
+from ...ports import Record
+from ..base import Address, ProcessingError, UnavailableError, meta, published_at, text, timestamp
 
 
 class Medium:
@@ -12,6 +12,12 @@ class Medium:
     image_hosts = frozenset(
         {"miro.medium.com", "cdn-images-1.medium.com", "cdn-images-2.medium.com"}
     )
+
+    def topics(self, record: Record) -> tuple[str, ...]:
+        return ()
+
+    def publication_types(self, record: Record) -> tuple[str, ...]:
+        return ()
 
     def parse(self, host: str, path: str) -> tuple[str, str] | None:
         if not re.fullmatch(r"(?:[a-z0-9][a-z0-9-]{0,62}\.)?medium\.com", host):
