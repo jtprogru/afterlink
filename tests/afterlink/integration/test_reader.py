@@ -1,3 +1,4 @@
+import time
 from base64 import b64decode
 from dataclasses import replace
 
@@ -50,7 +51,7 @@ def run(client, monkeypatch, respond, now=100):
         nonlocal now
         now += delay
 
-    monkeypatch.setattr(worker.time, "sleep", advance)
+    monkeypatch.setattr(worker, "sleep", advance)
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
         runner = worker.Worker(state.catalog, state.files, state.jobs, http, lambda: now)
         assert runner.run_once()
@@ -69,7 +70,11 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
         <span class="tm-article-complexity__label">Средний</span>
         <div id="post-content-body">Текст</div></article>"""
 
+    real_sleep = time.sleep
+
     def reply(request):
+        # subprocess also uses time.sleep while waiting for Pandoc to exit.
+        assert time.sleep is real_sleep
         return httpx.Response(200, headers={"content-type": "text/html"}, content=raw.encode())
 
     def refresh():

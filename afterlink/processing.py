@@ -1,7 +1,7 @@
 import subprocess
-import time
 from collections.abc import Callable
 from html import escape
+from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -112,7 +112,7 @@ def _download(record: Record, client: httpx.Client, before: Callable[[bool], Non
         except ValueError as exc:
             raise ProcessingError("Запрещённый переход: неверный адрес или ID") from exc
         before(hop == 0)
-        deadline = time.monotonic() + 30
+        deadline = monotonic() + 30
         with client.stream(
             "GET", url, timeout=30, follow_redirects=False, headers={"Accept-Encoding": "identity"}
         ) as response:
@@ -137,7 +137,7 @@ def _download(record: Record, client: httpx.Client, before: Callable[[bool], Non
                 raise ProcessingError("Неожиданное сжатие HTML")
             data = bytearray()
             for chunk in response.iter_bytes():
-                if time.monotonic() > deadline:
+                if monotonic() > deadline:
                     raise TemporaryError("Таймаут чтения HTML")
                 if len(data) + len(chunk) > 8 * 1024 * 1024:
                     raise ProcessingError("Превышен размер HTML (8 МиБ)")

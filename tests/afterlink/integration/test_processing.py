@@ -181,10 +181,8 @@ def test_p03_links_do_not_break_conversion():
 
 
 def test_p03_timeout_for_slow_stream(monkeypatch):
-    import time
-
     now = 0.0
-    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(processing, "monotonic", lambda: now)
 
     def trickle():
         nonlocal now

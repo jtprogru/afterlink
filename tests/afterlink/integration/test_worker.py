@@ -420,7 +420,7 @@ def test_p04_redirect_throttle(tmp_path, queue, monkeypatch):
         nonlocal now
         now += delay
 
-    monkeypatch.setattr(worker.time, "sleep", advance)
+    monkeypatch.setattr(worker, "sleep", advance)
     with httpx.Client(transport=httpx.MockTransport(reply)) as client:
         worker.Worker(Catalog(tmp_path), Files(tmp_path), queue, client, lambda: now).run_once()
     assert requests == [(URL, 100.0), ("https://habr.com/en/articles/42/", now)]

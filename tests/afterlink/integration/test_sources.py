@@ -129,7 +129,7 @@ def test_add_process_read_offline_and_rebuild(tmp_path, monkeypatch, url, raw, i
             nonlocal now
             now += delay
 
-        monkeypatch.setattr(worker.time, "sleep", advance)
+        monkeypatch.setattr(worker, "sleep", advance)
         runner = worker.Worker(state.catalog, state.files, state.jobs, http, lambda: now)
         assert runner.run_once()
         item = state.catalog.get(article_id)

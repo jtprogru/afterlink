@@ -5,7 +5,6 @@ import os
 import random
 import signal
 import sys
-import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +13,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from math import ceil
 from threading import Event
+from time import monotonic, sleep, time
 from types import FrameType
 
 import httpx
@@ -73,7 +73,7 @@ class Worker:
     files: ArtifactStore
     jobs: JobStore
     client: httpx.Client
-    clock: Callable[[], float] = time.time
+    clock: Callable[[], float] = time
     _next_idle_log: float = field(default=0, init=False)
 
     def run_once(self) -> bool:
@@ -124,7 +124,7 @@ class Worker:
 
     def _process(self, job: Job) -> None:
         context = _context(job)
-        started = time.monotonic()
+        started = monotonic()
         images_only = job.stage == "images"
         if images_only:
             log.info("%s Дозагрузка изображений из сохранённого HTML, режим=images", context)
@@ -142,7 +142,7 @@ class Worker:
                     break
                 if first or until - now > 6:
                     raise _Throttled(until)
-                time.sleep(until - now)
+                sleep(until - now)
 
         def reserve(first: bool) -> None:
             nonlocal job
@@ -232,7 +232,7 @@ class Worker:
             log.info(
                 "%s Готово за %.1f с: HTML %d байт, Markdown %d байт",
                 context,
-                time.monotonic() - started,
+                monotonic() - started,
                 html.size,
                 md.size,
             )
@@ -288,7 +288,7 @@ def main() -> int:
                 if args.once:
                     break
                 if not claimed:
-                    time.sleep(1)
+                    sleep(1)
     except (StorageError, ConverterUnavailable) as exc:
         log.error("Остановка из-за ошибки: %s", exc)
         return 1
