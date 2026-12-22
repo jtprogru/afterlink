@@ -21,9 +21,11 @@ from .archive import damaged, verified
 from .catalog import parse_url
 from .images import cached_image
 from .imports import MAX_BYTES
+from .library import FACETS
 from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
 from .processing import ProcessingError, extract_body
 from .reader import reader_html
+from .sources import SOURCES
 from .web import ROOT, LocalOnly, get_catalog, get_files, get_jobs, render, require_csrf
 
 router = APIRouter()
@@ -31,12 +33,27 @@ CatalogDep = Annotated[CatalogStore, Depends(get_catalog)]
 JobsDep = Annotated[JobStore, Depends(get_jobs)]
 FilesDep = Annotated[ArtifactStore, Depends(get_files)]
 PAGE_SIZES = (10, 25, 50, 100, 500)
+SORTS = {"added": "По добавлению", "published": "По публикации", "title": "По названию"}
+FLAGS = {
+    "readable": "Можно читать локально",
+    "attention": "Нужны действия",
+    "unavailable": "Недоступен оригинал",
+    "known": "Указана сложность",
+}
+
+
+def catalog_params(request: Request) -> dict[str, str]:
+    params = request.query_params
+    keys = ("page", "size", "sort", "status", "q", "site", *FACETS, *FLAGS)
+    return {key: params[key] for key in keys if key in params}
+
+
+def query_string(params: dict[str, str]) -> str:
+    return "?" + urlencode(params) if params else ""
 
 
 def catalog_query(request: Request) -> str:
-    params = request.query_params
-    query = urlencode({k: params[k] for k in ("page", "size", "status") if k in params})
-    return f"?{query}" if query else ""
+    return query_string(catalog_params(request))
 
 
 @router.get("/healthz")
@@ -80,22 +97,57 @@ def catalog_page(
     size: int = 25,
     status: str = "total",
 ) -> HTMLResponse:
-    counts = catalog.summary()
+    library = catalog.library()
+    counts = library.summary()
     if size not in PAGE_SIZES or status not in counts:
         raise HTTPException(422, "Неизвестный размер страницы или статус статьи")
-    pages = max(1, (counts[status] + size - 1) // size)
-    if page > pages and status == "total":
-        raise HTTPException(404, "Нет такой страницы каталога")
-    # The worker can empty the last page of a filtered list during live refresh.
-    page = min(page, pages)
-    articles = catalog.list_page(page, size, status=status)
+    params = catalog_params(request)
+    if params.get("sort", "added") not in SORTS:
+        raise HTTPException(422, "Неизвестный порядок сортировки")
+    year = params.get("year")
+    if year and not (len(year) == 4 and year.isascii() and year.isdigit() and year != "0000"):
+        raise HTTPException(422, "Укажите год публикации четырьмя цифрами")
+    if any(params[key] != "1" for key in FLAGS if key in params):
+        raise HTTPException(422, "Некорректный флаг каталога")
+    if params.get("site") and params["site"] not in {source.domain for source in SOURCES}:
+        raise HTTPException(422, "Неизвестный сайт публикации")
+    matches = library.select(params)
+    total = len(matches)
+    pages = max(1, (total + size - 1) // size)
+    context = {k: v for k, v in params.items() if k != "page" and v.strip()}
+    filters = {
+        key: query_string({k: v for k, v in context.items() if k != key})
+        for key in context
+        if key not in ("size", "sort") and not (key == "status" and status == "total")
+    }
+    if page > pages:
+        if not filters:
+            raise HTTPException(404, "Нет такой страницы каталога")
+        # The worker can empty the last page of a filtered list during live refresh.
+        page = pages
+        params["page"] = str(page)
+    articles = matches[(page - 1) * size : page * size]
     first = 1 if page <= 5 else page - 2
     last = pages if page >= pages - 4 else page + 2
     numbers = sorted({1, pages, *range(first, last + 1)})
+    groups = {key: [g.name for g in library.groups(key)] for key in FACETS}
+    for key, names in groups.items():
+        # A bookmarked group may no longer exist; keep it when another filter changes.
+        current = params.get(key, "").strip()
+        if current and current.casefold() not in map(str.casefold, names):
+            names.append(current)
     return render(
         request,
         "index.html",
+        page_context=context,
+        filters=filters,
+        flags=FLAGS,
+        facets=FACETS,
+        groups=groups,
+        sorts=SORTS,
+        params=params,
         summary=counts,
+        total=total,
         articles=articles,
         active=jobs.active_states([item.record.id for item in articles]),
         last_seen=jobs.last_seen(),
@@ -105,7 +157,7 @@ def catalog_page(
         sizes=PAGE_SIZES,
         size=size,
         status=status,
-        catalog_query=catalog_query(request),
+        catalog_query=query_string(params),
     )
 
 

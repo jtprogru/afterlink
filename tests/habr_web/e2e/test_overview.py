@@ -4,6 +4,24 @@ from habr_web.adapters.catalog import Catalog
 from habr_web.ports import Record
 
 
+def test_search_title_author(server, library):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/")
+        field = page.locator("[name=q]")
+        field.fill("анНА", timeout=1200)
+        field.blur()
+        assert page.url.endswith("/")
+        page.get_by_role("button", name="Найти").click()
+        assert "/catalog?" in page.url
+        expect(page.locator("tbody tr")).to_have_count(3)
+        field.fill("Beta")
+        field.blur()
+        expect(page.locator("tbody tr")).to_have_count(3)
+        field.press("Enter")
+        expect(page.locator("tbody tr")).to_have_count(1)
+
+
 def test_legacy_anchor(server, tmp_path):
     with server() as client, sync_playwright() as pw:
         Catalog(tmp_path).merge_batch(

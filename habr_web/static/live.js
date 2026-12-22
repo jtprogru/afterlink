@@ -86,8 +86,9 @@ async function refresh(manual = false) {
 
 const filters = document.querySelector('#filters');
 if (filters) {
-  filters.addEventListener('change', () => filters.requestSubmit());
-  filters.querySelector('button').hidden = true;
+  filters.addEventListener('change', event => {
+    if (event.target.matches('select, input[type=checkbox]')) filters.requestSubmit();
+  });
   for (const input of document.querySelectorAll('.views input')) {
     try {
       if (input.value === localStorage.getItem('catalogView')) input.checked = true;

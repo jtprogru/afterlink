@@ -3,6 +3,10 @@
 {% block heading %}Обзор<span class="long"> библиотеки</span>{% endblock %}
 {% block content %}
   <div class="overview-tools">
+    <form method="get" action="/catalog" role="search">
+      <input type="search" name="q" id="search" aria-label="Поиск по названию или автору" placeholder="Поиск по названию или автору">
+      <button>Найти</button>
+    </form>
     {% include 'add.html' %}
     <a id="articles" href="/catalog">Открыть каталог</a>
   </div>
