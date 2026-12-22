@@ -1,0 +1,129 @@
+{% macro icon(name) -%}
+  {% set paths = {
+    'auto': 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2Z M12 17v4 M8 21h8',
+    'light': 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M19 19l-1.4-1.4M5 19l1.4-1.4M19 5l-1.4 1.4',
+    'dark': 'M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z',
+    'catalog': 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+    'upload': 'M12 16V3m-5 5 5-5 5 5M4 14v4q0 2 2 2h12q2 0 2-2v-4',
+    'download': 'M12 3v13m-5-5 5 5 5-5M4 14v4q0 2 2 2h12q2 0 2-2v-4',
+    'external': 'M14 4h6v6m0-6L10 14M10 5H5q-1 0-1 1v13q0 1 1 1h13q1 0 1-1v-5',
+    'image': 'M3 4h18v16H3z M3 17l5-5 4 4 4-5 5 6 M11 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+    'preview': 'M2 12q10-16 20 0-10 16-20 0z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    'play': 'M6 4v16l13-8z', 'pause': 'M8 5v14M16 5v14', 'cancel': 'M6 6l12 12M18 6 6 18',
+    'filter': 'M3 5h18l-7 8v5l-4 2v-7z',
+    'calculate': 'M5 3h14v18H5z M8 7h8 M9 12h.1 M15 12h.1 M9 16h.1 M15 16h.1',
+    'pulse': 'M2 12h5l3-9 4 18 3-9h5',
+    'sync': 'M20 5v5h-5m5 0a8.3 8.3 0 0 0-15-3M4 19v-5h5m-5 0a8.3 8.3 0 0 0 15 3',
+    'link': 'M10 13a4.5 4.5 0 0 0 6.5 0l4-4a4.6 4.6 0 0 0-6.5-6.5l-2.5 2.6M14 11a4.5 4.5 0 0 0-6.5 0l-4 4a4.6 4.6 0 0 0 6.5 6.5l2.5-2.6',
+    'plus': 'M5 12h14M12 5v14', 'next': 'm9 6 6 6-6 6', 'back': 'm15 6-6 6 6 6',
+    'book': 'M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z',
+    'clock': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+    'code': 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+    'check': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0m-13 0 3 3 5-6',
+    'inspect': 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6M10 7v3m0 3h.01',
+    'error': 'M10 4q2-3 4 0l8 14q1 2-2 2H4q-3 0-2-2zM12 9v4m0 3.5h.01',
+    'file': 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
+    'list': 'M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1',
+    'compact': 'M3 4h18M3 8h18M3 12h18M3 16h18M3 20h18',
+    'stop': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9h6v6H9z'
+  } %}
+  <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
+{%- endmacro %}
+{% macro publication(record) -%}
+  {% if record.labels %}{{ record.labels|join(' · ') }} · {% endif %}Сложность: {{ complexity_label(record) }}
+{%- endmacro %}
+{% macro download(fmt, name) -%}
+  <a class="button secondary" id="{{ fmt }}" href="/articles/{{ record.id }}/files/{{ fmt }}" download>{{ icon('download') }} Скачать {{ name }}</a>
+{%- endmacro %}
+{% macro original() -%}
+  <a class="button secondary" id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }} Оригинал на {{ record.domain }}</a>
+{%- endmacro %}
+{% macro metric(label, number, glyph, tone, href='', current=false, included=false) %}
+  <div class="{{ tone }}{% if included %} included{% endif %}">
+    <dt>{{ icon(glyph) }}{% if href %}<a id="metric-{{ tone }}" href="{{ href }}" aria-describedby="count-{{ tone }}" {% if current %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt>
+    <dd id="count-{{ tone }}">{{ number }}</dd>
+  </div>
+{% endmacro %}
+{% set live = last_seen is defined and request.method == 'GET' %}
+{% set recent = last_seen is defined and last_seen is not none and now - last_seen < 30 %}
+<!doctype html>
+{% set theme = request.cookies.get('theme') if request.cookies.get('theme') in ('light', 'dark') else 'auto' %}
+<html lang="ru" data-theme="{{ theme }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page_title }} · Afterlink</title>
+    <link rel="icon" href="/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+    <link rel="stylesheet" href="/static/style.css">
+    {% if live %}<script defer src="/static/live.js"></script>{% endif %}
+  </head>
+  <body>
+    <a class="skip" href="#main">К содержимому</a>
+    <header class="top">
+      <div class="wrap">
+        <a class="brand" href="/">
+          <svg width="30" height="34" viewBox="0 0 30 34" aria-hidden="true">
+            <path fill="#ff672e" d="M2 5Q2 1 6 1H24Q28 1 28 5V31Q28 34 25 32L15 25 5 32Q2 34 2 31Z"/>
+            <path fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 20L15 7L21 20M11 16H19"/>
+          </svg>Afterlink
+        </a>
+        <nav aria-label="Разделы">
+          {% set section = request.url.path %}
+          {% if section in ('/articles', '/collection') %}{% set section = '/' %}
+          {% elif section.startswith('/articles/') or (section == '/' and 'page' in request.query_params) %}{% set section = '/catalog' %}{% endif %}
+          {% for path, label, glyph in [('/', 'Обзор', 'book'), ('/catalog', 'Каталог', 'catalog'), ('/imports', 'Импорт', 'upload'), ('/processing', 'Обработка', 'pulse')] %}
+            <a href="{{ path }}" {% if section == path or section.startswith(path ~ '/') %}aria-current="page"{% endif %}>{{ icon(glyph) }}{{ label }}</a>
+          {% endfor %}
+        </nav>
+        <div class="utilities">
+          {% if last_seen is defined %}
+            <a class="signal" href="/processing">
+              <span id="worker" data-live title="Последний сигнал: {{ last_seen|timestamp if last_seen is not none else 'нет данных' }}" class="{{ 'online' if recent }}">
+                {% if recent %}<span><span class="long">Обработчик </span>активен</span>{% else %}Нет сигнала{% endif %}
+              </span>
+            </a>
+          {% endif %}
+          {% if request.method == 'GET' %}
+            <form id="theme" method="post" action="/theme" aria-label="Тема оформления">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="back" value="{{ theme_back or request.url.path ~ ('?' ~ request.url.query if request.url.query else '') }}">
+              {% set modes = {
+                'auto': ('light', 'Тема: системная. Переключить на светлую'),
+                'light': ('dark', 'Тема: светлая. Переключить на тёмную'),
+                'dark': ('auto', 'Тема: тёмная. Переключить на системную')
+              } %}
+              <button name="theme" value="{{ modes[theme][0] }}" title="{{ modes[theme][1] }}" aria-label="{{ modes[theme][1] }}">
+                {% for key, (next, label) in modes.items() %}
+                  <span data-mode="{{ key }}" data-next="{{ next }}" data-label="{{ label }}" {% if key != theme %}hidden{% endif %}>{{ icon(key) }}</span>
+                {% endfor %}
+              </button>
+            </form>
+          {% endif %}
+        </div>
+      </div>
+    </header>
+    <main class="wrap" id="main">
+      <header class="heading">
+        {% if back_url %}
+          <a class="button secondary" href="{{ back_url }}">{{ icon('back') }} {{ back_label }}</a>
+        {% else %}
+          <h1>{% block heading %}{{ page_title }}{% endblock %}</h1>
+        {% endif %}
+        {% if live %}
+          <div class="refresh" hidden>
+            <label for="interval">Авто<span class="long">обновление</span></label>
+            <select id="interval">
+              <option value="5">5 с</option><option value="15">15 с</option>
+              <option value="30">30 с</option><option value="60">1 мин</option>
+              <option value="0">Выкл.</option>
+            </select>
+            <button type="button" class="secondary" id="sync" aria-label="Обновить сейчас" title="Обновить сейчас">{{ icon('sync') }}<span>Обновить</span></button>
+          </div>
+        {% endif %}
+      </header>
+      {% if live %}<div id="notice" role="status" class="sr"></div>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>
