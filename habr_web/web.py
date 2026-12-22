@@ -16,9 +16,11 @@ from .ports import ArtifactStore, CatalogStore, JobStore
 from .sources import SOURCES
 
 ROOT = Path(__file__).parent
-MAX_BODY = 6 * 1024 * 1024
+HTML_UPLOAD_MIB = 20
+MIB = 1024 * 1024
 TEMPLATES = Jinja2Templates(directory=ROOT / "templates")
 TEMPLATES.env.globals.update(
+    html_upload_mib=HTML_UPLOAD_MIB,
     complexity_label=complexity_label,
     article_domains=tuple(source.domain for source in SOURCES),
     archive_states={
@@ -117,15 +119,20 @@ class LocalOnly:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        html_upload = scope["method"] == "POST" and re.fullmatch(
+            r"/articles/[0-9]+/html", scope["path"]
+        )
+        file_mib = HTML_UPLOAD_MIB if html_upload else 5
+        max_body = (file_mib + 1) * MIB  # Allow for multipart headers and form fields.
         size = 0
 
         async def limited() -> Message:
             nonlocal size
             message = await receive()
             size += len(message.get("body", b""))
-            if size > MAX_BODY:
+            if size > max_body:
                 raise HTTPException(
-                    413, "Слишком большой запрос. Максимальный размер файла — 5 МиБ."
+                    413, f"Слишком большой запрос. Максимальный размер файла — {file_mib} МиБ."
                 )
             return message
 

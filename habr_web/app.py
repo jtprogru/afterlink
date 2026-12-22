@@ -23,13 +23,22 @@ from .archive import damaged, verified
 from .catalog import parse_url
 from .collection import COLLECTION_LIMIT, processed_candidates, random_collection, suggest
 from .images import cached_image
-from .imports import MAX_BYTES
 from .library import FACETS, published, topics
 from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
 from .processing import ProcessingError, extract_body
 from .reader import reader_html
 from .sources import SOURCES
-from .web import ROOT, LocalOnly, get_catalog, get_files, get_jobs, render, require_csrf
+from .web import (
+    HTML_UPLOAD_MIB,
+    MIB,
+    ROOT,
+    LocalOnly,
+    get_catalog,
+    get_files,
+    get_jobs,
+    render,
+    require_csrf,
+)
 
 router = APIRouter()
 CatalogDep = Annotated[CatalogStore, Depends(get_catalog)]
@@ -336,9 +345,10 @@ def upload_html(
     item = find(catalog, article_id)
     if jobs.active_states([article_id]):
         raise Conflict("Дождитесь завершения текущего задания статьи")
-    raw = file.file.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES:
-        raise HTTPException(413, "Размер HTML превышает 5 МиБ")
+    limit = HTML_UPLOAD_MIB * MIB
+    raw = file.file.read(limit + 1)
+    if len(raw) > limit:
+        raise HTTPException(413, f"Размер HTML превышает {HTML_UPLOAD_MIB} МиБ")
     try:
         extract_body(item.record, raw)
     except ProcessingError as exc:

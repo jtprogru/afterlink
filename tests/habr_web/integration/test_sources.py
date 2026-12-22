@@ -172,6 +172,15 @@ def test_browser_html_after_403(tmp_path):
         assert client.post(form["action"], files=files).status_code == 403
         wrong = {"file": ("wrong.html", NEWS_HTML, "text/html")}
         assert client.post(form["action"], files=wrong, data=csrf).status_code == 422
+        assert "20 МиБ" in card.text
+        limit = 20 * 1024 * 1024
+        for size in (limit + 1, 22 * 1024 * 1024):
+            oversized = {"file": ("big.html", b"x" * size, "text/html")}
+            refusal = client.post(form["action"], files=oversized, data=csrf)
+            assert refusal.status_code == 413 and "20 МиБ" in refusal.text
+            assert state.jobs.latest(record.id).state == "failed"
+        raw = raw.ljust(limit)
+        files = {"file": ("page.html", raw, "text/html")}
         assert client.post(form["action"], files=files, data=csrf).status_code == 303
         assert client.post(form["action"], files=files, data=csrf).status_code == 409
         assert runner.run_once() and state.jobs.latest(record.id).attempts == 0
