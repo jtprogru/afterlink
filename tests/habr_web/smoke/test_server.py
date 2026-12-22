@@ -35,3 +35,12 @@ def test_web_ready(server):
         css = client.get("/static/style.css")
         assert css.status_code == 200
         assert css.headers["content-type"].startswith("text/css")
+        for path, mime, signature in (
+            ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+            ("/apple-touch-icon.png", "image/png", b"\x89PNG"),
+            ("/apple-touch-icon-precomposed.png", "image/png", b"\x89PNG"),
+        ):
+            icon = client.get(path)
+            assert icon.status_code == 200
+            assert icon.headers["content-type"] == mime
+            assert icon.content.startswith(signature)
