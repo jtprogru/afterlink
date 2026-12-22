@@ -1,6 +1,7 @@
 import hashlib
 import time
 from typing import Annotated, Literal
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -10,6 +11,7 @@ from .ports import JobStore
 from .web import data_dir, get_jobs, render, require_csrf
 
 router = APIRouter(prefix="/processing")
+TIME_ZONES = sorted(available_timezones())
 
 
 def get_batches(request: Request) -> Batches:
@@ -54,6 +56,7 @@ def processing(
         request_after=jobs.request_after(),
         now=now,
         schedule=schedule,
+        zones=TIME_ZONES,
         plan=plan,
         runs=batches.runs(),
         history={batch.id: batch for batch in batches.history()},

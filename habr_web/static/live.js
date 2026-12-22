@@ -115,6 +115,14 @@ async function refresh(manual = false, draw = null) {
   }
 }
 
+document.querySelector('.schedule-form')?.addEventListener('input', () => {
+  const recheck = document.querySelector('#recheck');
+  if (recheck) {
+    recheck.hidden = false;
+    document.querySelector('form[action="/processing/schedule"]').hidden = true;
+  }
+});
+
 const filters = document.querySelector('#filters');
 if (filters) {
   filters.addEventListener('change', event => {

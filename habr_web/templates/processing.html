@@ -68,12 +68,17 @@
           <p>Расписание выключено. В него попадут только статьи, добавленные после включения.</p>
           <form method="get" action="/processing" class="schedule-form">
             <label>Период, минут <input type="number" min="1" max="525600" name="period" value="{{ plan.period if plan else 60 }}" required></label>
-            <label>Часовой пояс <input name="zone" value="{{ plan.zone if plan else 'UTC' }}" placeholder="Europe/Moscow" required></label>
+            <label>Часовой пояс
+              <select name="zone" required>
+                {% for zone in zones %}<option{% if zone == (plan.zone if plan else 'UTC') %} selected{% endif %}>{{ zone }}</option>{% endfor %}
+              </select>
+            </label>
             <label>Лимит статей <input type="number" name="cap" min="1" value="{{ plan.cap if plan else 10 }}" required></label>
             <button class="secondary">{{ icon('check') }} Проверить расписание</button>
           </form>
           {% if plan %}
-            <p>Ближайший запуск при включении сейчас: {{ plan.local_time }} ({{ plan.zone }}). Сейчас попадут: 0. Лимит: {{ plan.cap }}.</p>
+            <p>Каждые {{ plan.period }} мин. Ближайший запуск при включении сейчас: {{ plan.local_time }} ({{ plan.zone }}). Сейчас попадут: 0. Лимит: {{ plan.cap }}.</p>
+            <p class="hint" id="recheck" hidden>Параметры изменились. Проверьте расписание ещё раз.</p>
             <form method="post" action="/processing/schedule">
               {{ token() }}
               <input type="hidden" name="period" value="{{ plan.period }}">
