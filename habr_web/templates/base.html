@@ -36,7 +36,7 @@
   <a class="button secondary" id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }} Оригинал на {{ record.domain }}</a>
 {%- endmacro %}
 {% macro metric(label, number, glyph, tone, href='') %}
-  <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a href="{{ href }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd>{{ number }}</dd></div>
+  <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a href="{{ href }}" aria-describedby="count-{{ tone }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd id="count-{{ tone }}">{{ number }}</dd></div>
 {% endmacro %}
 {% set live = last_seen is defined and request.method == 'GET' %}
 {% set recent = last_seen is defined and last_seen is not none and now - last_seen < 30 %}
@@ -60,8 +60,11 @@
           </svg>Закладки
         </a>
         <nav aria-label="Разделы">
-          {% for path, label, glyph in [('/', 'Каталог', 'catalog'), ('/imports', 'Импорт', 'upload'), ('/processing', 'Обработка', 'pulse')] %}
-            <a href="{{ path }}" {% if request.url.path == path or request.url.path.startswith(path ~ '/') or (path == '/' and request.url.path.startswith('/articles')) %}aria-current="page"{% endif %}>{{ icon(glyph) }}{{ label }}</a>
+          {% set section = request.url.path %}
+          {% if section == '/articles' %}{% set section = '/' %}
+          {% elif section.startswith('/articles/') or (section == '/' and 'page' in request.query_params) %}{% set section = '/catalog' %}{% endif %}
+          {% for path, label, glyph in [('/', 'Обзор', 'book'), ('/catalog', 'Каталог', 'catalog'), ('/imports', 'Импорт', 'upload'), ('/processing', 'Обработка', 'pulse')] %}
+            <a href="{{ path }}" {% if section == path or section.startswith(path ~ '/') %}aria-current="page"{% endif %}>{{ icon(glyph) }}{{ label }}</a>
           {% endfor %}
         </nav>
         {% if last_seen is defined %}
@@ -78,7 +81,7 @@
         {% if back_url %}
           <a class="button secondary" href="{{ back_url }}">{{ icon('back') }} {{ back_label }}</a>
         {% else %}
-          <h1>{{ page_title }}</h1>
+          <h1>{% block heading %}{{ page_title }}{% endblock %}</h1>
         {% endif %}
         {% if live %}
           <div class="refresh" hidden>

@@ -26,11 +26,12 @@ def test_occupied_port(tmp_path):
 
 def test_web_ready(server):
     with server() as client:
-        page = client.get("/")
-        assert page.status_code == 200
-        assert "text/html" in page.headers["content-type"]
-        assert "<form" in page.text
-        assert 'href="/static/style.css"' in page.text
+        for path in ("/", "/catalog"):
+            page = client.get(path)
+            assert page.status_code == 200
+            assert "text/html" in page.headers["content-type"]
+            assert "<form" in page.text
+            assert 'href="/static/style.css"' in page.text
         css = client.get("/static/style.css")
         assert css.status_code == 200
         assert css.headers["content-type"].startswith("text/css")

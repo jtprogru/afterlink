@@ -22,14 +22,21 @@ def test_filter_jump_and_compact_view(server, tmp_path, javascript, width):
         )
         page.set_default_timeout(5000)
         page.goto(str(client.base_url))
+        page.get_by_role("link", name="Каталог", exact=True).click()
         page.get_by_role("link", name="Ожидают", exact=True).click()
         expect(page.locator(".range")).to_have_text("Показано 1–25 из 100")
         page.get_by_label("На странице", exact=True).select_option("10")
         if not javascript:
             page.get_by_role("button", name="Применить").click()
         expect(page.locator(".range")).to_have_text("Показано 1–10 из 100")
-        first = page.locator("tbody tr").first
+        expect(page.get_by_label("Список", exact=True)).to_be_checked()
+        rows = page.locator("tbody tr")
+        first = rows.first
         height = first.bounding_box()["height"]
+        if javascript:
+            assert rows.nth(1).bounding_box()["y"] > first.bounding_box()["y"]
+            page.get_by_label("Карточки").check()
+            assert rows.nth(1).bounding_box()["y"] == first.bounding_box()["y"]
         compact = page.get_by_label("Компактный список")
         compact.check()
         assert first.bounding_box()["height"] < height

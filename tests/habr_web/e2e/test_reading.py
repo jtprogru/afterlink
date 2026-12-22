@@ -50,6 +50,8 @@ def test_local_reader(server, tmp_path, javascript, width):
 
         page.route("**/*", local_only)
         page.goto(origin)
+        page.get_by_role("link", name="Каталог", exact=True).click()
+        expect(page).to_have_url(origin + "/catalog")
         if javascript:
             page.get_by_label("Карточки").check()
         read_link = page.get_by_role("link", name="Читать: Пример")

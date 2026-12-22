@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set page_title = 'Каталог' %}
-{% macro page_url(n) -%}/?page={{ n }}&amp;size={{ size }}&amp;status={{ status }}#articles{%- endmacro %}
+{% macro page_url(n) -%}/catalog?page={{ n }}&amp;size={{ size }}&amp;status={{ status }}#articles{%- endmacro %}
 {% macro pager(position) %}
   {% if pages > 1 %}
     <nav class="pager" aria-label="Страницы каталога {{ 'сверху' if position == 'top' else 'снизу' }}">
@@ -11,7 +11,7 @@
         {% else %}<a href="{{ page_url(n) }}" aria-label="Страница {{ n }}" {% if n not in (1, pages) and (n - page)|abs > 1 %}class="extra-page"{% endif %}>{{ n }}</a>{% endif %}
       {% endfor %}
       {% if page < pages %}<a rel="next" href="{{ page_url(page + 1) }}" aria-label="Следующая страница">{{ icon('next') }}</a>{% endif %}
-      <form class="jump" action="/#articles" method="get">
+      <form class="jump" action="/catalog#articles" method="get">
         <input type="hidden" name="status" value="{{ status }}">
         <input type="hidden" name="size" value="{{ size }}">
         <label for="page-{{ position }}">Страница</label>
@@ -22,25 +22,16 @@
   {% endif %}
 {% endmacro %}
 {% block content %}
-  <section class="hero">
-    <form method="post" action="/articles" class="link-form">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label for="url">Ссылка на статью</label>
-      <div class="url-field">{{ icon('link') }}<input id="url" name="url" type="url" placeholder="https://…" value="{{ url }}" required {% if error %}aria-invalid="true" aria-describedby="link-error" autofocus{% endif %}></div>
-      <button>{{ icon('plus') }} Добавить</button>
-    </form>
-    {% if error %}<p role="alert" id="link-error">{{ error }}</p>{% endif %}
-    <p class="hint">{{ article_domains|join(' · ') }}. Ссылка сохранится без скачивания. Есть выгрузка? <a href="/imports">Импорт JSON</a>.</p>
-  </section>
+  {% include 'add.html' %}
   <dl id="metrics" data-live class="surface stats">
     {% for key, label, glyph in [('total','Всего','book'), ('saved','Сохранены','check'), ('waiting','Ожидают','clock'), ('html','Только HTML','code'), ('check','Проверить','inspect'), ('errors','Ошибки','error')] %}
-      {{ metric(label, summary[key], glyph, key, '/?status=' ~ key ~ '&size=' ~ size ~ '#articles') }}
+      {{ metric(label, summary[key], glyph, key, '/catalog?status=' ~ key ~ '&size=' ~ size ~ '#articles') }}
     {% endfor %}
   </dl>
   <section class="surface library" id="articles">
     <div class="toolbar">
       <h2>Статьи</h2>
-      <form id="filters" method="get" action="/#articles">
+      <form id="filters" method="get" action="/catalog#articles">
         <label for="status">Статус</label>
         <select id="status" name="status">
           {% for key, label in [('total','Все'), ('waiting','Ожидают обработки'), ('saved','Сохранены'), ('html','Только HTML'), ('check','Требуют проверки'), ('errors','Ошибки')] %}
@@ -96,13 +87,13 @@
       {% elif status != 'total' %}
         <div class="empty">
           <h3>Нет статей с таким статусом</h3>
-          <a class="button secondary" href="/?size={{ size }}#articles">{{ icon('catalog') }} Показать все статьи</a>
+          <a class="button secondary" href="/catalog?size={{ size }}#articles">{{ icon('catalog') }} Показать все статьи</a>
         </div>
       {% else %}
         <div class="empty">
           {{ icon('book') }}
           <h3>В каталоге пока нет статей.</h3>
-          <p>Добавьте первую ссылку выше или загрузите закладки из файла.</p>
+          <p>Раскройте «Добавить статью» выше или загрузите закладки из файла.</p>
           <a class="button secondary" href="/imports">{{ icon('upload') }} Загрузить JSON</a>
         </div>
       {% endif %}

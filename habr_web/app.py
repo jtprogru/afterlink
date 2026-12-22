@@ -51,22 +51,34 @@ def index(
     catalog: CatalogDep,
     jobs: JobsDep,
     page: Annotated[int, Query(ge=1)] = 1,
-    size: int = 25,
-    status: str = "total",
+) -> Response:
+    if query := catalog_query(request):
+        return RedirectResponse("/catalog" + query)
+    return dashboard(request, catalog, jobs)
+
+
+def dashboard(
+    request: Request, catalog: CatalogStore, jobs: JobStore, *, url: str = "", error: str = ""
 ) -> HTMLResponse:
-    return listing(request, catalog, jobs, page, size, status)
+    return render(
+        request,
+        "dashboard.html",
+        summary=catalog.summary(),
+        last_seen=jobs.last_seen(),
+        url=url,
+        error=error,
+        status_code=422 if error else 200,
+    )
 
 
-def listing(
+@router.get("/catalog")
+def catalog_page(
     request: Request,
-    catalog: CatalogStore,
-    jobs: JobStore,
-    page: int = 1,
+    catalog: CatalogDep,
+    jobs: JobsDep,
+    page: Annotated[int, Query(ge=1)] = 1,
     size: int = 25,
     status: str = "total",
-    *,
-    url: str = "",
-    error: str = "",
 ) -> HTMLResponse:
     counts = catalog.summary()
     if size not in PAGE_SIZES or status not in counts:
@@ -83,7 +95,6 @@ def listing(
     return render(
         request,
         "index.html",
-        status_code=422 if error else 200,
         summary=counts,
         articles=articles,
         active=jobs.active_states([item.record.id for item in articles]),
@@ -95,8 +106,6 @@ def listing(
         size=size,
         status=status,
         catalog_query=catalog_query(request),
-        url=url,
-        error=error,
     )
 
 
@@ -107,7 +116,7 @@ def add_article(
     try:
         article_id, normalized = parse_url(url)
     except ValueError as exc:
-        return listing(request, catalog, jobs, url=url, error=str(exc))
+        return dashboard(request, catalog, jobs, url=url, error=str(exc))
     report = catalog.merge_batch([Record(article_id, normalized)], "manual")
     suffix = "" if report.added else "?duplicate=1"
     return RedirectResponse(f"/articles/{article_id}{suffix}", status_code=303)

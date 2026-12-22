@@ -61,7 +61,7 @@ code { color: var(--ink); font-size: .95em; }
 #worker::before { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent); }
 .online { color: var(--green); }
 body:has(#notice.stale) #worker { color: var(--muted); }
-.panel, .hero, .surface {
+.panel, .surface {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--paper);
@@ -112,16 +112,12 @@ button:active, .button:active { transform: translateY(1px); }
 .refresh button { width: var(--control-height); }
 #sync[aria-busy] .icon { color: var(--orange); animation: rotate 1s linear infinite; }
 @keyframes rotate { to { transform: rotate(360deg); } }
-.hero {
-  padding: var(--gap);
-  background: #fff3e5 url(range.svg) right bottom / auto 100% no-repeat;
-  border-color: light-dark(#f1dfcc, #584638);
-  color: #242532;
-}
-.hero .hint { margin: .75rem 0 0; color: #635951; }
-.hero a { color: #a8370c; font-weight: 600; }
-.hero [role=alert] { color: #a5292c; }
-.hero > * { max-width: 60%; }
+.overview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.overview-tools form[role=search] { flex: 1 1 22rem; flex-wrap: nowrap; }
+.overview-tools #search { flex: 1; }
+.overview-tools > .add { margin: 0; }
+.overview-tools > .add[open] { flex-basis: 100%; }
+.add .link-form { margin-top: 1rem; }
 .link-form label { width: 100%; font-size: 1.2rem; font-weight: 700; letter-spacing: -.02em; }
 .url-field { position: relative; flex: 1; min-width: 0; }
 .url-field .icon { position: absolute; inset: 50% auto auto 1rem; transform: translateY(-50%); color: var(--muted); }
@@ -244,8 +240,6 @@ li + li { margin-top: .6rem; }
 .file-picker .icon { position: absolute; left: 1.875rem; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .file-picker input::file-selector-button { padding-left: 2.6rem; margin-right: .75rem; }
 @media (max-width: 71rem) {
-  .hero { background-size: 55% auto; }
-  .hero > * { max-width: 63%; }
   .stats div { padding-inline: .8rem; }
   .stats dt { font-size: .82rem; gap: .35rem; }
   .catalog th:first-child { width: 39%; }
@@ -259,11 +253,9 @@ li + li { margin-top: .6rem; }
 }
 @media (max-width: 56rem) {
   .top .wrap { grid-template-columns: 1fr auto; grid-template-rows: minmax(var(--control-height), auto) auto; padding-top: .65rem; gap: .4rem; }
-  .top nav { grid-row: 2; grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; }
+  .top nav { grid-row: 2; grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; }
   .top nav a { height: 3rem; justify-content: center; }
   .columns { grid-template-columns: minmax(0, 1fr); }
-  .hero { background-size: auto 7rem; padding-bottom: 7rem; }
-  .hero > * { max-width: 100%; }
   .views label:has(#grid) { display: none; }
   .library:has(#compact:checked) .catalog {
     tr { gap: .15rem .65rem; padding-block: .45rem; }
@@ -301,8 +293,6 @@ li + li { margin-top: .6rem; }
   .refresh { font-size: .8rem; }
   .link-form > *, .panel form:not(.limit-form) > button, .toolbar form { flex-basis: 100%; }
   .toolbar form > button, .reader footer .button, .file .button, .metadata .button { width: 100%; }
-  .hero { background-size: auto 5.25rem; padding: 1rem 1rem 5.25rem; }
-  .hero .hint { margin-top: .5rem; font-size: .825rem; }
   .stats { padding-block: .9rem; row-gap: .9rem; }
   .stats div { padding-inline: .65rem; position: relative; }
   .stats dt { font-size: .78rem; }
@@ -324,19 +314,12 @@ li + li { margin-top: .6rem; }
 }
 @media (max-width: 25rem) {
   .top nav .icon { display: none; }
+  .top nav { grid-template-columns: auto auto auto auto; }
+  .top nav a { font-size: .8rem; }
   .refresh label, .jump label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .stats div { padding-inline: .38rem; }
   .stats dt { font-size: .75rem; }
-  .hero { padding-inline: .9rem; }
-}
-@media (prefers-color-scheme: dark) {
-  .hero { background-color: #352b29; background-image: linear-gradient(90deg, #352b29 40%, transparent 85%), url(range.svg); background-size: 100% 100%, auto 100%; color: var(--ink); }
-  .hero .hint { color: #e7d2c8; }
-  .hero a { color: var(--accent); }
-  .hero [role=alert] { color: var(--danger); }
-  @media (max-width: 71rem) { .hero { background-size: 100% 100%, 55% auto; } }
-  @media (max-width: 56rem) { .hero { background-image: linear-gradient(#352b29, transparent), url(range.svg); background-size: 100% 7rem, auto 7rem; } }
-  @media (max-width: 38rem) { .hero { background-size: 100% 5.25rem, auto 5.25rem; } }
+
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

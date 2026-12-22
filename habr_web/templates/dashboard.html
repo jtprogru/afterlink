@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% set page_title = 'Обзор библиотеки' %}
+{% block heading %}Обзор<span class="long"> библиотеки</span>{% endblock %}
+{% block content %}
+  <div class="overview-tools">
+    {% include 'add.html' %}
+    <a id="articles" href="/catalog">Открыть каталог</a>
+  </div>
+  <div id="dashboard" data-live>
+    {% if not summary.total %}<p>В каталоге пока нет статей.</p>{% endif %}
+  </div>
+{% endblock %}

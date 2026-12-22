@@ -48,7 +48,7 @@ def test_changed_bytes_not_served(tmp_path):
         (tmp_path / "target" / md.key).write_bytes(b"!" * md.size)
         response = client.get("/articles/17/files/md")
         assert response.status_code == 409
-        assert "Требует проверки" in client.get("/").text
+        assert "Требует проверки" in client.get("/catalog").text
         card = client.get("/articles/17").text
         assert "Скачать Markdown" not in card and "Пересобрать Markdown" in card
         assert client.get("/articles/17/files/html").status_code == 200

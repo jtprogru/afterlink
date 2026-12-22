@@ -23,7 +23,8 @@ def test_shared_page_layout(server, tmp_path):
             baseline = None
             page.set_viewport_size({"width": width, "height": 800})
             for path, section in [
-                ("/", "Каталог"),
+                ("/", "Обзор"),
+                ("/catalog", "Каталог"),
                 ("/imports", "Импорт"),
                 ("/processing", "Обработка"),
                 ("/articles/1", "Каталог"),
@@ -35,7 +36,15 @@ def test_shared_page_layout(server, tmp_path):
                 if path == "/?page=0":
                     assert response.status == 422
                 nav = page.get_by_role("navigation", name="Разделы")
+                expect(nav.get_by_role("link")).to_have_text(
+                    ["Обзор", "Каталог", "Импорт", "Обработка"]
+                )
                 expect(nav.locator("[aria-current=page]")).to_have_text(section)
+                expect(page.locator(".brand")).to_have_attribute("href", "/")
+                if path in ("/articles/1", "/articles/999"):
+                    expect(page.get_by_role("link", name="В каталог")).to_have_attribute(
+                        "href", "/catalog"
+                    )
                 title = page.locator("h1")
                 expect(title).to_be_visible()
                 layout = [link.bounding_box() for link in nav.get_by_role("link").all()]

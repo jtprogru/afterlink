@@ -9,9 +9,23 @@ from habr_web.ports import Record
 
 def test_page_validation_preserves_json_for_non_browser_clients(tmp_path):
     with TestClient(create_app(tmp_path)) as client:
-        response = client.get("/?page=0", headers={"Accept": "application/json"})
+        response = client.get(
+            "/?page=0", headers={"Accept": "application/json"}, follow_redirects=False
+        )
         assert response.status_code == 422
         assert response.json()["detail"][0]["loc"] == ["query", "page"]
+
+
+def test_legacy_catalog_urls(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        client.app.state.catalog.merge_batch(
+            [Record(i, f"https://habr.com/ru/articles/{i}/") for i in range(1, 27)], "json"
+        )
+        for query in ("page=2", "size=10", "status=waiting", "page=2&size=10&status=waiting"):
+            response = client.get("/?" + query)
+            assert len(response.history) == 1 and response.url.path == "/catalog"
+            assert response.text == client.get("/catalog?" + query).text
+        assert 'id="article-11"' in response.text
 
 
 def test_catalog_filters_before_pagination(tmp_path):

@@ -20,7 +20,7 @@ def test_persistent_article(server):
         assert article.status_code == 200
         assert "Ожидает" in article.text and URL in article.text
     with server() as client:
-        listing = client.get("/")
+        listing = client.get("/catalog")
         assert listing.text.count('href="/articles/123"') == 1
         assert client.get("/articles/404").status_code == 404
 
@@ -51,7 +51,7 @@ def test_rejected_link_preserves_input(server):
             assert page.select_one("#url")["value"] == url
             assert page.select_one("#link-error").text
             assert page.find("x") is None
-        assert "В каталоге пока нет статей" in client.get("/").text
+        assert "В каталоге пока нет статей" in client.get("/catalog").text
 
 
 def test_two_urls_one_article(server):
@@ -67,4 +67,4 @@ def test_two_urls_one_article(server):
         ]
         card = client.get("/articles/123?duplicate=1")
         assert first in card.text and "Уже в коллекции" in card.text
-        assert client.get("/").text.count('href="/articles/123"') == 1
+        assert client.get("/catalog").text.count('href="/articles/123"') == 1

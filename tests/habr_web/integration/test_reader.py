@@ -83,7 +83,7 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
     assert run(client, monkeypatch, reply).state == "succeeded"
     first = state.catalog.get(17)
     assert first.checked_at == 100 and first.record.labels == ("Кейс", "Перевод")
-    for path in ("/", "/articles/17", "/articles/17/read", "/articles/17/files/md"):
+    for path in ("/catalog", "/articles/17", "/articles/17/read", "/articles/17/files/md"):
         text = client.get(path).content.decode()
         assert all(value in text for value in ("Кейс", "Перевод", "Средний"))
     assert "03.01.2026 07:00 UTC" in client.get("/articles/17").text
@@ -98,7 +98,7 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
     run(client, monkeypatch, lambda _: pytest.fail("local rebuild"), 400)
     card = client.get("/articles/17").text
     assert "Оригинал недоступен" in card and "HTTP 410" in card
-    assert "Оригинал недоступен" in client.get("/?status=errors").text
+    assert "Оригинал недоступен" in client.get("/catalog?status=errors").text
     assert "01.01.1970 00:03 UTC" in card and "01.01.1970 00:05 UTC" in card
     assert "01.01.1970 00:06 UTC" in card
 
@@ -113,7 +113,7 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
     assert not restored.record.labels and not restored.record.complexity
     assert "Не указана" in client.get("/articles/17").text
     monkeypatch.setenv("HABR_DEFAULT_COMPLEXITY", "Простой")
-    for path in ("/", "/articles/17", "/articles/17/read"):
+    for path in ("/catalog", "/articles/17", "/articles/17/read"):
         page = client.get(path).text
         assert "Простой (по умолчанию)" in page and "Оригинал недоступен" not in page
 
@@ -121,7 +121,7 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
 def test_read_html_only_and_no_untrusted_markup(client, tmp_path):
     assert client.get("/articles/17/read").status_code == 404
     assert client.get("/articles/999/read").status_code == 404
-    assert "/articles/17/read" not in client.get("/").text
+    assert "/articles/17/read" not in client.get("/catalog").text
     raw = PAGE.replace(
         b"<p>",
         b"""<script>alert(1)</script><style>body{display:none}</style>
@@ -132,7 +132,7 @@ def test_read_html_only_and_no_untrusted_markup(client, tmp_path):
         <p onclick="alert(1)" style="background:url(https://outside.test/)">""",
     )
     item = archive(client, raw)
-    assert "/articles/17/read" in client.get("/").text
+    assert "/articles/17/read" in client.get("/catalog").text
     assert "/articles/17/read" in client.get("/articles/17").text
     page = read(client)
     assert page.select_one(".prose h2").text == "Раздел"

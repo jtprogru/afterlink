@@ -275,7 +275,7 @@ def test_processing_refresh_skips_unchanged_history(tmp_path):
         changed = client.get("/processing", headers=headers)
         assert changed.status_code == 200 and "Продолжить" in changed.text
         assert changed.headers["etag"] != first.headers["etag"]
-        assert "На паузе" in client.get("/").text
+        assert "На паузе" in client.get("/catalog").text
         assert "На паузе" in client.get("/articles/22").text
 
 

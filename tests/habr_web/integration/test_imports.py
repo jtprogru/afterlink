@@ -164,7 +164,7 @@ def test_c04_preview(client, tmp_path, local):
     assert "Всего строк: 11" in page.text
     assert "Добавлено: 11" in page.text
     assert page.select_one('form[action="/imports/confirm"] [name=token]')["value"]
-    assert "пока нет статей" in client.get("/").text
+    assert "пока нет статей" in client.get("/catalog").text
 
 
 @pytest.mark.parametrize(
@@ -186,7 +186,7 @@ def test_c09_local_only(client, tmp_path, bad_source):
     )
     assert response.status_code == 422
     assert html(response).select_one("[role=alert]")
-    assert "пока нет статей" in client.get("/").text
+    assert "пока нет статей" in client.get("/catalog").text
 
 
 @pytest.mark.parametrize(
@@ -203,7 +203,7 @@ def test_c05_bad_upload(client, bad, reason):
     assert response.status_code == 422
     assert reason in html(response).select_one("[role=alert]").text
     assert not html(response).select_one("[name=token]")
-    assert "пока нет статей" in client.get("/").text
+    assert "пока нет статей" in client.get("/catalog").text
 
 
 def confirmation(preview):
@@ -255,7 +255,7 @@ def test_c06_conflicts_and_duplicates(client):
     assert "Строка 1" in result.text and "title" in result.text
     assert "Название №1" in client.get("/articles/1").text
     assert "Автор" in client.get("/articles/2").text
-    assert len(html(client.get("/")).select("tbody tr")) == 2
+    assert len(html(client.get("/catalog")).select("tbody tr")) == 2
 
 
 def test_c04_cancel(client):
@@ -263,7 +263,7 @@ def test_c04_cancel(client):
     fields = confirmation(preview)
     assert client.post("/imports/cancel", data=fields).status_code == 303
     assert client.post("/imports/confirm", data=fields).status_code == 410
-    assert "пока нет статей" in client.get("/").text
+    assert "пока нет статей" in client.get("/catalog").text
 
 
 def test_c09_post_protection_and_escaping(client):
@@ -285,9 +285,9 @@ def test_c09_post_protection_and_escaping(client):
     fields = confirmation(preview)
     for path in ["/imports/cancel", "/imports/confirm"]:
         assert client.post(path, data={"token": fields["token"]}).status_code == 403
-    assert "пока нет статей" in client.get("/").text
+    assert "пока нет статей" in client.get("/catalog").text
     assert client.post("/imports/confirm", data=fields).status_code == 303
-    for path in ["/", "/articles/1"]:
+    for path in ["/catalog", "/articles/1"]:
         page = html(client.get(path))
         assert payload in page.text
         scripts = page.find_all("script")
@@ -303,7 +303,7 @@ def test_c04_restart(client, tmp_path):
         assert "предпросмотр" in refused.text
         fields["csrf"] = csrf(restarted)
         assert restarted.post("/imports/confirm", data=fields).status_code == 410
-        assert "пока нет статей" in restarted.get("/").text
+        assert "пока нет статей" in restarted.get("/catalog").text
 
 
 def test_c07_concurrent_confirm(client):
@@ -311,7 +311,7 @@ def test_c07_concurrent_confirm(client):
     with ThreadPoolExecutor(max_workers=2) as pool:
         requests = [pool.submit(client.post, "/imports/confirm", data=fields) for _ in range(2)]
     assert sorted(result.result().status_code for result in requests) == [303, 410]
-    assert len(html(client.get("/")).select("tbody tr")) == 1
+    assert len(html(client.get("/catalog")).select("tbody tr")) == 1
 
 
 def test_c07_failed_transaction(client, tmp_path):
@@ -322,7 +322,7 @@ def test_c07_failed_transaction(client, tmp_path):
                       BEGIN SELECT RAISE(ABORT,'stop'); END""")
     assert client.post("/imports/confirm", data=fields).status_code == 409
     assert "Статья №1" in client.get("/articles/1").text
-    assert len(html(client.get("/")).select("tbody tr")) == 1
+    assert len(html(client.get("/catalog")).select("tbody tr")) == 1
 
 
 def test_c07_busy(client, tmp_path):
@@ -331,7 +331,7 @@ def test_c07_busy(client, tmp_path):
         busy = client.post("/imports/confirm", data=fields)
     assert busy.status_code == 503
     assert "занята" in busy.text
-    assert "пока нет статей" in client.get("/").text
+    assert "пока нет статей" in client.get("/catalog").text
 
 
 def test_c04_other_session_and_expiry(client, monkeypatch):
@@ -342,7 +342,7 @@ def test_c04_other_session_and_expiry(client, monkeypatch):
         for path in ["/imports/cancel", "/imports/confirm"]:
             result = foreign.post(path, data=dict(fields, csrf=csrf(foreign)))
             assert result.status_code == 410
-        assert "пока нет статей" in client.get("/").text
+        assert "пока нет статей" in client.get("/catalog").text
         report = client.post("/imports/confirm", data=fields).headers["location"]
         assert foreign.get(report).status_code == 410
     another = confirmation(upload(client, dump(row(2))))
@@ -360,4 +360,4 @@ def test_c06_json_before_manual(client):
     )
     assert "Уже в коллекции" in repeated.text
     assert "JSON" in repeated.text and "Название №1" in repeated.text
-    assert len(html(client.get("/")).select("tbody tr")) == 2
+    assert len(html(client.get("/catalog")).select("tbody tr")) == 2
