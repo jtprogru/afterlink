@@ -445,7 +445,7 @@ def storage_error(request: Request, exc: Exception) -> HTMLResponse:
 
 def create_app(root: Path) -> FastAPI:
     db.initialize(root)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Afterlink", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.root = root
     app.state.secret = secrets.token_bytes(32)
     catalog: CatalogStore = Catalog(root)

@@ -82,7 +82,11 @@ def test_shared_page_layout(server, tmp_path):
                     ["Обзор", "Каталог", "Импорт", "Обработка"]
                 )
                 expect(nav.locator("[aria-current=page]")).to_have_text(section)
-                expect(page.locator(".brand")).to_have_attribute("href", "/")
+                brand = page.get_by_role("link", name="Afterlink", exact=True)
+                expect(brand).to_be_visible()
+                expect(brand).to_have_attribute("href", "/")
+                name, separator, product = page.title().rpartition(" · ")
+                assert name and separator and product == "Afterlink"
                 if path in ("/articles/1", "/articles/999"):
                     expect(page.get_by_role("link", name="В каталог")).to_have_attribute(
                         "href", "/catalog"
