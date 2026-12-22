@@ -33,7 +33,7 @@
   <a class="button secondary" id="{{ fmt }}" href="/articles/{{ record.id }}/files/{{ fmt }}" download>{{ icon('download') }} Скачать {{ name }}</a>
 {%- endmacro %}
 {% macro original() -%}
-  <a class="button secondary" id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }} Оригинал на Хабре</a>
+  <a class="button secondary" id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }} Оригинал на {{ record.domain }}</a>
 {%- endmacro %}
 {% macro metric(label, number, glyph, tone, href='') %}
   <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a href="{{ href }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd>{{ number }}</dd></div>
@@ -45,7 +45,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ page_title }} · Закладки Хабра</title>
+    <title>{{ page_title }} · Закладки</title>
     <link rel="stylesheet" href="/static/style.css">
     {% if live %}<script defer src="/static/live.js"></script>{% endif %}
   </head>
@@ -57,7 +57,7 @@
           <svg width="30" height="34" viewBox="0 0 30 34" aria-hidden="true">
             <path fill="#ff672e" d="M2 5Q2 1 6 1H24Q28 1 28 5V31Q28 34 25 32L15 25 5 32Q2 34 2 31Z"/>
             <path stroke="white" stroke-width="3" stroke-linecap="round" d="M10 9v10m10-10v10M10 14h10"/>
-          </svg>Закладки Хабра
+          </svg>Закладки
         </a>
         <nav aria-label="Разделы">
           {% for path, label, glyph in [('/', 'Каталог', 'catalog'), ('/imports', 'Импорт', 'upload'), ('/processing', 'Обработка', 'pulse')] %}

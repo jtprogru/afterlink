@@ -13,12 +13,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .catalog import complexity_label
 from .ports import ArtifactStore, CatalogStore, JobStore
+from .sources import SOURCES
 
 ROOT = Path(__file__).parent
 MAX_BODY = 6 * 1024 * 1024
 TEMPLATES = Jinja2Templates(directory=ROOT / "templates")
 TEMPLATES.env.globals.update(
     complexity_label=complexity_label,
+    article_domains=tuple(source.domain for source in SOURCES),
     archive_states={
         "waiting": "Ожидает",
         "saved": "Сохранена",

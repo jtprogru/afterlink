@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.parse import urlsplit
 
 
 class StorageError(Exception):
@@ -26,6 +27,10 @@ class Record:
     labels: tuple[str, ...] | None = None
     complexity: str | None = None
     modified_at: float | None = None
+
+    @property
+    def domain(self) -> str:
+        return urlsplit(self.url).netloc
 
 
 @dataclass(frozen=True)

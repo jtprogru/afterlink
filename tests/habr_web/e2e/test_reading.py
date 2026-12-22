@@ -73,7 +73,7 @@ def test_local_reader(server, tmp_path, javascript, width):
         page.get_by_role("link", name="Читать", exact=True).click()
         expect(page.get_by_text("Локальная копия")).to_be_visible()
         page.get_by_text("К карточке статьи").click()
-        page.get_by_role("button", name="Обновить с Хабра").click()
+        page.get_by_role("button", name="Обновить с сайта").click()
         expect(page.get_by_text("В очереди", exact=True)).to_be_visible()
         assert Jobs(tmp_path).latest(17).mode == "refresh"
         expect(page.get_by_role("link", name="Читать", exact=True)).to_be_visible()
