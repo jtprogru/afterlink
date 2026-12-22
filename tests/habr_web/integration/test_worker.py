@@ -305,7 +305,7 @@ def test_p07_bad_source(tmp_path, queue, bad):
     queue.enqueue(42, "rebuild")
     execute(tmp_path, queue, offline, now=200)
     latest = queue.latest(42)
-    assert latest.state == "failed" and "Хабра" in latest.error
+    assert latest.state == "failed" and "Обновите статью с сайта" in latest.error
     assert Catalog(tmp_path).get(42).status == "check"
     assert Files(tmp_path).open(article.md.key)
 

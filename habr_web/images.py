@@ -7,8 +7,9 @@ from collections.abc import Callable
 import httpx
 from bs4 import Tag
 
-from .ports import ArtifactStore, StorageError
+from .ports import ArtifactStore, Record, StorageError
 from .processing import TemporaryError
+from .sources import for_record
 
 log = logging.getLogger("habr_web.worker.images")
 MAX_IMAGE = 8 * 1024 * 1024
@@ -16,9 +17,12 @@ MAX_TOTAL = 64 * 1024 * 1024
 MAX_IMAGES = 100
 
 
-def image_url(tag: Tag) -> str | None:
+def image_url(tag: Tag, hosts: frozenset[str]) -> str | None:
     url = str(tag.get("src", ""))
-    if len(url) <= 4096 and re.fullmatch(r"https://habrastorage\.org/[^\s\\#]+", url):
+    if len(url) > 4096:
+        return None
+    match = re.fullmatch(r"https://([a-zA-Z0-9.-]+)/[^\s\\#\x00-\x1f\x7f]+", url)
+    if match and match[1].lower() in hosts:
         return url
     return None
 
@@ -83,7 +87,7 @@ def _download(client: httpx.Client, url: str, limit: int) -> bytes | None:
 
 def save_images(
     body: Tag,
-    article_id: int,
+    record: Record,
     version: str,
     files: ArtifactStore,
     client: httpx.Client,
@@ -94,7 +98,9 @@ def save_images(
     if not tags:
         log.info("%s Изображения: найдено 0, скачивать нечего", context)
         return None
-    sources = [url for tag in tags if (url := image_url(tag))]
+    article_id = record.id
+    hosts = for_record(record).source.image_hosts
+    sources = [url for tag in tags if (url := image_url(tag, hosts))]
     urls = list(dict.fromkeys(sources))
     skipped = len(tags) - len(sources) + max(0, len(urls) - MAX_IMAGES)
     index = files.images(article_id, version)

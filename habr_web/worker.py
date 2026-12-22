@@ -176,10 +176,10 @@ class Worker:
                 except StorageError as exc:
                     if article.html == html:
                         self.catalog.record_verification(job.article_id, "check", expected=article)
-                    raise ProcessingError("HTML недоступен. Обновите статью с Хабра") from exc
+                    raise ProcessingError("HTML недоступен. Обновите статью с сайта") from exc
             else:
                 if images_only or job.mode == "rebuild":
-                    raise ProcessingError("Сначала загрузите HTML с Хабра")
+                    raise ProcessingError("Сначала загрузите HTML статьи")
                 if job.attempts >= MAX_ATTEMPTS:
                     raise ProcessingError("Исчерпаны попытки загрузки")
             try:
@@ -207,7 +207,7 @@ class Worker:
                 try:
                     warning = save_images(
                         body,
-                        job.article_id,
+                        article.record,
                         html.sha256,
                         self.files,
                         self.client,
@@ -255,7 +255,7 @@ class Worker:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Обработчик очереди Хабра")
+    parser = argparse.ArgumentParser(description="Обработчик очереди статей")
     parser.add_argument("--once", action="store_true", help="Взять не больше одного задания")
     args = parser.parse_args()
     logging.basicConfig(

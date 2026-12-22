@@ -3,6 +3,7 @@ from bs4 import Tag
 
 from .images import image_id, image_url
 from .ports import Record
+from .sources import for_record
 
 TAGS = set(
     "p div span br hr h2 h3 h4 h5 h6 ul ol li dl dt dd blockquote pre code kbd samp "
@@ -12,6 +13,7 @@ TAGS = set(
 
 
 def reader_html(body: Tag, record: Record, images: dict[str, str]) -> str:
+    hosts = for_record(record).source.image_hosts
     local = set()
     for link in body.select("a[href]"):
         href = str(link["href"])
@@ -23,7 +25,7 @@ def reader_html(body: Tag, record: Record, images: dict[str, str]) -> str:
     for tag in body.select("h1"):
         tag.name = "h2"
     for tag in body.select("img"):
-        url = image_url(tag)
+        url = image_url(tag, hosts)
         key = image_id(url) if url else ""
         alt = str(tag.get("alt", "")).strip()
         if key in images:

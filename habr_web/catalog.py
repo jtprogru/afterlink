@@ -1,14 +1,8 @@
 import os
-import re
 from dataclasses import fields, replace
 
 from .ports import Conflict, Record, Report
-
-_URL = re.compile(
-    r"(?i:https://habr\.com)/((?:ru|en)/(?:companies/[a-zA-Z0-9_-]+/)?articles/)"
-    r"([0-9]+)/?(?:[?#]\S*)?",
-    re.ASCII,
-)
+from .sources import resolve
 
 
 def complexity_label(record: Record) -> str:
@@ -19,19 +13,18 @@ def complexity_label(record: Record) -> str:
 
 
 def parse_url(url: str) -> tuple[int, str]:
-    match = _URL.fullmatch(url)
-    if not match:
-        raise ValueError("Укажите HTTPS-ссылку на статью habr.com без порта и учётных данных")
-    digits = match[2].lstrip("0")
-    if not digits or len(digits) > 19 or int(digits) > 2**63 - 1:
-        raise ValueError("Некорректный ID статьи")
-    article_id = int(digits)
-    return article_id, f"https://habr.com/{match[1]}{article_id}/"
+    address = resolve(url)
+    return address.id, address.url
 
 
 def merge_record(current: Record, incoming: Record) -> tuple[Record, tuple[str, ...]]:
     if current.id != incoming.id:
         raise ValueError("Не совпадают ID статей")
+    if current.url != incoming.url:
+        try:
+            resolve(current.url).same_article(incoming.url)
+        except ValueError as exc:
+            raise Conflict("Один локальный ID соответствует разным статьям") from exc
     conflicts = []
     updates = {}
     for field in fields(Record):

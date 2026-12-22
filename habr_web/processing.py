@@ -1,8 +1,6 @@
-import json
 import subprocess
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from html import escape
 from urllib.parse import urljoin, urlsplit
 
@@ -10,19 +8,14 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 from bs4.exceptions import ParserRejectedMarkup
 
-from .catalog import complexity_label, parse_url
+from .catalog import complexity_label
 from .ports import Record
+from .sources import for_record
+from .sources.base import ProcessingError as ProcessingError
+from .sources.base import UnavailableError as UnavailableError
 
 
 class ConverterUnavailable(Exception):
-    pass
-
-
-class ProcessingError(Exception):
-    pass
-
-
-class UnavailableError(ProcessingError):
     pass
 
 
@@ -42,55 +35,16 @@ def check_pandoc() -> None:
         raise ConverterUnavailable("Нужен Pandoc с поддержкой --sandbox") from exc
 
 
-def _modified_at(page: BeautifulSoup, article_id: int) -> float | None:
-    for script in page.select('script[type="application/ld+json"]'):
-        try:
-            item = json.loads(script.string or "")
-            if not isinstance(item, dict) or item.get("@type") != "Article":
-                continue
-            if "url" in item and parse_url(str(item["url"]))[0] != article_id:
-                continue
-            date = datetime.fromisoformat(str(item.get("dateModified")))
-            if date.tzinfo is not None:
-                return date.astimezone(UTC).timestamp()
-        except ValueError, OverflowError, RecursionError:
-            continue
-    return None
-
-
 def extract_body(record: Record, raw: bytes) -> tuple[Record, Tag]:
     try:
         page = BeautifulSoup(raw.decode(), "html.parser")
     except (UnicodeDecodeError, ParserRejectedMarkup) as exc:
         raise ProcessingError("Некорректный HTML, ожидается UTF-8") from exc
-    identities = [str(tag["data-article-id"]) for tag in page.select("article[data-article-id]")]
-    for tag in page.select('link[rel=canonical][href], meta[property="og:url"][content]'):
-        try:
-            address = urljoin(record.url, str(tag.get("href") or tag.get("content")))
-            identities.append(str(parse_url(address)[0]))
-        except ValueError as exc:
-            raise ProcessingError("Неверный адрес статьи в HTML") from exc
-    if set(identities) != {str(record.id)}:
-        raise ProcessingError("ID статьи не подтверждён в HTML")
-    title = page.select_one("h1")
-    author = page.select_one(".tm-user-info__username")
-    date = page.select_one("time[datetime]")
-    hubs = tuple(
-        link.get_text(strip=True)
-        for link in page.select(".tm-hubs-list__link, .tm-publication-hub__link > span:first-child")
-    )
-    labels = dict.fromkeys(
-        text
-        for label in page.select(".tm-article-labels .publication-label")
-        if (text := label.get_text(" ", strip=True))
-    )
-    complexity = page.select_one(".tm-article-complexity__label")
-    body = page.select_one("#post-content-body") or page.select_one(".tm-article-body")
-    if body is None or title is None:
-        raise ProcessingError("Не найдены заголовок или текст статьи")
-    for tag in body.select("nav, aside, script, style, form, .tm-comments, .tm-ad-banner"):
+    address = for_record(record)
+    details, body = address.source.extract(address, page)
+    for tag in body.select("nav, aside, script, style, form, iframe, noscript, template"):
         tag.decompose()
-    if not body.get_text(strip=True) or not title.get_text(strip=True):
+    if not body.get_text(strip=True) or not details.title:
         raise ProcessingError("Пустой заголовок или текст статьи")
     for key in ("href", "src"):
         for tag in body.select(f"[{key}]"):
@@ -101,18 +55,6 @@ def extract_body(record: Record, raw: bytes) -> tuple[Record, Tag]:
                 tag[key] = url
             except ValueError:
                 del tag[key]
-    headline = title.get_text(" ", strip=True)
-    details = Record(
-        record.id,
-        record.url,
-        headline,
-        author.get_text(strip=True) if author else None,
-        str(date["datetime"]) if date else None,
-        hubs or None,
-        labels=tuple(labels) or None,
-        complexity=(complexity.get_text(strip=True) or None) if complexity else None,
-        modified_at=_modified_at(page, record.id),
-    )
     return details, body
 
 
@@ -162,12 +104,11 @@ def fetch(record: Record, client: httpx.Client, before: Callable[[bool], None]) 
 
 
 def _download(record: Record, client: httpx.Client, before: Callable[[bool], None]) -> bytes:
-    address = record.url
+    article = for_record(record)
+    address = article.url
     for hop in range(4):
         try:
-            article_id, url = parse_url(address)
-            if article_id != record.id:
-                raise ValueError
+            url = article.same_article(address)
         except ValueError as exc:
             raise ProcessingError("Запрещённый переход: неверный адрес или ID") from exc
         before(hop == 0)
