@@ -1,9 +1,10 @@
 import secrets
+import uuid
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -19,6 +20,7 @@ from .adapters.jobs import Jobs
 from .archive import damaged, verified
 from .catalog import parse_url
 from .images import cached_image
+from .imports import MAX_BYTES
 from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
 from .processing import ProcessingError, extract_body
 from .reader import reader_html
@@ -196,6 +198,32 @@ def download(article_id: int, fmt: str, catalog: CatalogDep, files: FilesDep) ->
         media_type="application/octet-stream",
         headers={"Content-Disposition": f'attachment; filename="{article_id}.{fmt}"'},
     )
+
+
+@router.post("/articles/{article_id}/html", dependencies=[Depends(require_csrf)])
+def upload_html(
+    request: Request,
+    article_id: int,
+    catalog: CatalogDep,
+    files: FilesDep,
+    jobs: JobsDep,
+    file: UploadFile,
+) -> RedirectResponse:
+    item = find(catalog, article_id)
+    if jobs.active_states([article_id]):
+        raise Conflict("Дождитесь завершения текущего задания статьи")
+    raw = file.file.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise HTTPException(413, "Размер HTML превышает 5 МиБ")
+    try:
+        extract_body(item.record, raw)
+    except ProcessingError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RecursionError as exc:
+        raise HTTPException(422, "Слишком глубокая вложенность HTML") from exc
+    html = files.put(article_id, uuid.uuid4().hex, "html", raw)
+    jobs.enqueue(article_id, "refresh", html=html)
+    return RedirectResponse(f"/articles/{article_id}{catalog_query(request)}", status_code=303)
 
 
 @router.post("/articles/{article_id}/jobs", dependencies=[Depends(require_csrf)])

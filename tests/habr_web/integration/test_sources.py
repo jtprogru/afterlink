@@ -148,6 +148,38 @@ def test_add_process_read_offline_and_rebuild(tmp_path, monkeypatch, url, raw, i
         assert seen == [url, image]
 
 
+def test_browser_html_after_403(tmp_path):
+    def respond(request):
+        assert str(request.url) == MEDIUM
+        return httpx.Response(403)
+
+    with (
+        TestClient(create_app(tmp_path), follow_redirects=False) as client,
+        httpx.Client(transport=httpx.MockTransport(respond)) as http,
+    ):
+        state = client.app.state
+        record = Record(*parse_url(MEDIUM))
+        state.catalog.merge_batch([record], "manual")
+        state.jobs.enqueue(record.id)
+        runner = worker.Worker(state.catalog, state.files, state.jobs, http)
+        assert runner.run_once() and state.jobs.latest(record.id).state == "failed"
+        path = f"/articles/{record.id}"
+        card = BeautifulSoup(client.get(path).text, "html.parser")
+        form = card.select_one("#html-file").find_parent("form")
+        csrf = {"csrf": form.select_one("[name=csrf]")["value"]}
+        raw = MEDIUM_HTML.split(b"<figure>")[0] + b"</section></article>"
+        files = {"file": ("page.html", raw, "text/html")}
+        assert client.post(form["action"], files=files).status_code == 403
+        wrong = {"file": ("wrong.html", NEWS_HTML, "text/html")}
+        assert client.post(form["action"], files=wrong, data=csrf).status_code == 422
+        assert client.post(form["action"], files=files, data=csrf).status_code == 303
+        assert client.post(form["action"], files=files, data=csrf).status_code == 409
+        assert runner.run_once() and state.jobs.latest(record.id).attempts == 0
+        assert client.get(path + "/files/html").content == raw
+        assert "First paragraph" in client.get(path + "/read").text
+        assert state.catalog.get(record.id).check_error == "HTTP 403"
+
+
 def test_fourth_source_only_needs_registration(monkeypatch):
     class Example:
         domain = "example.org"

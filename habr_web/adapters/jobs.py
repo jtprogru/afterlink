@@ -102,17 +102,26 @@ class Jobs:
     def __init__(self, root: Path):
         self.root = root
 
-    def enqueue(self, article_id: int, mode: str = "process") -> Job:
+    def enqueue(
+        self, article_id: int, mode: str = "process", *, html: Artifact | None = None
+    ) -> Job:
+        if html and (
+            mode != "refresh"
+            or not html.key.startswith(f"{article_id}/")
+            or not html.key.endswith(".html")
+        ):
+            raise Conflict("Файл HTML не соответствует заданию обновления")
         if mode not in ("process", "refresh", "rebuild", "retry", "images"):
             raise Conflict("Неизвестный режим задания")
         with connect(self.root, write=True) as db:
             latest = _latest(db, article_id)
             if latest and latest.state in ("queued", "running", "retry_wait"):
+                if html:
+                    raise Conflict("Дождитесь завершения текущего задания статьи")
                 return latest
             article = db.execute("SELECT html FROM articles WHERE id=?", (article_id,)).fetchone()
             if article is None:
                 raise Conflict("Статья не найдена")
-            html = None
             stage = "queued"
             if mode == "images":
                 if not article["html"]:
