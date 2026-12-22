@@ -23,12 +23,14 @@ def test_filter_jump_and_compact_view(server, tmp_path, javascript, width):
         page.set_default_timeout(5000)
         page.goto(str(client.base_url))
         page.get_by_role("link", name="Каталог", exact=True).click()
+        page.wait_for_load_state()
         page.get_by_role("link", name="Ожидают", exact=True).click()
         expect(page.locator(".range")).to_have_text("Показано 1–25 из 100")
         page.get_by_label("На странице", exact=True).select_option("10")
         if not javascript:
             page.get_by_role("button", name="Применить").click()
         expect(page.locator(".range")).to_have_text("Показано 1–10 из 100")
+        page.wait_for_load_state()
         expect(page.get_by_label("Список", exact=True)).to_be_checked()
         rows = page.locator("tbody tr")
         first = rows.first
@@ -48,6 +50,7 @@ def test_filter_jump_and_compact_view(server, tmp_path, javascript, width):
             expect(page.locator("#page-top")).to_have_value("8")
         page.locator(".jump button").first.click()
         expect(first).to_contain_text("Запись 74")
+        page.wait_for_load_state()
         if javascript:
             expect(compact).to_be_checked()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -55,6 +58,7 @@ def test_filter_jump_and_compact_view(server, tmp_path, javascript, width):
         expect(first).to_contain_text("Запись 84")
         page.get_by_role("link", name="Запись 84", exact=True).click()
         page.get_by_role("link", name="В каталог").click()
+        page.wait_for_load_state()
         expect(first).to_contain_text("Запись 84")
         page.get_by_label("Статус", exact=True).select_option("saved")
         if not javascript:

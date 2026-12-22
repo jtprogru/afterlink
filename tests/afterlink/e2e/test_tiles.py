@@ -104,6 +104,7 @@ def test_top_authors(overview, tmp_path):
     overview.reload()
     expect(overview.locator("#authors .rank")).to_have_count(5)
     overview.get_by_text("Все авторы", exact=False).click()
+    overview.wait_for_load_state()
     overview.locator("#author").select_option(label="Я9")
     expect(overview.locator("tbody tr")).to_have_count(1)
     check_rows(overview, 9)

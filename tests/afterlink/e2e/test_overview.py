@@ -19,6 +19,7 @@ def test_top_topics(server, tmp_path):
             [f"Тема {i:02}" for i in range(1, 9)]
         )
         page.get_by_text("Все тематики", exact=False).click()
+        page.wait_for_load_state()
         page.locator("#topic").select_option(label="Тема 10", timeout=1200)
         expect(page.locator("tbody tr")).to_have_count(1)
         expect(page.locator("#article-10")).to_be_visible()
