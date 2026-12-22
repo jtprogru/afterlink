@@ -23,7 +23,7 @@ from .archive import damaged, verified
 from .catalog import parse_url
 from .collection import COLLECTION_LIMIT, processed_candidates, random_collection, suggest
 from .images import cached_image
-from .library import FACETS, published, topics
+from .library import FACETS, Library, published, topics
 from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
 from .processing import ProcessingError, extract_body
 from .reader import reader_html
@@ -167,9 +167,6 @@ def catalog_page(
     status: str = "total",
 ) -> HTMLResponse:
     library = catalog.library()
-    counts = library.summary()
-    if size not in PAGE_SIZES or status not in counts:
-        raise HTTPException(422, "Неизвестный размер страницы или статус статьи")
     params = catalog_params(request)
     if params.get("sort", "added") not in SORTS:
         raise HTTPException(422, "Неизвестный порядок сортировки")
@@ -180,7 +177,11 @@ def catalog_page(
         raise HTTPException(422, "Некорректный флаг каталога")
     if params.get("site") and params["site"] not in {source.domain for source in SOURCES}:
         raise HTTPException(422, "Неизвестный сайт публикации")
-    matches = library.select(params)
+    selection = Library(library.select({**params, "status": "total"}), library.errors)
+    counts = selection.summary()
+    if size not in PAGE_SIZES or status not in counts:
+        raise HTTPException(422, "Неизвестный размер страницы или статус статьи")
+    matches = selection.select({"status": status})
     total = len(matches)
     pages = max(1, (total + size - 1) // size)
     context = {k: v for k, v in params.items() if k != "page" and v.strip()}

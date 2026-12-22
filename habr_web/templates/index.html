@@ -28,7 +28,7 @@
   <h2 class="quick-heading">Фильтр по статусу</h2>
   <dl id="metrics" data-live class="stats quick-filters">
     {% for key, label, glyph in [('total','Всего','book'), ('saved','Сохранены','check'), ('waiting','Ожидают','clock'), ('html','Только HTML','code'), ('check','Проверить','inspect'), ('errors','Ошибки','error')] %}
-      {{ metric(label, summary[key], glyph, key, '/catalog?status=' ~ key ~ '&size=' ~ size ~ '#articles') }}
+      {{ metric(label, summary[key], glyph, key, '/catalog?' ~ (dict(page_context, status=key, size=size)|urlencode)) }}
     {% endfor %}
   </dl>
   <section class="surface library" id="articles">
@@ -75,17 +75,15 @@
           {% endfor %}
           <button>{{ icon('filter') }} Применить</button>
         </div>
-        {% if filters %}
-          <div class="row active-filters">
-            {% set labels = dict(facets, site='Сайт', q='Поиск', status='Статус') %}
-            {% for key, remaining in filters.items() %}
-              {% set value = statuses[status] if key == 'status' else params[key] %}
-              {% set text = flags[key] if key in flags else labels[key] ~ ': ' ~ value %}
-              <a href="/catalog{{ remaining }}#articles" aria-label="Снять: {{ text }}">{{ text }} ×</a>
-            {% endfor %}
-            <a href="/catalog#articles">Сбросить</a>
-          </div>
-        {% endif %}
+        <div id="applied" class="row active-filters" {% if not filters %}hidden{% endif %}>
+          {% set labels = dict(facets, site='Сайт', q='Поиск', status='Статус') %}
+          {% for key, remaining in filters.items() %}
+            {% set value = statuses[status] if key == 'status' else params[key] %}
+            {% set text = flags[key] if key in flags else labels[key] ~ ': ' ~ value %}
+            <a href="/catalog{{ remaining }}#articles" aria-label="Снять: {{ text }}">{{ text }} ×</a>
+          {% endfor %}
+          <a href="/catalog#articles">Сбросить</a>
+        </div>
       </form>
       <div class="views" role="group" aria-label="Вид каталога">
         <label title="Список"><input type="radio" name="view" aria-label="Список" value="list" checked>{{ icon('list') }}</label>

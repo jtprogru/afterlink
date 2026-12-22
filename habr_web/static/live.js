@@ -12,12 +12,18 @@ function schedule() {
   }
 }
 
-function update(page, manual) {
+function update(page, manual, filterUrl) {
   const announcement = document.querySelector('[data-announce]')?.textContent;
   const worker = document.querySelector('#worker').textContent.trim();
   const focused = document.activeElement.id;
   const regions = [...document.querySelectorAll('[data-live]')];
+  if (filterUrl) regions.push(document.querySelector('#applied'));
   if (regions.some(region => !page.getElementById(region.id))) throw Error('Incomplete page');
+  if (filterUrl) {
+    const status = page.querySelector('#status').value;
+    history.replaceState(history.state, '', filterUrl);
+    document.querySelector('#status').value = status;
+  }
 
   // Keep the reviewed batch and its confirmation together, even if new articles arrive.
   const recalculate = document.querySelector('#recalculate');
@@ -33,7 +39,7 @@ function update(page, manual) {
       const copy = page.getElementById(item.id);
       if (!copy) continue;
       if (item.matches('details')) copy.open = true;
-      else if (item.name === 'page') copy.value = item.value;
+      else if (item.name === 'page') copy.value = filterUrl ? '' : item.value;
       else copy.checked = true;
     }
     if (!region.isEqualNode(next)) region.replaceWith(next);
@@ -45,7 +51,10 @@ function update(page, manual) {
   const status = document.querySelector('[data-announce]')?.textContent;
   notice.className = 'sr';
   const signal = document.querySelector('#worker').textContent.trim();
-  if (status && status !== announcement) notice.textContent = status;
+  if (filterUrl) {
+    const result = document.querySelector('#collection .range, #collection .empty h3');
+    notice.textContent = `${document.querySelector('#metrics [aria-current]').textContent}: ${result.textContent}`;
+  } else if (status && status !== announcement) notice.textContent = status;
   else if (worker !== signal) notice.textContent = signal;
   else if (manual || notice.dataset.error) notice.textContent = 'Данные обновлены';
   delete notice.dataset.error;
@@ -53,8 +62,8 @@ function update(page, manual) {
 }
 
 document.addEventListener('click', event => {
-  const draw = event.target.closest('a[data-draw]');
-  if (!draw || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const draw = event.target.closest('a[data-draw], .quick-filters a');
+  if (!draw || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   refresh(true, draw);
 });
@@ -86,7 +95,8 @@ async function refresh(manual = false, draw = null) {
     if (!response.ok) throw Error(response.status);
     const html = await response.text();
     if (controller.signal.aborted) return;
-    update(new DOMParser().parseFromString(html, 'text/html'), manual);
+    const filterUrl = draw?.closest('.quick-filters') ? url : null;
+    update(new DOMParser().parseFromString(html, 'text/html'), manual, filterUrl);
     etag = response.headers.get('ETag');
   } catch {
     if (pending !== controller) return;

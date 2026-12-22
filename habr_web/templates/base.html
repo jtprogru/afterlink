@@ -36,7 +36,7 @@
   <a class="button secondary" id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }} Оригинал на {{ record.domain }}</a>
 {%- endmacro %}
 {% macro metric(label, number, glyph, tone, href='') %}
-  <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a href="{{ href }}" aria-describedby="count-{{ tone }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd id="count-{{ tone }}">{{ number }}</dd></div>
+  <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a id="metric-{{ tone }}" href="{{ href }}" aria-describedby="count-{{ tone }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd id="count-{{ tone }}">{{ number }}</dd></div>
 {% endmacro %}
 {% set live = last_seen is defined and request.method == 'GET' %}
 {% set recent = last_seen is defined and last_seen is not none and now - last_seen < 30 %}

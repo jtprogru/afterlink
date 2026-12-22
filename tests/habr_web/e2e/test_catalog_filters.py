@@ -9,6 +9,54 @@ from habr_web.app import create_app
 from habr_web.ports import Record
 
 
+def test_quick_status_in_place(server, library):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(
+            base_url=str(client.base_url), viewport={"width": 1280, "height": 600}
+        )
+        page.goto("/catalog?" + urlencode(dict(q="Анна", size=10, sort="title", page=1)))
+        page.locator("#compact").check()
+        page.locator("#search").fill("черновик")
+        page.evaluate("window.initialDocument = document; scrollTo(0, 60)")
+        before = page.evaluate("scrollY")
+        saved = page.locator("#metric-saved")
+        saved.focus()
+        saved.press("Enter")
+        expect(page.locator("#status")).to_have_value("saved")
+        expect(saved).to_be_focused()
+        expect(saved).to_have_attribute("aria-current", "true")
+        expect(page.locator("#compact")).to_be_checked()
+        expect(page.locator("#search")).to_have_value("черновик")
+        expect(page.locator("#notice")).to_contain_text("из 2")
+        expect(page.locator("#metrics .total dd")).to_have_text("3")
+        expect(page.locator("tbody tr")).to_have_count(2)
+        assert page.evaluate("window.initialDocument === document && scrollY") == before > 0
+        assert not urlsplit(page.url).fragment
+        assert dict(parse_qsl(urlsplit(page.url).query)) == dict(
+            q="Анна", size="10", sort="title", status="saved"
+        )
+        page.locator("#sync").click()
+        expect(page.locator("#notice")).to_have_text("Данные обновлены")
+        expect(page.locator("tbody tr")).to_have_count(2)
+        previous = page.url
+        page.route("**/catalog?*", lambda route: route.fulfill(status=503), times=1)
+        page.locator("#metric-html").click()
+        expect(page.locator("#notice.stale")).to_be_visible()
+        assert page.url == previous
+        expect(page.locator("#status")).to_have_value("saved")
+        page.locator("#metric-html").click()
+        expect(page.locator("#collection .empty")).to_be_visible()
+        page.locator("#metric-total").click()
+        expect(page.locator("tbody tr")).to_have_count(3)
+        expect(page.locator("#applied")).not_to_contain_text("Статус:")
+        page.evaluate(
+            "document.querySelector('#metric-html').click(); "
+            "document.querySelector('#metric-saved').click()"
+        )
+        expect(page.locator("#status")).to_have_value("saved")
+        expect(page.locator("tbody tr")).to_have_count(2)
+
+
 def test_combined_filters(server, tmp_path):
     with server() as client, sync_playwright() as pw:
         Catalog(tmp_path).merge_batch(
