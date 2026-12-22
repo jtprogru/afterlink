@@ -126,6 +126,9 @@ def test_p04_restart(tmp_path, queue, caplog):
     assert requests == [100, 160, now]
     assert "HTTP 429" in caplog.text and "повтор через 60 с" in caplog.text
     assert "попытка 3/3" in caplog.text
+    article = Catalog(tmp_path).get(42)
+    assert article.checked_at == now and article.check_error == "HTTP 503"
+    assert article.unavailable_since is None
     assert "Ошибка на этапе download: HTTP 503" in caplog.text
     assert URL not in caplog.text
 
@@ -138,6 +141,7 @@ def test_p04_no_attempt_while_throttled(tmp_path, queue):
         worker.Worker(Catalog(tmp_path), Files(tmp_path), queue, client, lambda: 100).run_once()
     job = queue.latest(42)
     assert job.attempts == 0 and job.state == "retry_wait" and job.next_at == 160
+    assert Catalog(tmp_path).get(42).checked_at is None
 
 
 def response(request):
@@ -399,6 +403,7 @@ def test_p06_retry_refresh(tmp_path, queue, monkeypatch):
     execute(tmp_path, queue, offline, now=300)
     current = Catalog(tmp_path).get(42)
     assert current.html == failed.html and b"Changed" in Files(tmp_path).open(current.md.key)
+    assert current.checked_at == 200 and current.check_error is None
 
 
 def test_p04_redirect_throttle(tmp_path, queue, monkeypatch):

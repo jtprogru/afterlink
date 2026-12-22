@@ -6,6 +6,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from habr_web.adapters.catalog import Catalog
 from habr_web.adapters.files import Files
+from habr_web.adapters.jobs import Jobs
 from habr_web.images import image_id
 from habr_web.ports import Record
 
@@ -71,5 +72,10 @@ def test_local_reader(server, tmp_path, javascript, width):
         expect(page.get_by_role("button", name="Скачать изображения")).to_be_visible()
         page.get_by_role("link", name="Читать", exact=True).click()
         expect(page.get_by_text("Локальная копия")).to_be_visible()
+        page.get_by_text("К карточке статьи").click()
+        page.get_by_role("button", name="Обновить с Хабра").click()
+        expect(page.get_by_text("В очереди", exact=True)).to_be_visible()
+        assert Jobs(tmp_path).latest(17).mode == "refresh"
+        expect(page.get_by_role("link", name="Читать", exact=True)).to_be_visible()
         assert not external
         browser.close()

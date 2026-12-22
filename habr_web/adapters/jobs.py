@@ -184,6 +184,19 @@ class Jobs:
         with connect(self.root, write=True) as db:
             _update(db, job, now, "lease_until=?", now + ttl)
 
+    def record_check(
+        self, job: Job, now: float, error: str | None = None, *, unavailable: bool = False
+    ) -> None:
+        with connect(self.root, write=True) as db:
+            _update(db, job, now, "stage='download'")
+            db.execute(
+                """UPDATE articles SET checked_at=?, check_error=?, unavailable_since=CASE
+                    WHEN ? IS NULL THEN NULL
+                    WHEN ? THEN coalesce(unavailable_since, ?)
+                    ELSE unavailable_since END WHERE id=?""",
+                (now, error, error, unavailable, now, job.article_id),
+            )
+
     def checkpoint(
         self,
         job: Job,

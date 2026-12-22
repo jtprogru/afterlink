@@ -9,7 +9,7 @@ from ..ports import Article, Artifact, ArtifactStore, Conflict, Record, Report, 
 from ..processing import ProcessingError, extract_body
 from .db import connect
 
-HAS_ERROR = """error IS NOT NULL OR (
+HAS_ERROR = """error IS NOT NULL OR unavailable_since IS NOT NULL OR (
     SELECT state FROM jobs WHERE article_id=articles.id ORDER BY id DESC LIMIT 1
 )='failed'"""
 

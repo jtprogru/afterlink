@@ -29,6 +29,7 @@ from .processing import (
     ConverterUnavailable,
     ProcessingError,
     TemporaryError,
+    UnavailableError,
     check_pandoc,
     convert,
     extract_body,
@@ -181,10 +182,19 @@ class Worker:
                     raise ProcessingError("Сначала загрузите HTML с Хабра")
                 if job.attempts >= MAX_ATTEMPTS:
                     raise ProcessingError("Исчерпаны попытки загрузки")
-                raw = fetch(article.record, self.client, reserve)
-            details, body = extract_body(article.record, raw)
+            try:
+                if not html:
+                    raw = fetch(article.record, self.client, reserve)
+                details, body = extract_body(article.record, raw)
+            except ProcessingError as exc:
+                if not html:
+                    self.jobs.record_check(
+                        job, self.clock(), str(exc), unavailable=isinstance(exc, UnavailableError)
+                    )
+                raise
             version = uuid.uuid4().hex
             if not html:
+                self.jobs.record_check(job, self.clock())
                 html = self.files.put(job.article_id, version, "html", raw)
                 if self.files.inspect(html.key) != html:
                     raise StorageError("Ошибка проверки HTML")

@@ -22,6 +22,10 @@ class ProcessingError(Exception):
     pass
 
 
+class UnavailableError(ProcessingError):
+    pass
+
+
 class TemporaryError(ProcessingError):
     def __init__(self, message: str, retry_after: str = "", pause_all: bool = False):
         super().__init__(message)
@@ -179,6 +183,8 @@ def _download(record: Record, client: httpx.Client, before: Callable[[bool], Non
                 raise TemporaryError(
                     f"HTTP {status}", response.headers.get("retry-after", ""), status == 429
                 )
+            if status in (401, 403, 404, 410, 451):
+                raise UnavailableError(f"HTTP {status}")
             if status != 200:
                 raise ProcessingError(f"HTTP {status}")
             if (

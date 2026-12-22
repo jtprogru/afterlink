@@ -57,6 +57,67 @@ def run(client, monkeypatch, respond, now=100):
     return state.jobs.latest(17)
 
 
+def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch):
+    monkeypatch.delenv("HABR_DEFAULT_COMPLEXITY", raising=False)
+    state = client.app.state
+    state.jobs.enqueue(17)
+    raw = """<article data-article-id="17"><h1>Первая версия</h1>
+        <script type="application/ld+json">{"@type":"Article",
+            "dateModified":"2026-01-03T10:00:00+03:00"}</script>
+        <div class="tm-article-labels"><div class="publication-label"><span>Кейс</span></div>
+            <div class="publication-label"><a>Перевод</a></div></div>
+        <span class="tm-article-complexity__label">Средний</span>
+        <div id="post-content-body">Текст</div></article>"""
+
+    def reply(request):
+        return httpx.Response(200, headers={"content-type": "text/html"}, content=raw.encode())
+
+    def refresh():
+        card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+        button = card.select_one("button#reload")
+        form = button.find_parent("form")
+        data = {"csrf": form.select_one("[name=csrf]")["value"], button["name"]: button["value"]}
+        client.post(form["action"], data=data)
+        assert state.jobs.latest(17).mode == "refresh"
+
+    assert run(client, monkeypatch, reply).state == "succeeded"
+    first = state.catalog.get(17)
+    assert first.checked_at == 100 and first.record.labels == ("Кейс", "Перевод")
+    for path in ("/", "/articles/17", "/articles/17/read", "/articles/17/files/md"):
+        text = client.get(path).content.decode()
+        assert all(value in text for value in ("Кейс", "Перевод", "Средний"))
+    assert "03.01.2026 07:00 UTC" in client.get("/articles/17").text
+    for now, code in ((200, 404), (300, 410)):
+        refresh()
+        run(client, monkeypatch, lambda _, code=code: httpx.Response(code), now)
+        current = state.catalog.get(17)
+        assert (current.checked_at, current.unavailable_since) == (now, 200)
+        assert (current.html, current.md, current.record) == (first.html, first.md, first.record)
+        assert read(client).h1.text == "Первая версия"
+    state.jobs.enqueue(17, "rebuild")
+    run(client, monkeypatch, lambda _: pytest.fail("local rebuild"), 400)
+    card = client.get("/articles/17").text
+    assert "Оригинал недоступен" in card and "HTTP 410" in card
+    assert "Оригинал недоступен" in client.get("/?status=errors").text
+    assert "01.01.1970 00:03 UTC" in card and "01.01.1970 00:05 UTC" in card
+    assert "01.01.1970 00:06 UTC" in card
+
+    raw = """<article data-article-id="17"><h1>Вторая версия</h1>
+        <div id="post-content-body">Обновлено</div></article>"""
+    refresh()
+    assert run(client, monkeypatch, reply, 500).state == "succeeded"
+    restored = state.catalog.get(17)
+    assert restored.checked_at == 500 and restored.unavailable_since is None
+    assert restored.check_error is None and restored.record.title == "Вторая версия"
+    assert state.catalog.summary()["errors"] == 0
+    assert not restored.record.labels and not restored.record.complexity
+    assert "Не указана" in client.get("/articles/17").text
+    monkeypatch.setenv("HABR_DEFAULT_COMPLEXITY", "Простой")
+    for path in ("/", "/articles/17", "/articles/17/read"):
+        page = client.get(path).text
+        assert "Простой (по умолчанию)" in page and "Оригинал недоступен" not in page
+
+
 def test_read_html_only_and_no_untrusted_markup(client, tmp_path):
     assert client.get("/articles/17/read").status_code == 404
     assert client.get("/articles/999/read").status_code == 404

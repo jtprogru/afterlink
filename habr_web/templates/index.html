@@ -81,7 +81,8 @@
                 <td>
                   {% if state %}<span class="badge {{ state }}">{{ job_states[state] }}</span>{% endif %}
                   {% if not state or item.status != 'waiting' %}<span class="badge {{ item.status }}">{{ archive_states[item.status] }}</span>{% endif %}
-                  {% if item.error and not state %}<span class="badge failed">Ошибка</span>{% endif %}
+                  {% if item.unavailable_since is not none %}<span class="badge failed">Оригинал недоступен</span>
+                  {% elif item.error and not state %}<span class="badge failed">Ошибка</span>{% endif %}
                   {% if item.html and item.status != 'check' %}
                     <a class="button secondary read-link" id="read-{{ record.id }}" href="/articles/{{ record.id }}/read{{ catalog_query }}" aria-label="Читать: {{ record.title or 'Статья №' ~ record.id }}">{{ icon('book') }} Читать</a>
                   {% endif %}
