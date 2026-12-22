@@ -41,6 +41,9 @@
                   {% if state %}<span class="badge {{ state }}">{{ job_states[state] }}</span>{% endif %}
                   {% if not state or item.status != 'waiting' %}<span class="badge {{ item.status }}">{{ archive_states[item.status] }}</span>{% endif %}
                   {% if item.error and not state %}<span class="badge failed">Ошибка</span>{% endif %}
+                  {% if item.html and item.status != 'check' %}
+                    <a class="read-link" id="read-{{ record.id }}" href="/articles/{{ record.id }}/read" aria-label="Читать: {{ record.title or 'Статья №' ~ record.id }}">Читать</a>
+                  {% endif %}
                   {{ icon('next') }}
                 </td>
               </tr>

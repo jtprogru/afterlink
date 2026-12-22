@@ -15,7 +15,10 @@ from .adapters.files import Files
 from .adapters.jobs import Jobs
 from .archive import damaged, verified
 from .catalog import parse_url
+from .images import cached_image
 from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
+from .processing import ProcessingError, extract_body
+from .reader import reader_html
 from .web import ROOT, LocalOnly, get_catalog, get_files, get_jobs, render, require_csrf
 
 router = APIRouter()
@@ -117,6 +120,39 @@ def article(
         paused=paused,
         last_seen=jobs.last_seen(),
     )
+
+
+@router.get("/articles/{article_id}/read")
+def reader(request: Request, article_id: int, catalog: CatalogDep, files: FilesDep) -> HTMLResponse:
+    item = find(catalog, article_id)
+    if not item.html:
+        raise HTTPException(404, "Локальная копия статьи ещё не сохранена.")
+    raw = verified(catalog, files, item, "html")
+    try:
+        details, body = extract_body(item.record, raw)
+        content = reader_html(body, item.record, files.images(article_id, item.html.sha256))
+    except (ProcessingError, RecursionError) as exc:
+        raise HTTPException(409, "Не удалось извлечь статью из сохранённого HTML.") from exc
+    response = render(
+        request,
+        "reader.html",
+        article=item,
+        details=details,
+        content=content,
+    )
+    response.headers["X-DNS-Prefetch-Control"] = "off"
+    response.headers["Content-Security-Policy"] = "script-src 'none'; connect-src 'none'"
+    return response
+
+
+@router.get("/articles/{article_id}/assets/{name}")
+def image(article_id: int, name: str, catalog: CatalogDep, files: FilesDep) -> Response:
+    item = find(catalog, article_id)
+    cached = item.html and cached_image(files, article_id, item.html.sha256, name)
+    if not cached:
+        raise HTTPException(404, "Локальное изображение недоступно.")
+    data, mime = cached
+    return Response(data, media_type=mime)
 
 
 @router.get("/articles/{article_id}/files/{fmt}")

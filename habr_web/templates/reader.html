@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% set record = article.record %}
+{% set author = details.author or record.author %}
+{% set date = details.published_at or record.published_at %}
+{% set hubs = details.hubs or record.hubs %}
+{% block title %}{{ details.title }} · Закладки Хабра{% endblock %}
+{% block content %}
+  <div class="reader">
+    <div class="heading">
+      <a class="back" href="/articles/{{ record.id }}">{{ icon('back') }} К карточке статьи</a>
+      <span class="badge saved">Локальная копия</span>
+    </div>
+    <article class="panel">
+      <header>
+        <h1>{{ details.title }}</h1>
+        {% if author or date %}<p>{{ author or '' }}{% if author and date %} · {% endif %}{% if date %}<time datetime="{{ date }}">{{ date[:10] }}</time>{% endif %}</p>{% endif %}
+        {% if hubs %}<p class="hint">{{ hubs|join(' · ') }}</p>{% endif %}
+      </header>
+      <div class="prose">{{ content|safe }}</div>
+      <footer class="row">
+        <a href="/articles/{{ record.id }}/files/html" download>Скачать HTML</a>
+        {% if article.md %}<a href="/articles/{{ record.id }}/files/md" download>Скачать Markdown</a>{% endif %}
+        <a href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a>
+      </footer>
+    </article>
+  </div>
+{% endblock %}

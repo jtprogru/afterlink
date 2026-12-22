@@ -7,7 +7,11 @@
   {% if duplicate %}<p role="status">Уже в коллекции</p>{% endif %}
   <div id="article" data-live>
     <h1>{{ record.title or 'Статья №' ~ record.id }}</h1>
-    <p class="row"><span class="badge {{ article.status }}">{{ archive_states[article.status] }}</span><a id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a></p>
+    <p class="row">
+      <span class="badge {{ article.status }}">{{ archive_states[article.status] }}</span>
+      {% if article.html and 'html' not in bad %}<a class="button" id="read" href="/articles/{{ record.id }}/read">{{ icon('book') }} Читать</a>{% endif %}
+      <a id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a>
+    </p>
     <div class="columns">
       <section class="panel job {{ state }}">
         <div class="row"><h2>{{ icon('pulse') }} Обработка</h2>
