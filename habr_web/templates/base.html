@@ -31,8 +31,8 @@
     </div>
   {% endif %}
 {% endmacro %}
-{% macro metric(label, number, glyph, tone) %}
-  <div class="{{ tone }}"><dt>{{ icon(glyph) }}{{ label }}</dt><dd>{{ number }}</dd></div>
+{% macro metric(label, number, glyph, tone, href='') %}
+  <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a href="{{ href }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd>{{ number }}</dd></div>
 {% endmacro %}
 {% set live = last_seen is defined and request.method == 'GET' %}
 {% set recent = last_seen is defined and last_seen is not none and now - last_seen < 30 %}

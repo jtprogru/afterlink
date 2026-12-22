@@ -29,10 +29,11 @@ function update(page, manual) {
     const next = page.getElementById(region.id);
     // A schedule preview includes a changing timestamp. Don't reset the user's edits.
     if (region.querySelector('.schedule-form') && next.querySelector('.schedule-form')) continue;
-    for (const item of region.querySelectorAll('details[open], input:checked')) {
+    for (const item of region.querySelectorAll('details[open], input:checked, .jump [name=page]')) {
       const copy = page.getElementById(item.id);
       if (!copy) continue;
       if (item.matches('details')) copy.open = true;
+      else if (item.name === 'page') copy.value = item.value;
       else copy.checked = true;
     }
     if (!region.isEqualNode(next)) region.replaceWith(next);
@@ -81,6 +82,12 @@ async function refresh(manual = false) {
     sync.removeAttribute('aria-busy');
     schedule();
   }
+}
+
+const filters = document.querySelector('#filters');
+if (filters) {
+  filters.addEventListener('change', () => filters.requestSubmit());
+  filters.querySelector('button').hidden = true;
 }
 
 try {

@@ -3,13 +3,13 @@
 {% set state = 'paused' if paused else job.state if job else '' %}
 {% block title %}{{ record.title or 'Статья №' ~ record.id }} · Закладки Хабра{% endblock %}
 {% block content %}
-  <div class="heading"><a class="back" href="/">{{ icon('back') }} В каталог</a>{{ refresh() }}</div>
+  <div class="heading"><a class="back" href="/{{ catalog_query }}{% if catalog_query %}#articles{% endif %}">{{ icon('back') }} В каталог</a>{{ refresh() }}</div>
   {% if duplicate %}<p role="status">Уже в коллекции</p>{% endif %}
   <div id="article" data-live>
     <h1>{{ record.title or 'Статья №' ~ record.id }}</h1>
     <p class="row">
       <span class="badge {{ article.status }}">{{ archive_states[article.status] }}</span>
-      {% if article.html and 'html' not in bad %}<a class="button" id="read" href="/articles/{{ record.id }}/read">{{ icon('book') }} Читать</a>{% endif %}
+      {% if article.html and 'html' not in bad %}<a class="button" id="read" href="/articles/{{ record.id }}/read{{ catalog_query }}">{{ icon('book') }} Читать</a>{% endif %}
       <a id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a>
     </p>
     <div class="columns">
@@ -28,7 +28,7 @@
           <p class="hint">Обработчик скачает статью и создаст локальные копии в HTML и Markdown.</p>
         {% endif %}
         {% if not job or job.state not in ('running', 'queued', 'retry_wait') %}
-          <form method="post" action="/articles/{{ record.id }}/jobs">
+          <form method="post" action="/articles/{{ record.id }}/jobs{{ catalog_query }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             {% if job and job.state == 'failed' %}<button id="retry" name="mode" value="retry">Повторить</button>
             {% elif not article.md and article.status != 'check' %}<button id="process" name="mode" value="process">Обработать</button>{% endif %}
@@ -39,7 +39,7 @@
             {% if article.html or article.status == 'check' or (job and job.state == 'failed') %}<button id="reload" name="mode" value="refresh" class="secondary">Обновить с Хабра</button>{% endif %}
           </form>
         {% else %}
-          <noscript><a href="/articles/{{ record.id }}">Обновить статус</a></noscript>
+          <noscript><a href="/articles/{{ record.id }}{{ catalog_query }}">Обновить статус</a></noscript>
         {% endif %}
         {% if not recent %}<p class="hint">Для выполнения заданий запустите <code>make habr-worker</code> в отдельном терминале. {% if last_seen is not none %}Последний сигнал: {{ last_seen|timestamp }}.{% endif %}</p>{% endif %}
         <h3>Локальные файлы</h3>

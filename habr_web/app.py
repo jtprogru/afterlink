@@ -1,6 +1,7 @@
 import secrets
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -25,7 +26,13 @@ router = APIRouter()
 CatalogDep = Annotated[CatalogStore, Depends(get_catalog)]
 JobsDep = Annotated[JobStore, Depends(get_jobs)]
 FilesDep = Annotated[ArtifactStore, Depends(get_files)]
-PAGE_SIZE = 30
+PAGE_SIZES = (10, 25, 50, 100, 500)
+
+
+def catalog_query(request: Request) -> str:
+    params = request.query_params
+    query = urlencode({k: params[k] for k in ("page", "size", "status") if k in params})
+    return f"?{query}" if query else ""
 
 
 @router.get("/healthz")
@@ -36,9 +43,14 @@ def health(catalog: CatalogDep) -> dict[str, str]:
 
 @router.get("/")
 def index(
-    request: Request, catalog: CatalogDep, jobs: JobsDep, page: Annotated[int, Query(ge=1)] = 1
+    request: Request,
+    catalog: CatalogDep,
+    jobs: JobsDep,
+    page: Annotated[int, Query(ge=1)] = 1,
+    size: int = 25,
+    status: str = "total",
 ) -> HTMLResponse:
-    return listing(request, catalog, jobs, page)
+    return listing(request, catalog, jobs, page, size, status)
 
 
 def listing(
@@ -46,15 +58,24 @@ def listing(
     catalog: CatalogStore,
     jobs: JobStore,
     page: int = 1,
+    size: int = 25,
+    status: str = "total",
     *,
     url: str = "",
     error: str = "",
 ) -> HTMLResponse:
     counts = catalog.summary()
-    pages = max(1, (counts["total"] + PAGE_SIZE - 1) // PAGE_SIZE)
-    if page > pages:
+    if size not in PAGE_SIZES or status not in counts:
+        raise HTTPException(422, "Неизвестный размер страницы или статус статьи")
+    pages = max(1, (counts[status] + size - 1) // size)
+    if page > pages and status == "total":
         raise HTTPException(404, "Нет такой страницы каталога")
-    articles = catalog.list_page(page, PAGE_SIZE)
+    # The worker can empty the last page of a filtered list during live refresh.
+    page = min(page, pages)
+    articles = catalog.list_page(page, size, status=status)
+    first = 1 if page <= 5 else page - 2
+    last = pages if page >= pages - 4 else page + 2
+    numbers = sorted({1, pages, *range(first, last + 1)})
     return render(
         request,
         "index.html",
@@ -65,6 +86,11 @@ def listing(
         last_seen=jobs.last_seen(),
         page=page,
         pages=pages,
+        numbers=numbers,
+        sizes=PAGE_SIZES,
+        size=size,
+        status=status,
+        catalog_query=catalog_query(request),
         url=url,
         error=error,
     )
@@ -113,6 +139,7 @@ def article(
     return render(
         request,
         "article.html",
+        catalog_query=catalog_query(request),
         article=item,
         duplicate=duplicate,
         bad=bad,
@@ -139,6 +166,7 @@ def reader(request: Request, article_id: int, catalog: CatalogDep, files: FilesD
         article=item,
         details=details,
         content=content,
+        catalog_query=catalog_query(request),
     )
     response.headers["X-DNS-Prefetch-Control"] = "off"
     response.headers["Content-Security-Policy"] = "script-src 'none'; connect-src 'none'"
@@ -170,13 +198,17 @@ def download(article_id: int, fmt: str, catalog: CatalogDep, files: FilesDep) ->
 
 @router.post("/articles/{article_id}/jobs", dependencies=[Depends(require_csrf)])
 def enqueue(
-    article_id: int, catalog: CatalogDep, jobs: JobsDep, mode: Annotated[str, Form()] = "process"
+    request: Request,
+    article_id: int,
+    catalog: CatalogDep,
+    jobs: JobsDep,
+    mode: Annotated[str, Form()] = "process",
 ) -> RedirectResponse:
     find(catalog, article_id)
     if mode not in {"process", "refresh", "rebuild", "retry", "images"}:
         raise HTTPException(422, "Неизвестный режим обработки")
     jobs.enqueue(article_id, mode)
-    return RedirectResponse(f"/articles/{article_id}", status_code=303)
+    return RedirectResponse(f"/articles/{article_id}{catalog_query(request)}", status_code=303)
 
 
 def http_error(request: Request, exc: Exception) -> HTMLResponse:

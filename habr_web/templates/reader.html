@@ -7,7 +7,7 @@
 {% block content %}
   <div class="reader">
     <div class="heading">
-      <a class="back" href="/articles/{{ record.id }}">{{ icon('back') }} К карточке статьи</a>
+      <a class="back" href="/articles/{{ record.id }}{{ catalog_query }}">{{ icon('back') }} К карточке статьи</a>
       <span class="badge saved">Локальная копия</span>
     </div>
     <article class="panel">

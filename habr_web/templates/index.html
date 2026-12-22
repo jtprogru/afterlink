@@ -1,4 +1,25 @@
 {% extends "base.html" %}
+{% macro page_url(n) -%}/?page={{ n }}&amp;size={{ size }}&amp;status={{ status }}#articles{%- endmacro %}
+{% macro pager(position) %}
+  {% if pages > 1 %}
+    <nav class="pager" aria-label="Страницы каталога {{ 'сверху' if position == 'top' else 'снизу' }}">
+      {% if page > 1 %}<a rel="prev" href="{{ page_url(page - 1) }}" aria-label="Предыдущая страница">{{ icon('back') }}</a>{% endif %}
+      {% for n in numbers %}
+        {% if not loop.first and n > loop.previtem + 1 %}<span aria-hidden="true">…</span>{% endif %}
+        {% if n == page %}<span aria-current="page">{{ n }}</span>
+        {% else %}<a href="{{ page_url(n) }}" aria-label="Страница {{ n }}" {% if n not in (1, pages) and (n - page)|abs > 1 %}class="extra-page"{% endif %}>{{ n }}</a>{% endif %}
+      {% endfor %}
+      {% if page < pages %}<a rel="next" href="{{ page_url(page + 1) }}" aria-label="Следующая страница">{{ icon('next') }}</a>{% endif %}
+      <form class="jump" action="/#articles" method="get">
+        <input type="hidden" name="status" value="{{ status }}">
+        <input type="hidden" name="size" value="{{ size }}">
+        <label for="page-{{ position }}">Страница</label>
+        <input id="page-{{ position }}" type="number" name="page" min="1" max="{{ pages }}" placeholder="{{ page }}" required>
+        <span>из {{ pages }}</span><button class="secondary">Перейти</button>
+      </form>
+    </nav>
+  {% endif %}
+{% endmacro %}
 {% block content %}
   <div class="heading"><h1>Каталог</h1>{{ refresh() }}</div>
   <section class="hero">
@@ -13,12 +34,25 @@
   </section>
   <dl id="metrics" data-live class="stats">
     {% for key, label, glyph in [('total','Всего','book'), ('saved','Сохранены','check'), ('waiting','Ожидают','clock'), ('html','Только HTML','code'), ('check','Проверить','inspect'), ('errors','Ошибки','error')] %}
-      {{ metric(label, summary[key], glyph, key) }}
+      {{ metric(label, summary[key], glyph, key, '/?status=' ~ key ~ '&size=' ~ size ~ '#articles') }}
     {% endfor %}
   </dl>
-  <section class="library">
+  <section class="library" id="articles">
     <div class="row">
       <h2>Статьи</h2>
+      <form id="filters" method="get" action="/#articles">
+        <label for="status">Статус</label>
+        <select id="status" name="status">
+          {% for key, label in [('total','Все'), ('waiting','Ожидают обработки'), ('saved','Сохранены'), ('html','Только HTML'), ('check','Требуют проверки'), ('errors','Ошибки')] %}
+            <option value="{{ key }}" {% if status == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <label for="size">На странице</label>
+        <select id="size" name="size">
+          {% for n in sizes %}<option {% if n == size %}selected{% endif %}>{{ n }}</option>{% endfor %}
+        </select>
+        <button>Применить</button>
+      </form>
       <div class="views" role="group" aria-label="Вид каталога">
         <label title="Список"><input type="radio" name="view" aria-label="Список" checked>{{ icon('list') }}</label>
         <label title="Карточки"><input type="radio" name="view" aria-label="Карточки" id="grid">{{ icon('catalog') }}</label>
@@ -26,6 +60,9 @@
     </div>
     <div id="collection" data-live>
       {% if articles %}
+        {% set start = (page - 1) * size %}
+        <p class="range hint">Показано {{ start + 1 }}–{{ start + articles|length }} из {{ summary[status] }}</p>
+        {{ pager('top') }}
         <table class="catalog" aria-label="Статьи в каталоге">
           <thead><tr><th>Статья</th><th>Автор</th><th>Публикация</th><th>Источник</th><th>Статус</th></tr></thead>
           <tbody>
@@ -33,7 +70,7 @@
               {% set record = item.record %}
               {% set state = active.get(record.id) %}
               <tr>
-                <td><a id="article-{{ record.id }}" href="/articles/{{ record.id }}">{{ record.title or 'Статья №' ~ record.id }}</a>{% if record.title %}<small>№{{ record.id }}</small>{% endif %}</td>
+                <td><a id="article-{{ record.id }}" href="/articles/{{ record.id }}{{ catalog_query }}">{{ record.title or 'Статья №' ~ record.id }}</a>{% if record.title %}<small>№{{ record.id }}</small>{% endif %}</td>
                 <td>{{ record.author or '—' }}</td>
                 <td>{{ (record.published_at or '—')[:10] }}</td>
                 <td>{{ sources.get(item.source, item.source) }}</td>
@@ -42,7 +79,7 @@
                   {% if not state or item.status != 'waiting' %}<span class="badge {{ item.status }}">{{ archive_states[item.status] }}</span>{% endif %}
                   {% if item.error and not state %}<span class="badge failed">Ошибка</span>{% endif %}
                   {% if item.html and item.status != 'check' %}
-                    <a class="read-link" id="read-{{ record.id }}" href="/articles/{{ record.id }}/read" aria-label="Читать: {{ record.title or 'Статья №' ~ record.id }}">Читать</a>
+                    <a class="read-link" id="read-{{ record.id }}" href="/articles/{{ record.id }}/read{{ catalog_query }}" aria-label="Читать: {{ record.title or 'Статья №' ~ record.id }}">Читать</a>
                   {% endif %}
                   {{ icon('next') }}
                 </td>
@@ -50,11 +87,12 @@
             {% endfor %}
           </tbody>
         </table>
-        {% if pages > 1 %}<nav class="pager" aria-label="Страницы каталога">
-          {% if page > 1 %}<a id="prev" rel="prev" href="/?page={{ page - 1 }}">{{ icon('back') }} Назад</a>{% endif %}
-          <span>{{ page }} из {{ pages }}</span>
-          {% if page < pages %}<a id="next" rel="next" href="/?page={{ page + 1 }}">Дальше {{ icon('next') }}</a>{% endif %}
-        </nav>{% endif %}
+        {{ pager('bottom') }}
+      {% elif status != 'total' %}
+        <div class="empty">
+          <h3>Нет статей с таким статусом</h3>
+          <a href="/?size={{ size }}#articles">Показать все статьи</a>
+        </div>
       {% else %}
         <div class="empty">
           {{ icon('book') }}
