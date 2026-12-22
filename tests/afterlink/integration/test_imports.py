@@ -365,6 +365,6 @@ def test_c06_json_before_manual(client):
     repeated = client.post(
         "/articles", data={"csrf": csrf(client), "url": row(1)["url"]}, follow_redirects=True
     )
-    assert "Уже в коллекции" in repeated.text
+    assert "Уже в библиотеке" in repeated.text
     assert "JSON" in repeated.text and "Название №1" in repeated.text
     assert len(html(client.get("/catalog")).select("tbody tr")) == 2

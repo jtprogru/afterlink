@@ -78,5 +78,5 @@ def test_two_urls_one_article(server):
             locations.index("/articles/123")
         ]
         card = client.get("/articles/123?duplicate=1")
-        assert first in card.text and "Уже в коллекции" in card.text
+        assert first in card.text and "Уже в библиотеке" in card.text
         assert client.get("/catalog").text.count('href="/articles/123"') == 1

@@ -107,7 +107,8 @@ def test_empty_library(server):
     with server() as client, sync_playwright() as pw:
         page = pw.chromium.launch().new_page(base_url=str(client.base_url))
         page.goto("/")
-        expect(page.get_by_text("В каталоге пока нет статей.")).to_be_visible(timeout=1000)
+        expect(page.locator("#dashboard")).to_contain_text("чтобы читать статью без интернета")
+        expect(page.locator("#dashboard code")).to_have_text("make afterlink-worker")
         expect(page.locator("progress, a[href*='/read']")).to_have_count(0)
         expect(page.get_by_role("link", name="Импорт", exact=True)).to_be_visible()
         page.locator("summary", has_text="Добавить статью").click()

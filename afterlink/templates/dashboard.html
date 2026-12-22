@@ -53,7 +53,10 @@
       {{ metric('Ожидают', summary.waiting, 'clock', 'waiting', '/catalog?status=waiting') }}
       {{ metric('Нужны действия', attention, 'error', 'errors', '/catalog?attention=1') }}
     </dl>
-    {% if not summary.total %}<p>В каталоге пока нет статей.</p>{% endif %}
+    {% if not summary.total %}
+      <p>В каталоге пока нет статей. Добавьте ссылку, затем нажмите «Обработать», чтобы читать статью без интернета.</p>
+      <p class="hint">Для этого запустите обработчик в отдельном терминале: <code>make afterlink-worker</code>.</p>
+    {% endif %}
     <div class="dashboard-grid">
       {{ bars('topic', 'topics', 'Тематики', topics) }}
       {% include 'suggestion.html' %}

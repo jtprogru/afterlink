@@ -7,5 +7,5 @@
     <button>{{ icon('plus') }} Добавить</button>
   </form>
   {% if error %}<p role="alert" id="link-error">{{ error }}</p>{% endif %}
-  <p class="hint">{{ article_domains|join(' · ') }}. Ссылка сохранится без скачивания. <a href="/imports">Импорт JSON</a>.</p>
+  <p class="hint">{{ article_domains|join(' · ') }}. Сохранится только ссылка. Для чтения без интернета запустите обработчик и нажмите «Обработать» в карточке статьи. <a href="/imports">Импорт JSON</a>.</p>
 </details>

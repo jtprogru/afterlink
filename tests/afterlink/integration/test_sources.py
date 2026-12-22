@@ -121,7 +121,7 @@ def test_add_process_read_offline_and_rebuild(tmp_path, monkeypatch, url, raw, i
         path = f"/articles/{article_id}"
         assert card.url.path == path and url in card.text
         duplicate = client.post("/articles", data={"url": url, "csrf": csrf})
-        assert "Уже в коллекции" in duplicate.text
+        assert "Уже в библиотеке" in duplicate.text
         client.post(path + "/jobs", data={"csrf": csrf})
         now = 100.0
 

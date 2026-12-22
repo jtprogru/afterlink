@@ -22,9 +22,13 @@ def test_form_without_javascript(server):
             with server() as client:
                 origin = str(client.base_url).rstrip("/")
                 page.goto(origin)
+                expect(
+                    page.get_by_text("Добавьте ссылку, затем нажмите «Обработать»")
+                ).to_be_visible()
                 field = page.get_by_label("Ссылка на статью")
                 expect(field).to_be_hidden()
                 page.locator("summary", has_text="Добавить статью").click(timeout=1500)
+                expect(page.get_by_text("Сохранится только ссылка")).to_be_visible()
                 field.fill("https://other.invalid/example")
                 page.get_by_role("button", name="Добавить", exact=True).click()
                 expect(page.locator("h1")).to_contain_text("Обзор")
