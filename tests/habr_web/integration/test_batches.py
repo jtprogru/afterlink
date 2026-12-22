@@ -262,6 +262,23 @@ def test_new_arrivals_never_expand_a_previewed_batch(tmp_path):
         assert Jobs(tmp_path).summary()["queued"] == 2
 
 
+def test_processing_refresh_skips_unchanged_history(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        add(tmp_path, 22)
+        batches = Batches(tmp_path)
+        batch_id = batches.start(1)
+        first = client.get("/processing")
+        headers = {"If-None-Match": first.headers["etag"]}
+        same = client.get("/processing", headers=headers)
+        assert same.status_code == 304 and not same.content
+        batches.control(batch_id, "pause")
+        changed = client.get("/processing", headers=headers)
+        assert changed.status_code == 200 and "Продолжить" in changed.text
+        assert changed.headers["etag"] != first.headers["etag"]
+        assert "На паузе" in client.get("/").text
+        assert "На паузе" in client.get("/articles/22").text
+
+
 def test_processing_page(tmp_path):
     client = TestClient(create_app(tmp_path), follow_redirects=False)
     add(tmp_path, 22, 23, 24)

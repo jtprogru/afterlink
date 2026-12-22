@@ -3,6 +3,7 @@ const sync = document.querySelector('#sync');
 const notice = document.querySelector('#notice');
 let timer;
 let pending;
+let etag;
 
 function schedule() {
   clearTimeout(timer);
@@ -60,11 +61,14 @@ async function refresh(manual = false) {
     const response = await fetch(location.href, {
       signal: pending.signal,
       mode: 'same-origin',
+      headers: etag && !manual && !notice.dataset.error ? { 'If-None-Match': etag } : {},
     });
+    if (response.status === 304) return;
     if (!response.ok) throw Error(response.status);
     const html = await response.text();
     if (pending.signal.aborted) return;
     update(new DOMParser().parseFromString(html, 'text/html'), manual);
+    etag = response.headers.get('ETag');
   } catch {
     if (!document.hidden && (manual || Number(interval.value)) && !notice.dataset.error) {
       notice.dataset.error = 'true';

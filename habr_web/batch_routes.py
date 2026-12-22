@@ -1,3 +1,4 @@
+import hashlib
 import time
 from typing import Annotated, Literal
 
@@ -40,7 +41,7 @@ def processing(
     schedule = batches.schedule()
     now = time.time()
     plan = Schedule.plan(period, zone, cap, now) if period is not None and not schedule else None
-    return render(
+    response = render(
         request,
         "processing.html",
         limit=limit,
@@ -57,6 +58,12 @@ def processing(
         runs=batches.runs(),
         history={batch.id: batch for batch in batches.history()},
     )
+    # Large batch histories can be several MiB even when nothing has changed.
+    etag = '"' + hashlib.sha256(response.body).hexdigest() + '"'
+    if request.headers.get("if-none-match") == etag:
+        return HTMLResponse(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return response
 
 
 @router.post("/batches", dependencies=[Depends(require_csrf)])
