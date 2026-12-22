@@ -125,7 +125,10 @@ class Worker:
         context = _context(job)
         started = time.monotonic()
         images_only = job.stage == "images"
-        log.info("%s Начало обработки, режим=%s", context, job.mode)
+        if images_only:
+            log.info("%s Дозагрузка изображений из сохранённого HTML, режим=images", context)
+        else:
+            log.info("%s Начало обработки, режим=%s", context, job.mode)
         article = self.catalog.get(job.article_id)
         if article is None:
             raise StorageError("Статья не найдена")
@@ -199,6 +202,7 @@ class Worker:
                         self.files,
                         self.client,
                         reserve_image,
+                        context,
                     )
                 except (_Throttled, TemporaryError) as exc:
                     if isinstance(exc, TemporaryError):

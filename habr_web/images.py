@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from bs4 import Tag
 from .ports import ArtifactStore, StorageError
 from .processing import TemporaryError
 
+log = logging.getLogger("habr_web.worker.images")
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_IMAGES = 100
@@ -86,9 +88,11 @@ def save_images(
     files: ArtifactStore,
     client: httpx.Client,
     reserve: Callable[[], None],
+    context: str,
 ) -> str | None:
     tags = body.select("img")
     if not tags:
+        log.info("%s Изображения: найдено 0, скачивать нечего", context)
         return None
     sources = [url for tag in tags if (url := image_url(tag))]
     urls = list(dict.fromkeys(sources))
@@ -106,16 +110,57 @@ def save_images(
             existing += 1
         else:
             pending[key] = url
-    saved = existing
-    for key, url in pending.items():
-        if remaining <= 0:
-            break
-        reserve()
-        data = _download(client, url, min(remaining, MAX_IMAGE))
-        if data is not None:
+    total = len(pending)
+    log.info(
+        "%s Изображения: найдено %d, повторов %d, пропущено %d, уже локально %d, к загрузке %d",
+        context,
+        len(tags),
+        len(sources) - len(urls),
+        skipped,
+        existing,
+        total,
+    )
+    downloaded = failed = 0
+    try:
+        for number, (key, url) in enumerate(pending.items(), 1):
+            if remaining <= 0:
+                log.warning("%s Исчерпан лимит размера изображений статьи", context)
+                break
+            reserve()
+            log.info("%s Изображение %d/%d: загрузка", context, number, total)
+            try:
+                data = _download(client, url, min(remaining, MAX_IMAGE))
+            except TemporaryError as exc:
+                failed += 1
+                log.warning("%s Изображение %d/%d: %s", context, number, total, exc)
+                raise
+            if data is None:
+                failed += 1
+                log.warning("%s Изображение %d/%d: не удалось скачать", context, number, total)
+                continue
             files.put(article_id, f"{version}.{key}", "img", data)
             remaining -= len(data)
-            saved += 1
+            downloaded += 1
+            log.info(
+                "%s Изображение %d/%d: сохранено %d байт, скачано %d/%d",
+                context,
+                number,
+                total,
+                len(data),
+                downloaded,
+                total,
+            )
+    finally:
+        log.info(
+            "%s Изображения: скачано %d/%d, ошибок %d, не завершено %d, всего локально %d",
+            context,
+            downloaded,
+            total,
+            failed,
+            total - downloaded - failed,
+            existing + downloaded,
+        )
+    saved = existing + downloaded
     if skipped or saved < len(urls):
         return f"Не все изображения доступны локально (сохранено: {saved})."
     return None

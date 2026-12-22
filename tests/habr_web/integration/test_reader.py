@@ -176,6 +176,30 @@ def test_backfill_job_without_html_request_or_markdown(client, monkeypatch):
     assert client.get(read(client).select_one(".prose img")["src"]).content == PNG
 
 
+def test_image_progress_logs_counts_without_urls(client, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="habr_web.worker")
+    more = b"""<img src="https://outside.test/blocked"><img src="https://habrastorage.org/a">
+              <img src="https://habrastorage.org/b">"""
+    item = archive(client, PAGE.replace(b"</figure>", b"</figure>" + more))
+    state = client.app.state
+    state.files.put(17, f"{item.html.sha256}.{images.image_id(IMAGE)}", "img", PNG)
+    job = state.jobs.enqueue(17, "images")
+
+    def respond(request):
+        if request.url.path == "/a":
+            assert "Изображение 1/2: загрузка" in caplog.text
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+        assert "скачано 1/2" in caplog.text
+        return httpx.Response(404)
+
+    run(client, monkeypatch, respond)
+    assert f"job={job.id} article=17 Дозагрузка изображений" in caplog.text
+    assert "найдено 5, повторов 1, пропущено 1, уже локально 1, к загрузке 2" in caplog.text
+    assert "Изображение 2/2: не удалось скачать" in caplog.text
+    assert "скачано 1/2, ошибок 1, не завершено 0, всего локально 2" in caplog.text
+    assert "https://" not in caplog.text
+
+
 def test_unsupported_hosts_and_redirects(client, monkeypatch):
     refs = [
         "http://habrastorage.org/a",
@@ -221,7 +245,8 @@ def test_image_limits(client, monkeypatch, mime, content):
     assert job.error and not read(client).select("img")
 
 
-def test_rate_limit_does_not_lose_article(client, monkeypatch):
+def test_rate_limit_does_not_lose_article(client, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="habr_web.worker")
     state = client.app.state
     state.jobs.enqueue(17)
 
@@ -232,6 +257,8 @@ def test_rate_limit_does_not_lose_article(client, monkeypatch):
 
     job = run(client, monkeypatch, respond)
     assert job.state == "succeeded" and "лимита" in job.error
+    assert "Изображение 1/1: HTTP 429" in caplog.text
+    assert "скачано 0/1, ошибок 1, не завершено 0" in caplog.text
     assert state.jobs.request_after() >= 224
     assert state.catalog.get(17).status == "saved" and not read(client).select("img")
 
