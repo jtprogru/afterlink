@@ -1,8 +1,31 @@
-# Обзор и каталог · приёмка по PLAN.md
+# Приёмка Afterlink
 
-Проверено локально на временных SQLite и файлах, без личной библиотеки. `make habr-check`: lock, Ruff, формат и строгий mypy прошли; **288** контрактных и интеграционных тестов, **8** smoke и **45** сценариев Chromium прошли. Отдельно запускались `make habr-test CASE=tests/habr_web/contracts`, `make habr-test CASE=tests/habr_web/integration` и `make habr-e2e`. Это локальный прогон, не результат CI.
+Локальная проверка переименования из чистых копий без личной `data/`:
 
-В таблице пути от `tests/habr_web/`. Команда для каждого указанного теста: `uv run --locked python -m pytest -q tests/habr_web/<путь>::<имя>`. Например, `make habr-test CASE=tests/habr_web/integration/test_dashboard.py::test_overview_and_catalog`. Для изначально зелёных регрессий «копия» означает временную копию с намеренно внесённым дефектом. К — `contracts` (публичный контракт, в том числе память и SQLite), И — `integration` (HTTP), Б — `e2e` (Chromium). A–F здесь относятся к обзору, а не к одноимённым этапам старых версий ниже.
+| Версия | Основные тесты | Smoke | Chromium |
+|---|---:|---:|---:|
+| До перехода (`5454f06`) | 289 | 8 | 50 |
+| Afterlink | 315 | 8 | 50 |
+
+После `make afterlink-setup` прошёл `UV_OFFLINE=1 make afterlink-check`, включая lock, Ruff и строгий mypy. Это не результат GitHub Actions. `UV_OFFLINE` ограничивает только uv.
+
+На старой версии создан синтетический архив v3: три сайта, ссылка без копии, HTML без Markdown и полная копия с рисунком, историей версий и HTTP 410 у оригинала. На дубликате `make afterlink-db-status` показал v3 без обновлений. Без миграции, импорта и внешних подключений открылись прежние адреса, текст, иллюстрации и файлы. После чтения и `make afterlink-verify` совпали содержимое таблиц (включая очередь, партии и расписание), список файлов, размеры и SHA-256 всего дерева. Сам `verify` проверяет только текущие HTML и Markdown и может менять статусы.
+
+Для повторения проверок выбора каталога и подключения сайта:
+
+```sh
+make afterlink-test CASE=tests/afterlink/integration/test_data_dir.py
+make afterlink-test CASE=tests/afterlink/contracts/test_article_source.py
+make afterlink-test CASE=tests/afterlink/integration/test_sources.py::test_fourth_source_only_needs_registration
+```
+
+## История приёмки обзора и каталога
+
+Все результаты ниже получены **до переименования**. Команды и пути обновлены для Afterlink, прежние числа тестов не служат порогом для нового прогона.
+
+Проверено локально на временных SQLite и файлах, без личной библиотеки. `make afterlink-check`: lock, Ruff, формат и строгий mypy прошли; **288** контрактных и интеграционных тестов, **8** smoke и **45** сценариев Chromium прошли. Отдельно запускались `make afterlink-test CASE=tests/afterlink/contracts`, `make afterlink-test CASE=tests/afterlink/integration` и `make afterlink-e2e`. Это локальный прогон, не результат CI.
+
+В таблице пути от `tests/afterlink/`. Команда для каждого указанного теста: `uv run --locked python -m pytest -q tests/afterlink/<путь>::<имя>`. Например, `make afterlink-test CASE=tests/afterlink/integration/test_dashboard.py::test_overview_and_catalog`. Для изначально зелёных регрессий «копия» означает временную копию с намеренно внесённым дефектом. К — `contracts` (публичный контракт, в том числе память и SQLite), И — `integration` (HTTP), Б — `e2e` (Chromium). A–F здесь относятся к обзору, а не к одноимённым этапам старых версий ниже.
 
 Фикстура `conftest.py::library` создаёт A–F из §2 плана с локальными HTML и Markdown, в том числе у C недоступен оригинал, а у F последняя попытка провалилась без отметки недоступности. Возрастная граница в контракте проверяется на дату 2026-06-15. В `large_library` — 5 000 статей.
 
@@ -47,19 +70,19 @@
 | F04 | `style.css:.dashboard-grid`, `base.html` | `e2e/test_dashboard_layout.py::test_fluid_grid`, `e2e/test_layout.py::test_shared_page_layout` | На 320 px оставались узкие панели рядом → один столбец в порядке DOM, без горизонтальной прокрутки на 320 и 768 px. |
 | F05 | `base.html:metric`, `style.css`, `dashboard.html` | `e2e/test_dashboard_layout.py::test_keyboard_and_no_js`, `e2e/test_home.py::test_form_without_javascript`, `e2e/test_reading_suggestion.py::test_another_article` | У ссылки метрики пустое описание → доступно число, видимый фокус, Tab/Enter открывают срез, статью и подборку; без JS доступны формы и смена статьи. |
 | F06 | `Catalog.library`, `app.dashboard`, `dashboard.html`, `live.js` | `integration/test_dashboard.py::test_local_only_and_bounded`, `e2e/test_dashboard_layout.py::test_local_only_and_bounded` | Без ограничения авторов в копии 8 вместо 5 → на 5 000 записях менее 50 КБ HTML, файлы архива убраны на время HTTP-проверки, задания не меняются, нет внешних запросов и ошибок CSP в браузере. |
-| F07 | `index.html`, `base.html`, старые маршруты и проверки | `smoke/test_server.py::test_web_ready`, `e2e/test_home.py::test_form_without_javascript`, `e2e/test_paging.py::test_filter_jump_and_compact_view`, `e2e/test_live.py::test_catalog_polling_and_article_completion`, `e2e/test_reading.py::test_local_reader`, `integration/test_legacy.py::test_transfer`, `integration/test_archive.py::test_verify_offline` | 32 отказа старых сценариев после разделения → переход на `/catalog` там, где нужен список; импорт, три режима, обработка, расписание, защита форм и файлов, перенос и сверка прошли в `make habr-check`. |
+| F07 | `index.html`, `base.html`, старые маршруты и проверки | `smoke/test_server.py::test_web_ready`, `e2e/test_home.py::test_form_without_javascript`, `e2e/test_paging.py::test_filter_jump_and_compact_view`, `e2e/test_live.py::test_catalog_polling_and_article_completion`, `e2e/test_reading.py::test_local_reader`, `integration/test_legacy.py::test_transfer`, `integration/test_archive.py::test_verify_offline` | 32 отказа старых сценариев после разделения → переход на `/catalog` там, где нужен список; импорт, три режима, обработка, расписание, защита форм и файлов, перенос и сверка прошли в `make afterlink-check`. |
 
 Дополнительно на временном сервере в Chromium 1440×900 через Playwright пройдены три пути: Python → Alpha → чтение → карточка → 1–2 из 2; Alpha → «Другая» → Gamma → подборка Gamma, Alpha; «Оригинал недоступен» → Gamma → локальный текст. Полный каталог для этих переходов листать не пришлось. Это не ручная визуальная приёмка человеком.
 
 # Сквозные проверки V1–V4
 
-Из чистой копии без `.venv`, рабочего архива и Git remote: `make habr-setup`, затем `UV_OFFLINE=1 make habr-check`. Локально на macOS с Python 3.14 и Pandoc 3.15 прошли Ruff, проверка формата, строгий mypy, 198 контрактных и интеграционных проверок, 8 smoke и 1 браузерный сценарий. Starlette предупредил о будущем изменении транспорта TestClient. `UV_OFFLINE` ограничивает uv, а не сетевые вызовы приложения. В CI внешняя сеть на этапе проверок отключается через `unshare`; конфигурация проверена `actionlint`, не удалённым запуском.
+Из чистой копии без `.venv`, рабочего архива и Git remote: `make afterlink-setup`, затем `UV_OFFLINE=1 make afterlink-check`. Локально на macOS с Python 3.14 и Pandoc 3.15 прошли Ruff, проверка формата, строгий mypy, 198 контрактных и интеграционных проверок, 8 smoke и 1 браузерный сценарий. Starlette предупредил о будущем изменении транспорта TestClient. `UV_OFFLINE` ограничивает uv, а не сетевые вызовы приложения. В CI внешняя сеть на этапе проверок отключается через `unshare`; конфигурация проверена `actionlint`, не удалённым запуском.
 
 ## Воспроизведение
 
-Для одного теста: `uv run --locked python -m pytest -q tests/habr_web/integration/test_articles.py::test_persistent_article`. Подставьте путь и имя из таблицы. Для уже работающего поведения проверялась чувствительность к дефекту во временной копии. Внешний HTTP в обязательном наборе заменён локальными ответами. В `test_home.py` браузер работает без JavaScript и блокирует нелокальные запросы. В `e2e/test_live.py` Chromium с JavaScript проверяет автообновление, ручной режим, восстановление после HTTP 503, открытые детали, поля форм и ширину 320 CSS-пикселей.
+Для одного теста: `uv run --locked python -m pytest -q tests/afterlink/integration/test_articles.py::test_persistent_article`. Подставьте путь и имя из таблицы. Для уже работающего поведения проверялась чувствительность к дефекту во временной копии. Внешний HTTP в обязательном наборе заменён локальными ответами. В `test_home.py` браузер работает без JavaScript и блокирует нелокальные запросы. В `e2e/test_live.py` Chromium с JavaScript проверяет автообновление, ручной режим, восстановление после HTTP 503, открытые детали, поля форм и ширину 320 CSS-пикселей.
 
-| ID · файл в `tests/habr_web/` | Тест | Отказ → результат |
+| ID · файл в `tests/afterlink/` | Тест | Отказ → результат |
 |---|---|---|
 | I01 · `integration/test_make.py` | `test_python_tools_use_uv` | Не было новых целей → справка и dry run проверяют вызовы uv для CLI приложения. |
 | C01 · `integration/test_articles.py` | `test_persistent_article` | POST возвращал 404 → 303, карточка, запись остаётся после рестарта настоящего сервера. |
@@ -76,4 +99,4 @@
 
 ## Отдельная проверка вне CI
 
-В одноразовом каталоге `make habr-worker-once` обработал [открытую статью №435698](https://habr.com/ru/articles/435698/): сохранено 116 143 байта HTML и 8 601 байт Markdown. Найдены заголовок, автор, дата, блок кода и ссылка на изображение. При первой проверке не извлеклись хабы; после исправления на том же сохранённом HTML получены три хаба. Эти размеры не являются критерием для последующих загрузок. Личная выгрузка не использовалась: сценарий 504/4/500/0 выполнен на синтетической копии, см. [условия переноса](legacy.md).
+В одноразовом каталоге `make afterlink-worker-once` обработал [открытую статью №435698](https://habr.com/ru/articles/435698/): сохранено 116 143 байта HTML и 8 601 байт Markdown. Найдены заголовок, автор, дата, блок кода и ссылка на изображение. При первой проверке не извлеклись хабы; после исправления на том же сохранённом HTML получены три хаба. Эти размеры не являются критерием для последующих загрузок. Личная выгрузка не использовалась: сценарий 504/4/500/0 выполнен на синтетической копии, см. [условия переноса](legacy.md).
