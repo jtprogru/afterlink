@@ -1,9 +1,10 @@
 {% extends 'base.html' %}
 {% set page_title = 'Подборка' %}
+{% set query = '?collection=' ~ (records|join(',', attribute='id')) %}
+{% if records %}{% set theme_back = '/collection' ~ query %}{% endif %}
 {% block content %}
   <section id="collection" class="panel">
     {% if records %}<a class="button secondary" href="/collection">{{ icon('sync') }} Перемешать</a>{% endif %}
-    {% set query = '?collection=' ~ (records|join(',', attribute='id')) %}
     {% for record in records %}
       {% set title = record.title or 'Статья №' ~ record.id %}
       <p class="row">

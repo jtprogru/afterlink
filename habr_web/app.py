@@ -3,7 +3,7 @@ import secrets
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
@@ -68,6 +68,20 @@ def catalog_query(request: Request) -> str:
     if request.url.path.startswith("/articles/") and "collection" in request.query_params:
         return "?collection=" + ",".join(map(str, collection_ids(request)))
     return query_string(catalog_params(request))
+
+
+@router.post("/theme", dependencies=[Depends(require_csrf)])
+def set_theme(
+    theme: Annotated[Literal["auto", "light", "dark"], Form()],
+    back: Annotated[str, Form()],
+) -> RedirectResponse:
+    if not re.fullmatch(
+        r"/(?:catalog|imports|processing|collection|articles/[0-9]+(?:/read)?)?(?:\?.*)?", back
+    ):
+        raise HTTPException(422, "Некорректный адрес возврата")
+    response = RedirectResponse(back, status_code=303)
+    response.set_cookie("theme", theme, max_age=31536000, samesite="strict")
+    return response
 
 
 @router.get("/healthz")

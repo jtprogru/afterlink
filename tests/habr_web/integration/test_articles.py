@@ -36,6 +36,18 @@ def test_local_forms_only(server):
         assert client.get("/articles/123").status_code == 404
 
 
+def test_theme_requires_csrf_and_local_return(server):
+    with server() as client:
+        page = BeautifulSoup(client.get("/").text, "html.parser")
+        data = {"theme": "dark", "back": "/catalog"}
+        assert client.post("/theme", data=data).status_code == 403
+        data["csrf"] = page.select_one("#theme [name=csrf]")["value"]
+        for target in ("//example.org", "https://example.org", r"/\example.org"):
+            assert client.post("/theme", data={**data, "back": target}).status_code == 422
+        assert client.post("/theme", data={**data, "theme": "bad"}).status_code == 422
+        assert "theme" not in client.cookies
+
+
 def test_rejected_link_preserves_input(server):
     with server() as client:
         for url in (

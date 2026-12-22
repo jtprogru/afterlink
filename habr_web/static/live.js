@@ -115,6 +115,20 @@ async function refresh(manual = false, draw = null) {
   }
 }
 
+document.querySelector('#theme').addEventListener('submit', event => {
+  event.preventDefault();
+  const button = event.submitter;
+  const theme = button.value;
+  const mode = button.querySelector(`[data-mode="${theme}"]`);
+  button.querySelector('[data-mode]:not([hidden])').hidden = true;
+  mode.hidden = false;
+  button.value = mode.dataset.next;
+  button.title = mode.dataset.label;
+  button.setAttribute('aria-label', mode.dataset.label);
+  document.documentElement.dataset.theme = theme;
+  document.cookie = `theme=${theme}; Max-Age=31536000; Path=/; SameSite=Strict`;
+});
+
 document.querySelector('.schedule-form')?.addEventListener('input', () => {
   const recheck = document.querySelector('#recheck');
   if (recheck) {

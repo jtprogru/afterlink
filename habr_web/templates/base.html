@@ -1,5 +1,8 @@
 {% macro icon(name) -%}
   {% set paths = {
+    'auto': 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2Z M12 17v4 M8 21h8',
+    'light': 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M19 19l-1.4-1.4M5 19l1.4-1.4M19 5l-1.4 1.4',
+    'dark': 'M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z',
     'catalog': 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
     'upload': 'M12 16V3m-5 5 5-5 5 5M4 14v4q0 2 2 2h12q2 0 2-2v-4',
     'download': 'M12 3v13m-5-5 5 5 5-5M4 14v4q0 2 2 2h12q2 0 2-2v-4',
@@ -41,7 +44,8 @@
 {% set live = last_seen is defined and request.method == 'GET' %}
 {% set recent = last_seen is defined and last_seen is not none and now - last_seen < 30 %}
 <!doctype html>
-<html lang="ru">
+{% set theme = request.cookies.get('theme') if request.cookies.get('theme') in ('light', 'dark') else 'auto' %}
+<html lang="ru" data-theme="{{ theme }}">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -67,13 +71,31 @@
             <a href="{{ path }}" {% if section == path or section.startswith(path ~ '/') %}aria-current="page"{% endif %}>{{ icon(glyph) }}{{ label }}</a>
           {% endfor %}
         </nav>
-        {% if last_seen is defined %}
-          <a class="signal" href="/processing">
-            <span id="worker" data-live title="Последний сигнал: {{ last_seen|timestamp if last_seen is not none else 'нет данных' }}" class="{{ 'online' if recent }}">
-              {% if recent %}<span><span class="long">Обработчик </span>активен</span>{% else %}Нет сигнала{% endif %}
-            </span>
-          </a>
-        {% endif %}
+        <div class="utilities">
+          {% if last_seen is defined %}
+            <a class="signal" href="/processing">
+              <span id="worker" data-live title="Последний сигнал: {{ last_seen|timestamp if last_seen is not none else 'нет данных' }}" class="{{ 'online' if recent }}">
+                {% if recent %}<span><span class="long">Обработчик </span>активен</span>{% else %}Нет сигнала{% endif %}
+              </span>
+            </a>
+          {% endif %}
+          {% if request.method == 'GET' %}
+            <form id="theme" method="post" action="/theme" aria-label="Тема оформления">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="back" value="{{ theme_back or request.url.path ~ ('?' ~ request.url.query if request.url.query else '') }}">
+              {% set modes = {
+                'auto': ('light', 'Тема: системная. Переключить на светлую'),
+                'light': ('dark', 'Тема: светлая. Переключить на тёмную'),
+                'dark': ('auto', 'Тема: тёмная. Переключить на системную')
+              } %}
+              <button name="theme" value="{{ modes[theme][0] }}" title="{{ modes[theme][1] }}" aria-label="{{ modes[theme][1] }}">
+                {% for key, (next, label) in modes.items() %}
+                  <span data-mode="{{ key }}" data-next="{{ next }}" data-label="{{ label }}" {% if key != theme %}hidden{% endif %}>{{ icon(key) }}</span>
+                {% endfor %}
+              </button>
+            </form>
+          {% endif %}
+        </div>
       </div>
     </header>
     <main class="wrap" id="main">

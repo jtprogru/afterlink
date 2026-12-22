@@ -7,6 +7,48 @@ from habr_web.adapters.files import Files
 from habr_web.ports import Record
 
 
+def test_theme_and_visible_links(server, library):
+    with server() as client, sync_playwright() as playwright:
+        page = playwright.chromium.launch().new_page(
+            base_url=str(client.base_url), color_scheme="light"
+        )
+        page.goto("/?suggestion=1")
+        for selector in ("#authors .rank", "#topics a", "#suggestion h3 a", "#metrics a"):
+            expect(page.locator(selector).first).to_have_css("text-decoration-line", "underline")
+        toggle = page.locator("#theme button")
+        expect(toggle).to_have_count(1)
+        expect(toggle.locator("svg:visible")).to_have_count(1)
+        expect(toggle).to_have_accessible_name("Тема: системная. Переключить на светлую")
+        expect(toggle).to_have_css("width", "40px")
+        expect(toggle.locator("svg:visible")).to_have_css("width", "20px")
+        page.locator("#search").fill("Запрос")
+        toggle.press("Enter")
+        expect(toggle).to_be_focused()
+        expect(toggle).to_have_attribute("title", "Тема: светлая. Переключить на тёмную")
+        expect(toggle.locator('[data-mode="light"] svg')).to_be_visible()
+        expect(page.locator("html")).to_have_css("color-scheme", "light")
+        expect(page.locator("#search")).to_have_value("Запрос")
+        page.goto("/articles/1/read?size=10")
+        expect(page.locator("script")).to_have_count(0)
+        expect(page.locator("html")).to_have_css("color-scheme", "light")
+        toggle.click()
+        expect(toggle.locator('[data-mode="dark"] svg')).to_be_visible()
+        expect(page.locator("html")).to_have_css("color-scheme", "dark")
+        assert page.url.endswith("/articles/1/read?size=10")
+        page.goto("/collection")
+        articles = page.locator("#collection p")
+        titles = articles.all_text_contents()
+        toggle.click()
+        expect(articles).to_have_text(titles)
+        page.goto("/processing")
+        expect(page.locator("html")).to_have_css("color-scheme", "light dark")
+        for mode in ("light", "dark", "auto"):
+            toggle.click()
+            expect(toggle.locator("svg:visible")).to_have_count(1)
+            expect(toggle.locator(f'[data-mode="{mode}"] svg')).to_be_visible()
+            expect(page.locator("html")).to_have_attribute("data-theme", mode)
+
+
 def test_shared_page_layout(server, tmp_path):
     with server() as client, sync_playwright() as playwright:
         catalog = Catalog(tmp_path)
