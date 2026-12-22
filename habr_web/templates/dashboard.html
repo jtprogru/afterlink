@@ -47,7 +47,7 @@
     <a id="articles" href="/catalog">Открыть каталог</a>
   </div>
   <div id="dashboard" data-live>
-    <dl id="metrics" class="surface stats">
+    <dl id="metrics" class="stats">
       {{ metric('Всего', summary.total, 'book', 'total', '/catalog') }}
       {{ metric('Можно читать локально', readable, 'check', 'saved', '/catalog?readable=1') }}
       {{ metric('Ожидают', summary.waiting, 'clock', 'waiting', '/catalog?status=waiting') }}

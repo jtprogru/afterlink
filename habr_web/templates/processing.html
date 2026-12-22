@@ -3,6 +3,7 @@
 {% set page_title = 'Обработка' %}
 {% block content %}
   <div id="activity" class="surface" data-live>
+    <h2>Сводка заданий</h2>
     <dl class="stats">
       {% for key, label, glyph in [('queued','В очереди','clock'), ('running','В работе','pulse'), ('retry_wait','Ждут повтора','sync'), ('succeeded','Выполнено','check'), ('failed','Ошибки','error'), ('cancelled','Отменено','stop')] %}
         {{ metric(label, counts[key], glyph, key) }}

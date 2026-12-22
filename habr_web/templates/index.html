@@ -25,7 +25,8 @@
 {% endmacro %}
 {% block content %}
   {% include 'add.html' %}
-  <dl id="metrics" data-live class="surface stats">
+  <h2 class="quick-heading">Фильтр по статусу</h2>
+  <dl id="metrics" data-live class="stats quick-filters">
     {% for key, label, glyph in [('total','Всего','book'), ('saved','Сохранены','check'), ('waiting','Ожидают','clock'), ('html','Только HTML','code'), ('check','Проверить','inspect'), ('errors','Ошибки','error')] %}
       {{ metric(label, summary[key], glyph, key, '/catalog?status=' ~ key ~ '&size=' ~ size ~ '#articles') }}
     {% endfor %}
