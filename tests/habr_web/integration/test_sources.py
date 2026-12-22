@@ -1,10 +1,71 @@
+import httpx
 import pytest
+from bs4 import BeautifulSoup
+from fastapi.testclient import TestClient
 
-from habr_web import processing, sources
+from habr_web import processing, sources, worker
+from habr_web.app import create_app
 from habr_web.catalog import parse_url
 from habr_web.ports import Record
 
+NEWS = "https://xakep.ru/2026/12/14/ai-games/"
 POST = "https://xakep.ru/2026/12/21/htb-enigma/"
+MEDIUM = (
+    "https://medium.com/insiden26/what-does-a-technical-program-manager-do-"
+    "with-meysam-sarabadani-9f9e6005e9ed"
+)
+SHORT = "https://medium.com/p/9f9e6005e9ed"
+NEWS_IMAGE = "https://xakep.ru/wp-content/uploads/cover.png"
+MEDIUM_IMAGE = "https://miro.medium.com/v2/resize:fit:800/photo.png"
+PNG = b"\x89PNG\r\n\x1a\nexample"
+NEWS_HTML = f'''<link rel="canonical" href="{NEWS}">
+<article class="entry entry--news"><header><h1 class="entry__title">Example</h1>
+<span class="meta__authors"><a>Writer</a></span><time datetime="2026-12-14"></time></header>
+<figure class="entry__cover"><img src="/wp-content/uploads/cover.png"></figure>
+<div class="entry__content prose"><div id="current_issue_box">Advert</div>
+<p>First paragraph</p><a href="/news/">More</a><script>noise()</script>
+<img src="{MEDIUM_IMAGE}"></div><footer>Noise</footer></article>'''.encode()
+MEDIUM_HTML = f'''<meta property="og:url" content="{MEDIUM}"><link rel="canonical" href="{SHORT}">
+<meta property="article:published_time" content="2026-12-14"><article>
+<section><h1>Example</h1><a data-testid="authorName">Writer</a><button>Follow</button>
+<p>First paragraph</p><figure><img data-src="{MEDIUM_IMAGE}" src="data:image/png,...">
+<figcaption>Caption</figcaption></figure></section>
+<section><h2>Second section</h2><pre><code>print(1)</code></pre></section>
+<footer>Noise</footer></article>'''.encode()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        NEWS.replace("https:", "http:"),
+        NEWS.replace("xakep.ru", "xakep.ru.evil"),
+        NEWS.replace("14/", "32/"),
+        NEWS.replace("ai-games", ".."),
+        MEDIUM.replace("medium.com", "medium.com:443"),
+        MEDIUM.replace("medium.com", "evil@medium.com"),
+        MEDIUM.replace("medium.com", "notmedium.com"),
+        "https://medium.com/@writer",
+        "https://xakep.ru/tag/news/",
+    ],
+)
+def test_reject_non_articles(url):
+    with pytest.raises(ValueError):
+        parse_url(url)
+
+
+@pytest.mark.parametrize("other", [NEWS, SHORT.replace("9f9e", "aaaa"), "https://localhost/"])
+def test_redirect_and_html_must_match_source_and_key(other):
+    record = Record(*parse_url(MEDIUM))
+
+    def reply(request):
+        assert str(request.url) == MEDIUM
+        return httpx.Response(302, headers={"Location": other})
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        with pytest.raises(processing.ProcessingError, match="переход"):
+            processing.fetch(record, client, lambda _: None)
+    with pytest.raises(processing.ProcessingError, match="ID"):
+        processing.extract_body(record, MEDIUM_HTML.replace(SHORT.encode(), other.encode()))
 
 
 def test_member_preview_is_not_a_saved_article():
@@ -15,6 +76,58 @@ def test_member_preview_is_not_a_saved_article():
         processing.extract_body(Record(*parse_url(POST)), preview.encode())
     full = preview.replace('class="xakepcut paycut"', 'class="rest"').replace("Subscribe", "End")
     assert "End" in processing.extract(Record(*parse_url(POST)), full.encode())[1]
+
+
+@pytest.mark.parametrize(
+    ("url", "raw", "image"), [(NEWS, NEWS_HTML, NEWS_IMAGE), (MEDIUM, MEDIUM_HTML, MEDIUM_IMAGE)]
+)
+def test_add_process_read_offline_and_rebuild(tmp_path, monkeypatch, url, raw, image):
+    seen = []
+
+    def respond(request):
+        seen.append(str(request.url))
+        if str(request.url) == url:
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=raw)
+        assert str(request.url) == image
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    with (
+        TestClient(create_app(tmp_path)) as client,
+        httpx.Client(transport=httpx.MockTransport(respond)) as http,
+    ):
+        state = client.app.state
+        csrf = BeautifulSoup(client.get("/").text, "html.parser").select_one("[name=csrf]")["value"]
+        card = client.post("/articles", data={"url": url + "?ref=x", "csrf": csrf})
+        article_id = parse_url(url)[0]
+        path = f"/articles/{article_id}"
+        assert card.url.path == path and url in card.text
+        duplicate = client.post("/articles", data={"url": url, "csrf": csrf})
+        assert "Уже в коллекции" in duplicate.text
+        client.post(path + "/jobs", data={"csrf": csrf})
+        now = 100.0
+
+        def advance(delay):
+            nonlocal now
+            now += delay
+
+        monkeypatch.setattr(worker.time, "sleep", advance)
+        runner = worker.Worker(state.catalog, state.files, state.jobs, http, lambda: now)
+        assert runner.run_once()
+        item = state.catalog.get(article_id)
+        assert item.status == "saved" and item.record.author == "Writer"
+        assert item.record.published_at == "2026-12-14"
+        page = BeautifulSoup(client.get(path + "/read").text, "html.parser")
+        assert page.h1.text == "Example" and "First paragraph" in page.text
+        assert client.get(page.select_one(".prose img")["src"]).content == PNG
+        markdown = client.get(path + "/files/md").text
+        assert "First paragraph" in markdown and markdown.count("# Example") == 1
+        assert not any(word in markdown for word in ("Advert", "Noise", "Follow", "noise()"))
+        assert (
+            "Second section" in markdown if url == MEDIUM else "https://xakep.ru/news/" in markdown
+        )
+        state.jobs.enqueue(article_id, "rebuild")
+        assert runner.run_once() and state.jobs.latest(article_id).state == "succeeded"
+        assert seen == [url, image]
 
 
 def test_fourth_source_only_needs_registration(monkeypatch):

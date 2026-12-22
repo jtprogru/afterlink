@@ -1,9 +1,10 @@
 from ..ports import Record
 from .base import Address, ArticleSource, ProcessingError, split_url
 from .habr import Habr
+from .medium import Medium
 from .xakep import Xakep
 
-SOURCES: tuple[ArticleSource, ...] = (Habr(), Xakep())
+SOURCES: tuple[ArticleSource, ...] = (Habr(), Xakep(), Medium())
 
 
 def resolve(url: str) -> Address:
