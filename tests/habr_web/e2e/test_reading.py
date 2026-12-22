@@ -51,7 +51,9 @@ def test_local_reader(server, tmp_path, javascript, width):
         page.goto(origin)
         if javascript:
             page.get_by_label("Карточки").check()
-        page.get_by_role("link", name="Читать: Пример").click()
+        read_link = page.get_by_role("link", name="Читать: Пример")
+        expect(read_link.locator(".icon")).to_be_visible()
+        read_link.click()
         expect(page).to_have_url(origin + "/articles/17/read")
         page.get_by_role("link", name="К разделу").click()
         expect(page).to_have_url(origin + "/articles/17/read#section-intro")

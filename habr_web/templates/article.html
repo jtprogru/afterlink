@@ -11,7 +11,7 @@
     <div class="metadata row">
       <span class="badge {{ article.status }}">{{ archive_states[article.status] }}</span>
       {% if article.html and 'html' not in bad %}<a class="button" id="read" href="/articles/{{ record.id }}/read{{ catalog_query }}">{{ icon('book') }} Читать</a>{% endif %}
-      <a id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a>
+      {{ original() }}
     </div>
     <div class="columns">
       <section class="panel job {{ state }}">
@@ -31,22 +31,24 @@
         {% if not job or job.state not in ('running', 'queued', 'retry_wait') %}
           <form method="post" action="/articles/{{ record.id }}/jobs{{ catalog_query }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            {% if job and job.state == 'failed' %}<button id="retry" name="mode" value="retry">Повторить</button>
-            {% elif not article.md and article.status != 'check' %}<button id="process" name="mode" value="process">Обработать</button>{% endif %}
+            {% if job and job.state == 'failed' %}<button id="retry" name="mode" value="retry">{{ icon('sync') }} Повторить</button>
+            {% elif not article.md and article.status != 'check' %}<button id="process" name="mode" value="process">{{ icon('play') }} Обработать</button>{% endif %}
             {% if article.html and 'html' not in bad %}
-              <button id="images" name="mode" value="images" class="secondary">Скачать изображения</button>
-              <button id="rebuild" name="mode" value="rebuild" class="secondary">Пересобрать Markdown</button>
+              <button id="images" name="mode" value="images" class="secondary">{{ icon('image') }} Скачать изображения</button>
+              <button id="rebuild" name="mode" value="rebuild" class="secondary">{{ icon('code') }} Пересобрать Markdown</button>
             {% endif %}
-            {% if article.html or article.status == 'check' or (job and job.state == 'failed') %}<button id="reload" name="mode" value="refresh" class="secondary">Обновить с Хабра</button>{% endif %}
+            {% if article.html or article.status == 'check' or (job and job.state == 'failed') %}<button id="reload" name="mode" value="refresh" class="secondary">{{ icon('sync') }} Обновить с Хабра</button>{% endif %}
           </form>
         {% else %}
-          <noscript><a href="/articles/{{ record.id }}{{ catalog_query }}">Обновить статус</a></noscript>
+          <noscript><a class="button secondary" href="/articles/{{ record.id }}{{ catalog_query }}">{{ icon('sync') }} Обновить статус</a></noscript>
         {% endif %}
         {% if not recent %}<p class="hint">Для выполнения заданий запустите <code>make habr-worker</code> в отдельном терминале. {% if last_seen is not none %}Последний сигнал: {{ last_seen|timestamp }}.{% endif %}</p>{% endif %}
         <h3>Локальные файлы</h3>
         {% for fmt, name, ref in [('html', 'HTML', article.html), ('md', 'Markdown', article.md)] %}
-          <div class="file row">{{ icon('file') }}
-            {% if fmt in bad %}{{ name }} · Файл отсутствует или повреждён{% elif ref %}<a id="{{ fmt }}" href="/articles/{{ record.id }}/files/{{ fmt }}" download>Скачать {{ name }}</a><small>{{ ref.size }} байт</small>{% else %}{{ name }}<small>Нет файла</small>{% endif %}
+          <div class="file row">
+            {% if fmt in bad %}{{ icon('error') }} {{ name }} · Файл отсутствует или повреждён
+            {% elif ref %}{{ download(fmt, name) }}<small>{{ ref.size }} байт</small>
+            {% else %}{{ icon('file') }} {{ name }}<small>Нет файла</small>{% endif %}
           </div>
         {% endfor %}
       </section>

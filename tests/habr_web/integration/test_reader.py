@@ -109,7 +109,12 @@ def test_worker_downloads_once_and_rebuild_is_local(client, monkeypatch, tmp_pat
     assert run(client, monkeypatch, respond).state == "succeeded"
     assert requests == [ARTICLE, IMAGE]
     page = read(client)
-    assert "Скачать Markdown" in page.text
+    card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    for view in (page, card):
+        for fmt, label in (("html", "HTML"), ("md", "Markdown")):
+            link = view.select_one(f'a.button[download][href="/articles/17/files/{fmt}"]')
+            assert link.get_text(strip=True) == f"Скачать {label}"
+            assert link.select_one('svg[aria-hidden="true"] path')["d"]
     src = page.select_one(".prose img")["src"]
     assert src.startswith("/articles/17/assets/")
     image = client.get(src)

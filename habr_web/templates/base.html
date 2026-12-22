@@ -2,6 +2,13 @@
   {% set paths = {
     'catalog': 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
     'upload': 'M12 16V3m-5 5 5-5 5 5M4 14v4q0 2 2 2h12q2 0 2-2v-4',
+    'download': 'M12 3v13m-5-5 5 5 5-5M4 14v4q0 2 2 2h12q2 0 2-2v-4',
+    'external': 'M14 4h6v6m0-6L10 14M10 5H5q-1 0-1 1v13q0 1 1 1h13q1 0 1-1v-5',
+    'image': 'M3 4h18v16H3z M3 17l5-5 4 4 4-5 5 6 M11 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+    'preview': 'M2 12q10-16 20 0-10 16-20 0z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    'play': 'M6 4v16l13-8z', 'pause': 'M8 5v14M16 5v14', 'cancel': 'M6 6l12 12M18 6 6 18',
+    'filter': 'M3 5h18l-7 8v5l-4 2v-7z',
+    'calculate': 'M5 3h14v18H5z M8 7h8 M9 12h.1 M15 12h.1 M9 16h.1 M15 16h.1',
     'pulse': 'M2 12h5l3-9 4 18 3-9h5',
     'sync': 'M20 5v5h-5m5 0a8.3 8.3 0 0 0-15-3M4 19v-5h5m-5 0a8.3 8.3 0 0 0 15 3',
     'link': 'M10 13a4.5 4.5 0 0 0 6.5 0l4-4a4.6 4.6 0 0 0-6.5-6.5l-2.5 2.6M14 11a4.5 4.5 0 0 0-6.5 0l-4 4a4.6 4.6 0 0 0 6.5 6.5l2.5-2.6',
@@ -18,6 +25,12 @@
     'stop': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9h6v6H9z'
   } %}
   <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
+{%- endmacro %}
+{% macro download(fmt, name) -%}
+  <a class="button secondary" id="{{ fmt }}" href="/articles/{{ record.id }}/files/{{ fmt }}" download>{{ icon('download') }} Скачать {{ name }}</a>
+{%- endmacro %}
+{% macro original() -%}
+  <a class="button secondary" id="original" href="{{ record.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }} Оригинал на Хабре</a>
 {%- endmacro %}
 {% macro metric(label, number, glyph, tone, href='') %}
   <div class="{{ tone }}"><dt>{{ icon(glyph) }}{% if href %}<a href="{{ href }}" {% if tone == status %}aria-current="true"{% endif %}>{{ label }}</a>{% else %}{{ label }}{% endif %}</dt><dd>{{ number }}</dd></div>

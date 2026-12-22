@@ -16,7 +16,7 @@
         <input type="hidden" name="size" value="{{ size }}">
         <label for="page-{{ position }}">Страница</label>
         <input id="page-{{ position }}" type="number" name="page" min="1" max="{{ pages }}" placeholder="{{ page }}" required>
-        <span>из {{ pages }}</span><button class="secondary">Перейти</button>
+        <span>из {{ pages }}</span><button class="secondary">{{ icon('next') }} Перейти</button>
       </form>
     </nav>
   {% endif %}
@@ -51,7 +51,7 @@
         <select id="size" name="size">
           {% for n in sizes %}<option {% if n == size %}selected{% endif %}>{{ n }}</option>{% endfor %}
         </select>
-        <button>Применить</button>
+        <button>{{ icon('filter') }} Применить</button>
       </form>
       <div class="views" role="group" aria-label="Вид каталога">
         <label title="Список"><input type="radio" name="view" aria-label="Список" value="list" checked>{{ icon('list') }}</label>
@@ -80,7 +80,7 @@
                   {% if not state or item.status != 'waiting' %}<span class="badge {{ item.status }}">{{ archive_states[item.status] }}</span>{% endif %}
                   {% if item.error and not state %}<span class="badge failed">Ошибка</span>{% endif %}
                   {% if item.html and item.status != 'check' %}
-                    <a class="read-link" id="read-{{ record.id }}" href="/articles/{{ record.id }}/read{{ catalog_query }}" aria-label="Читать: {{ record.title or 'Статья №' ~ record.id }}">Читать</a>
+                    <a class="button secondary read-link" id="read-{{ record.id }}" href="/articles/{{ record.id }}/read{{ catalog_query }}" aria-label="Читать: {{ record.title or 'Статья №' ~ record.id }}">{{ icon('book') }} Читать</a>
                   {% endif %}
                   {{ icon('next') }}
                 </td>
@@ -92,7 +92,7 @@
       {% elif status != 'total' %}
         <div class="empty">
           <h3>Нет статей с таким статусом</h3>
-          <a href="/?size={{ size }}#articles">Показать все статьи</a>
+          <a class="button secondary" href="/?size={{ size }}#articles">{{ icon('catalog') }} Показать все статьи</a>
         </div>
       {% else %}
         <div class="empty">

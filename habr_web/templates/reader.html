@@ -18,9 +18,9 @@
     <div class="panel reader">
       <div class="prose">{{ content|safe }}</div>
       <footer class="row">
-        <a href="/articles/{{ record.id }}/files/html" download>Скачать HTML</a>
-        {% if article.md %}<a href="/articles/{{ record.id }}/files/md" download>Скачать Markdown</a>{% endif %}
-        <a href="{{ record.url }}" target="_blank" rel="noopener noreferrer">Оригинал на Хабре ↗</a>
+        {{ download('html', 'HTML') }}
+        {% if article.md %}{{ download('md', 'Markdown') }}{% endif %}
+        {{ original() }}
       </footer>
     </div>
   </article>

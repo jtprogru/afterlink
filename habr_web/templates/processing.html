@@ -23,7 +23,7 @@
       <form method="get" action="/processing" class="limit-form">
         <label for="limit">Первые N (пусто — все ожидающие)</label>
         <input id="limit" type="number" min="1" name="limit" value="{{ limit }}">
-        <button class="secondary">Рассчитать</button>
+        <button class="secondary">{{ icon('calculate') }} Рассчитать</button>
       </form>
       <p><strong>В партию войдут: {{ preview.ids|length }}.</strong> Исключены: сохранены — {{ preview.excluded.saved }}, заняты — {{ preview.excluded.busy }}, требуют проверки — {{ preview.excluded.check }}, с ошибками — {{ preview.excluded.failed }}.</p>
       {% if preview.ids %}
@@ -37,7 +37,7 @@
           {{ token() }}
           <input type="hidden" name="limit" value="{{ preview.ids|length }}">
           <input type="hidden" name="expected" value="{{ preview.ids|join(',') }}">
-          <button>Обработать ожидающие ({{ preview.ids|length }})</button>
+          <button>{{ icon('play') }} Обработать ожидающие ({{ preview.ids|length }})</button>
         </form>
       {% endif %}
       <p class="hint" id="recalculate" hidden>Данные изменились. Нажмите «Рассчитать», чтобы обновить состав партии.</p>
@@ -49,7 +49,7 @@
             {% for id in preview.failed %}
               <label><input id="retry-{{ id }}" type="checkbox" name="retry" value="{{ id }}"> Статья №{{ id }}</label>
             {% endfor %}
-            <button id="retry" class="secondary">Повторить ошибки</button>
+            <button id="retry" class="secondary">{{ icon('sync') }} Повторить ошибки</button>
           </form>
         {% endif %}
       </div>
@@ -61,7 +61,7 @@
           <p>Каждые {{ schedule.period }} мин, до {{ schedule.cap }} статей. Ближайший запуск: {{ schedule.local_time }} ({{ schedule.zone }}).</p>
           <form method="post" action="/processing/schedule/disable">
             {{ token() }}
-            <button id="disable" class="secondary">Выключить расписание</button>
+            <button id="disable" class="secondary">{{ icon('stop') }} Выключить расписание</button>
           </form>
         {% else %}
           <p>Расписание выключено. В него попадут только статьи, добавленные после включения.</p>
@@ -69,7 +69,7 @@
             <label>Период, минут <input type="number" min="1" max="525600" name="period" value="{{ plan.period if plan else 60 }}" required></label>
             <label>Часовой пояс <input name="zone" value="{{ plan.zone if plan else 'UTC' }}" placeholder="Europe/Moscow" required></label>
             <label>Лимит статей <input type="number" name="cap" min="1" value="{{ plan.cap if plan else 10 }}" required></label>
-            <button class="secondary">Проверить расписание</button>
+            <button class="secondary">{{ icon('check') }} Проверить расписание</button>
           </form>
           {% if plan %}
             <p>Ближайший запуск при включении сейчас: {{ plan.local_time }} ({{ plan.zone }}). Сейчас попадут: 0. Лимит: {{ plan.cap }}.</p>
@@ -78,7 +78,7 @@
               <input type="hidden" name="period" value="{{ plan.period }}">
               <input type="hidden" name="zone" value="{{ plan.zone }}">
               <input type="hidden" name="cap" value="{{ plan.cap }}">
-              <button>Включить расписание</button>
+              <button>{{ icon('clock') }} Включить расписание</button>
             </form>
           {% endif %}
         {% endif %}
@@ -99,8 +99,8 @@
         {% if batch.state in ('active', 'paused') %}
           <form method="post" action="/processing/batches/{{ batch.id }}/{{ 'pause' if batch.state=='active' else 'resume' }}">
             {{ token() }}
-            <button id="control-{{ batch.id }}">{{ 'Пауза' if batch.state=='active' else 'Продолжить' }}</button>
-            <button id="stop-{{ batch.id }}" formaction="/processing/batches/{{ batch.id }}/stop">Остановить</button>
+            <button id="control-{{ batch.id }}">{% if batch.state == 'active' %}{{ icon('pause') }} Пауза{% else %}{{ icon('play') }} Продолжить{% endif %}</button>
+            <button class="secondary" id="stop-{{ batch.id }}" formaction="/processing/batches/{{ batch.id }}/stop">{{ icon('stop') }} Остановить</button>
           </form>
         {% endif %}
         <details id="details-{{ batch.id }}">
