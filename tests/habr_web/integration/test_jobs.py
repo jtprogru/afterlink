@@ -6,6 +6,7 @@ from threading import Barrier
 
 import pytest
 
+from habr_web.adapters.batches import Batches
 from habr_web.adapters.catalog import Catalog
 from habr_web.adapters.db import connect, initialize
 from habr_web.adapters.jobs import Jobs
@@ -253,3 +254,62 @@ def test_rollback_publication(jobs: Jobs) -> None:
         jobs.complete(resumed, ARTICLE, NEW_HTML, NEW_MD, 24)
     current = catalog.get(1)
     assert current and current.md == NEW_MD and current.html == NEW_HTML
+
+
+def test_paused_batch_loses_lease(jobs: Jobs) -> None:
+    batches = Batches(jobs.root)
+    batch = batches.start()
+    current = jobs.claim("a", 10, 10)
+    assert current
+    batches.control(batch, "pause")
+    assert Jobs(jobs.root).claim("b", 20, 10) is None
+    batches.control(batch, "resume")
+    claimed = jobs.claim("b", 21, 10)
+    assert claimed and claimed.id == current.id
+
+
+def test_stopped_batch_lease_expiry(jobs: Jobs) -> None:
+    batches = Batches(jobs.root)
+    batch = batches.start()
+    current = jobs.claim("a", 10, 10)
+    assert current
+    batches.control(batch, "stop")
+    assert jobs.claim("b", 19, 10) is None
+    assert jobs.latest(1) == current
+    assert jobs.claim("b", 20, 10) is None
+    assert jobs.summary()["cancelled"] == 1
+    assert jobs.enqueue(1).id != current.id
+
+
+def test_stop_does_not_leave_retry_wait(jobs: Jobs) -> None:
+    batches = Batches(jobs.root)
+    batch = batches.start()
+    current = jobs.claim("a", 10, 10)
+    assert current
+    batches.control(batch, "stop")
+    jobs.fail(current, "HTTP 503", 11, next_at=30)
+    assert jobs.summary()["cancelled"] == 1
+    assert batches.history()[0].state == "stopped"
+
+
+def test_last_job_finishes_batch(jobs: Jobs) -> None:
+    batches = Batches(jobs.root)
+    batch = batches.start()
+    current = jobs.claim("a", 10, 10)
+    assert current
+    batches.control(batch, "pause")
+    jobs.complete(current, ARTICLE, HTML, MD, 11)
+    assert batches.history()[0].state == "done"
+
+
+def test_last_failure_finishes_batch(jobs: Jobs) -> None:
+    batches = Batches(jobs.root)
+    batches.start()
+    current = jobs.claim("a", 10, 10)
+    assert current
+    jobs.fail(current, "HTTP 503", 11, next_at=12)
+    assert batches.history()[0].state == "active"
+    retry = jobs.claim("a", 12, 10)
+    assert retry
+    jobs.fail(retry, "HTTP 404", 13)
+    assert batches.history()[0].state == "done"
