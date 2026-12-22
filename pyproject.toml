@@ -1,5 +1,5 @@
 [project]
-name = "habr-pfp"
+name = "afterlink"
 version = "0.1.0"
 requires-python = "==3.14.*"
 dependencies = [
@@ -23,12 +23,12 @@ dev = [
 ]
 
 [tool.ruff]
-include = ["habr_web/**/*.py", "tests/habr_web/**/*.py"]
+include = ["afterlink/**/*.py", "tests/afterlink/**/*.py"]
 line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests/habr_web"]
+testpaths = ["tests/afterlink"]
 norecursedirs = ["smoke", "e2e"]
