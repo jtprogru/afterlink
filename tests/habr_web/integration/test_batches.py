@@ -1,16 +1,20 @@
 import os
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 
 import pytest
+from bs4 import BeautifulSoup
+from fastapi.testclient import TestClient
 
 from habr_web.adapters import db
 from habr_web.adapters.batches import Batches
 from habr_web.adapters.catalog import Catalog
 from habr_web.adapters.files import Files
 from habr_web.adapters.jobs import Jobs
+from habr_web.app import create_app
 from habr_web.ports import Conflict, Record
 
 
@@ -244,3 +248,91 @@ def test_timer_cli(tmp_path):
     assert Jobs(tmp_path).latest(22).state == "queued"
     assert Jobs(tmp_path).latest(22).attempts == 0
     assert Jobs(tmp_path).latest(23) is None
+
+
+def test_new_arrivals_never_expand_a_previewed_batch(tmp_path):
+    with TestClient(create_app(tmp_path), follow_redirects=False) as client:
+        add(tmp_path, 22, 23)
+        preview = BeautifulSoup(client.get("/processing").text, "html.parser")
+        start = preview.select_one('form[action="/processing/batches"]')
+        form = {i["name"]: i["value"] for i in start.select("input")}
+        add(tmp_path, 24)
+        assert client.post("/processing/batches", data=form).status_code == 303
+        assert Jobs(tmp_path).latest(24) is None
+        assert Jobs(tmp_path).summary()["queued"] == 2
+
+
+def test_processing_page(tmp_path):
+    client = TestClient(create_app(tmp_path), follow_redirects=False)
+    add(tmp_path, 22, 23, 24)
+    page = client.get("/processing?limit=2")
+    assert page.status_code == 200
+    assert "В партию войдут: 2" in page.text
+    assert "4.2–6" in page.text
+    csrf = BeautifulSoup(page.text, "html.parser").select_one("[name=csrf]")["value"]
+    assert client.post("/processing/batches").status_code == 403
+    form = {"limit": "2", "csrf": csrf}
+    assert client.post("/processing/batches", data=form).status_code == 303
+    assert "В очереди: 2" in client.get("/processing").text
+    for action in ("pause", "resume", "stop"):
+        url = f"/processing/batches/1/{action}"
+        assert client.post(url, data=form).status_code == 303
+    assert "Остановлена пользователем" in client.get("/processing").text
+
+
+def test_schedule_page(tmp_path):
+    client = TestClient(create_app(tmp_path), follow_redirects=False)
+    add(tmp_path, 22)
+    page = client.get("/processing?period=10&zone=Europe/Moscow&cap=5")
+    assert "Ближайший запуск" in page.text
+    assert "Сейчас попадут: 0" in page.text
+    csrf = BeautifulSoup(page.text, "html.parser").select_one("[name=csrf]")["value"]
+    opts = {"period": "10", "zone": "Europe/Moscow", "cap": "5"}
+    assert client.post("/processing/schedule", data=opts).status_code == 403
+    assert client.post("/processing/schedule", data={**opts, "csrf": csrf}).status_code == 303
+    schedule = Batches(tmp_path).schedule()
+    assert schedule.local_time in client.get("/processing").text
+    add(tmp_path, 24)
+    Batches(tmp_path).tick(schedule.next_at)
+    worker = Jobs(tmp_path)
+    worker.fail(worker.claim("one", schedule.next_at, 30), "HTTP 404", schedule.next_at + 1)
+    assert client.post("/processing/schedule/disable", data={"csrf": csrf}).status_code == 303
+    page = client.get("/processing").text
+    assert "Расписание выключено" in page
+    assert "Запуск по расписанию" in page
+    journal = (
+        BeautifulSoup(page, "html.parser").find("h3", string="Журнал запусков").find_next("ul")
+    )
+    assert "Поступления: 2–2" in journal.text and "Ошибок: 1" in journal.text
+    assert "Задание №1" in page and "Статья №24" in page and "Партия №1" in page
+    assert "habr.com" not in page
+
+
+def test_activity_and_retry(queue, tmp_path):
+    client = TestClient(create_app(tmp_path), follow_redirects=False)
+    worker = Jobs(tmp_path)
+    worker.heartbeat(100)
+    worker.defer_requests(time.time() + 60)
+    worker.fail(worker.claim("first", 100, 10), "HTTP 503", 101, next_at=160)
+    page = client.get("/processing")
+    assert "Лимит запросов" in page.text
+    assert "Ближайшая попытка: 01.01.1970 00:02 UTC" in page.text
+    csrf = BeautifulSoup(page.text, "html.parser").select_one("[name=csrf]")["value"]
+    form = {"mode": "retry", "csrf": csrf}
+    assert client.post("/processing/batches", data=form).status_code == 422
+    assert client.post("/processing/batches", data={**form, "retry": 14}).status_code == 303
+    assert worker.latest(14).html.key == "14/test.html"
+    assert "Задание №4" in client.get("/articles/14").text
+    assert "В очереди" in client.get("/articles/14").text
+
+
+def test_invalid_limits_do_not_start(queue, tmp_path):
+    with pytest.raises(Conflict):
+        queue.start(-1)
+    client = TestClient(create_app(tmp_path), follow_redirects=False)
+    page = client.get("/processing")
+    csrf = BeautifulSoup(page.text, "html.parser").select_one("[name=csrf]")["value"]
+    assert client.post("/processing/batches", data={"limit": "0", "csrf": csrf}).status_code == 422
+    opts = {"period": "1", "zone": "../UTC", "cap": "2", "csrf": csrf}
+    assert client.post("/processing/schedule", data=opts).status_code == 409
+    assert queue.history() == [] and queue.schedule() is None

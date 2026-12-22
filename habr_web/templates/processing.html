@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}Обработка · Закладки Хабра{% endblock %}
+{% block content %}
+  <h1>Обработка</h1>
+  <p class="hint">Архив: {{ archive_bytes }} байт по данным каталога, включая прошлые версии и промежуточный HTML. Старые версии не удаляются.</p>
+  <p>В очереди: {{ counts.queued }} · В работе: {{ counts.running }} · Выполнено: {{ counts.succeeded }} · Ожидают повтора: {{ counts.retry_wait }} · Ошибок: {{ counts.failed }}</p>
+  {% for id in running %}<p>Активная статья: <a href="/articles/{{ id }}">№{{ id }}</a></p>{% endfor %}
+  <p>Последний сигнал обработчика: {{ last_seen|timestamp if last_seen is not none else 'нет данных' }}. Запуск: <code>make habr-worker</code>.</p>
+  {% if next_retry %}<p>Ближайшая попытка: {{ next_retry|timestamp }}.</p>{% endif %}
+  {% if request_after > now %}<p>Лимит запросов: ожидание до {{ request_after|timestamp }} (ещё {{ (request_after-now)|round(0,'ceil')|int }} с).</p>{% endif %}
+
+  <section class="panel">
+    <h2>Новая партия</h2>
+    <form method="get" action="/processing">
+      <label for="limit">Первые N (пусто — все ожидающие)</label>
+      <input id="limit" type="number" min="1" name="limit" value="{{ limit }}">
+      <button>Рассчитать</button>
+    </form>
+    <p>В партию войдут: {{ preview.ids|length }}. Исключены: сохранены — {{ preview.excluded.saved }}, заняты — {{ preview.excluded.busy }}, требуют проверки — {{ preview.excluded.check }}, с ошибками — {{ preview.excluded.failed }}.</p>
+    {% if preview.ids %}
+      {% if preview.seconds is not none %}
+        <p>По времени завершённых партий: около {{ preview.seconds|round(0,'ceil')|int }} с.</p>
+      {% else %}
+        {% set pauses = [0, preview.requests - 1]|max %}
+        <p>Только обязательные паузы между запросами: {{ (4.2 * pauses)|round(1) }}–{{ 6 * pauses }} с.</p>
+      {% endif %}
+      <form method="post" action="/processing/batches">
+        {{ token() }}
+        <input type="hidden" name="limit" value="{{ preview.ids|length }}">
+        <input type="hidden" name="expected" value="{{ preview.ids|join(',') }}">
+        <button>Обработать ожидающие ({{ preview.ids|length }})</button>
+      </form>
+    {% endif %}
+    {% if preview.failed %}
+      <form method="post" action="/processing/batches">
+        {{ token() }}
+        <input type="hidden" name="mode" value="retry">
+        {% for id in preview.failed %}
+          <label><input type="checkbox" name="retry" value="{{ id }}"> Статья №{{ id }}</label>
+        {% endfor %}
+        <button>Повторить ошибки</button>
+      </form>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Расписание</h2>
+    {% if schedule %}
+      <p>Каждые {{ schedule.period }} мин, до {{ schedule.cap }} статей. Ближайший запуск: {{ schedule.local_time }} ({{ schedule.zone }}).</p>
+      <form method="post" action="/processing/schedule/disable">
+        {{ token() }}
+        <button>Выключить расписание</button>
+      </form>
+    {% else %}
+      <p>Расписание выключено. В него попадут только статьи, добавленные после включения.</p>
+      <form method="get" action="/processing">
+        <label>Период, минут <input type="number" min="1" max="525600" name="period" value="{{ plan.period if plan else 60 }}" required></label>
+        <label>Часовой пояс <input name="zone" value="{{ plan.zone if plan else 'UTC' }}" placeholder="Europe/Moscow" required></label>
+        <label>Лимит статей <input type="number" name="cap" min="1" value="{{ plan.cap if plan else 10 }}" required></label>
+        <button>Проверить расписание</button>
+      </form>
+      {% if plan %}
+        <p>Ближайший запуск при включении сейчас: {{ plan.local_time }} ({{ plan.zone }}). Сейчас попадут: 0. Лимит: {{ plan.cap }}.</p>
+        <form method="post" action="/processing/schedule">
+          {{ token() }}
+          <input type="hidden" name="period" value="{{ plan.period }}">
+          <input type="hidden" name="zone" value="{{ plan.zone }}">
+          <input type="hidden" name="cap" value="{{ plan.cap }}">
+          <button>Включить расписание</button>
+        </form>
+      {% endif %}
+    {% endif %}
+    <p class="hint">Внешний таймер должен вызывать <code>make habr-schedule</code>. Команда только ставит задания в очередь.</p>
+    {% if runs %}
+      <h3>Журнал запусков</h3>
+      <ul>
+        {% for run in runs %}
+          <li>{{ run.run_at|timestamp }} (план: {{ run.scheduled_at|timestamp }}) · {{ run.message }}
+            {% if run.batch_id %}
+              {% set batch = history[run.batch_id] %}
+              {% set totals = batch.counts %}
+              · <a href="#batch-{{ batch.id }}">Партия №{{ batch.id }}</a>
+              · Поступления: {{ batch.jobs[0].seq }}–{{ batch.jobs[-1].seq }}
+              · Выполнено: {{ totals.succeeded }} · Ошибок: {{ totals.failed }}
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+  <h2>Партии</h2>
+  {% for batch in history.values() %}
+    <section class="panel" id="batch-{{ batch.id }}">
+      <h3>Партия №{{ batch.id }} · {{ batch.result }}</h3>
+      {% set totals = batch.counts %}
+      <p>{{ batch.created_at|timestamp }} · {{ {'manual':'Вручную','retry':'Повтор ошибок','timer':'По расписанию'}[batch.kind] }} · Всего: {{ batch.jobs|length }} · Выполнено: {{ totals.succeeded }} · Ошибок: {{ totals.failed }} · Отменено: {{ totals.cancelled }}</p>
+      {% if batch.state in ('active', 'paused') %}
+        <form method="post" action="/processing/batches/{{ batch.id }}/{{ 'pause' if batch.state=='active' else 'resume' }}">
+          {{ token() }}
+          <button>{{ 'Пауза' if batch.state=='active' else 'Продолжить' }}</button>
+          <button formaction="/processing/batches/{{ batch.id }}/stop">Остановить</button>
+        </form>
+      {% endif %}
+      <details>
+        <summary>Состав партии №{{ batch.id }}</summary>
+        <ul>
+          {% for job in batch.jobs %}
+            <li><a href="/articles/{{ job.article_id }}">Статья №{{ job.article_id }}</a> · Задание №{{ job.id }} · {{ job_states[job.state] }}
+              {% if job.error %}— {{ job.error }}{% endif %}
+              {% if job.state=='retry_wait' %} · Повтор: {{ job.next_at|timestamp }}{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </details>
+    </section>
+  {% else %}<p>Партий ещё нет.</p>{% endfor %}
+{% endblock %}

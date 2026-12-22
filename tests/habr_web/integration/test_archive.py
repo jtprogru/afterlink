@@ -19,6 +19,17 @@ def saved_pair(root):
     return html, md
 
 
+def test_version_sizes_count_shared_html_once(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        html, old = saved_pair(tmp_path)
+        jobs = client.app.state.jobs
+        jobs.enqueue(17, "rebuild")
+        job = jobs.claim("local", 20, 30)
+        md = Files(tmp_path).put(17, "second", "md", b"# New")
+        jobs.complete(job, Catalog(tmp_path).get(17).record, html, md, 21)
+        assert f"Архив: {html.size + old.size + md.size} байт" in client.get("/processing").text
+
+
 def test_verify_offline(tmp_path):
     create_app(tmp_path)
     html, _ = saved_pair(tmp_path)

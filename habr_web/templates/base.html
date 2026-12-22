@@ -12,6 +12,7 @@
         <a class="brand" href="/">Закладки Хабра</a>
         <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>Каталог</a>
         <a href="/imports" {% if request.url.path.startswith('/imports') %}aria-current="page"{% endif %}>Импорт</a>
+        <a href="/processing" {% if request.url.path.startswith('/processing') %}aria-current="page"{% endif %}>Обработка</a>
       </nav>
     </header>
     <main>{% block content %}{% endblock %}</main>
