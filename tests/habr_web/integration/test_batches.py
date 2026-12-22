@@ -1,4 +1,8 @@
+import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
@@ -141,3 +145,102 @@ def test_restart_partial_result(tmp_path):
     assert report.counts == {"succeeded": 2, "failed": 1}
     assert report.jobs[1].error == "Pandoc"
     assert report.result == "Частичный успех"
+
+
+def test_timer_only_new(tmp_path):
+    db.initialize(tmp_path)
+    add(tmp_path, 22, 23)
+    batches = Batches(tmp_path)
+    assert batches.schedule() is None
+    assert batches.tick(100).reason == "disabled"
+    batches.enable(1, "UTC", 2, 100)
+    add(tmp_path, 24, 26, 25)
+    assert batches.tick(159).reason == "early"
+    run = batches.tick(160)
+    assert run.reason == "scheduled"
+    (report,) = batches.history()
+    assert run.batch_id == report.id
+    assert [j.article_id for j in report.jobs] == [24, 26]
+    assert report.counts == {"queued": 2}
+    worker = Jobs(tmp_path)
+    complete(tmp_path, worker.claim("one", 161, 10), 162)
+    complete(tmp_path, worker.claim("one", 163, 10), 164)
+    add(tmp_path, 22, 23)
+    batches.tick(220)
+    assert [j.article_id for j in batches.history()[0].jobs] == [25]
+    assert Jobs(tmp_path).latest(22) is None
+
+
+def test_timer_overlap(tmp_path):
+    db.initialize(tmp_path)
+    batches = Batches(tmp_path)
+    batches.enable(1, "UTC", 1, 100)
+    add(tmp_path, 22, 23)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = list(pool.map(batches.tick, [160, 160]))
+    assert {r.reason for r in runs} == {"early", "scheduled"}
+    (first,) = batches.runs()
+    assert batches.tick(220).reason == "overlap"
+    batches.control(first.batch_id, "pause")
+    assert batches.tick(280).reason == "overlap"
+    batches.control(first.batch_id, "stop")
+    assert batches.tick(340).reason == "scheduled"
+    assert batches.history()[0].jobs[0].article_id == 23
+
+
+def test_timer_rollback(tmp_path):
+    db.initialize(tmp_path)
+    batches = Batches(tmp_path)
+    batches.enable(1, "UTC", 2, 100)
+    add(tmp_path, 22, 23)
+    with db.connect(tmp_path, write=True) as conn:
+        conn.execute("""CREATE TRIGGER stop BEFORE UPDATE ON schedules
+            BEGIN SELECT RAISE(ABORT,'stop'); END""")
+    with pytest.raises(Conflict):
+        batches.tick(160)
+    assert batches.history() == []
+    assert batches.schedule().next_at == 160
+    with db.connect(tmp_path, write=True) as conn:
+        conn.execute("DROP TRIGGER stop")
+    batches.tick(160)
+    assert [j.article_id for j in batches.history()[0].jobs] == [22, 23]
+
+
+def test_timer_catchup(tmp_path):
+    start = datetime.fromisoformat("2026-03-29T00:30:00+00:00").timestamp()
+    db.initialize(tmp_path)
+    batches = Batches(tmp_path)
+    batches.enable(60, "Europe/Berlin", 1, start)
+    add(tmp_path, 22, 23)
+    assert batches.schedule().local_time == "29.03.2026 03:30:00 +0200"
+    run = batches.tick(start + 3 * 3600 + 5)
+    assert run.reason == "catchup"
+    assert batches.schedule().next_at == start + 4 * 3600
+    assert batches.tick(start + 3 * 3600 + 10).reason == "early"
+    assert len(batches.history()[0].jobs) == 1
+    batches.disable()
+    assert batches.tick(start + 4 * 3600).reason == "disabled"
+    assert batches.runs() == [run]
+
+
+def test_timer_cli(tmp_path):
+    db.initialize(tmp_path)
+    batches = Batches(tmp_path)
+    batches.enable(1, "UTC", 1, 100)
+    add(tmp_path, 22, 23)
+    cmd = [
+        "uv",
+        "run",
+        "--locked",
+        "python",
+        "-m",
+        "habr_web.scheduler",
+        "--at",
+        "1970-01-01T03:02:40+03:00",
+    ]
+    env = dict(os.environ, HABR_DATA_DIR=str(tmp_path))
+    result = subprocess.run(cmd, env=env, check=True, capture_output=True, text=True, timeout=10)
+    assert "№1" in result.stdout
+    assert Jobs(tmp_path).latest(22).state == "queued"
+    assert Jobs(tmp_path).latest(22).attempts == 0
+    assert Jobs(tmp_path).latest(23) is None

@@ -2,7 +2,9 @@ import sqlite3
 import time
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..ports import Conflict
 from .db import connect
@@ -76,6 +78,49 @@ class Batch:
         return {"active": "В работе", "paused": "Пауза", "stopped": "Остановлена пользователем"}[
             self.state
         ]
+
+
+@dataclass(frozen=True)
+class Schedule:
+    period: int
+    zone: str
+    cap: int
+    next_at: int
+
+    @classmethod
+    def plan(cls, period: int, zone: str, cap: int, now: float) -> "Schedule":
+        if not (1 <= period <= 525600 and 1 <= cap <= 2**63 - 1):
+            raise Conflict("Укажите период от 1 до 525600 минут и положительный лимит")
+        try:
+            ZoneInfo(zone)
+        except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
+            raise Conflict("Неизвестный часовой пояс. Пример: Europe/Moscow") from exc
+        return cls(period, zone, cap, int(now) + period * 60)
+
+    @property
+    def local_time(self) -> str:
+        return datetime.fromtimestamp(self.next_at, ZoneInfo(self.zone)).strftime(
+            "%d.%m.%Y %H:%M:%S %z"
+        )
+
+
+@dataclass(frozen=True)
+class Run:
+    reason: str
+    run_at: float
+    scheduled_at: int | None = None
+    batch_id: int | None = None
+
+    @property
+    def message(self) -> str:
+        return {
+            "disabled": "Расписание выключено",
+            "early": "Срок ещё не наступил",
+            "overlap": "Пропуск: есть активная или приостановленная партия",
+            "empty": "Нет новых ожидающих статей",
+            "scheduled": "Запуск по расписанию",
+            "catchup": "Догоняющий запуск",
+        }[self.reason]
 
 
 def _candidates(conn: sqlite3.Connection, after: int = 0) -> list[sqlite3.Row]:
@@ -203,6 +248,68 @@ class Batches:
             """):
                 batches[row[0]].jobs.append(Entry(*row[1:]))
             return list(batches.values())
+
+    def schedule(self) -> Schedule | None:
+        with connect(self.root) as conn:
+            row = conn.execute(
+                "SELECT period,zone,cap,next_at FROM schedules WHERE enabled=1"
+            ).fetchone()
+            return Schedule(*row) if row else None
+
+    def enable(self, period: int, zone: str, cap: int, now: float) -> None:
+        plan = Schedule.plan(period, zone, cap, now)
+        with connect(self.root, write=True) as conn:
+            conn.execute(
+                """INSERT INTO schedules(period,zone,cap,boundary,cursor,next_at)
+                SELECT ?,?,?,coalesce(max(seq),0),coalesce(max(seq),0),? FROM articles""",
+                (period, zone, cap, plan.next_at),
+            )
+
+    def tick(self, now: float) -> Run:
+        with connect(self.root, write=True) as conn:
+            s = conn.execute("SELECT * FROM schedules WHERE enabled=1").fetchone()
+            if not s:
+                return Run("disabled", now)
+            if now < s["next_at"]:
+                return Run("early", now)
+            cursor = s["cursor"]
+            batch = None
+            if conn.execute("SELECT 1 FROM batches WHERE state IN ('active','paused')").fetchone():
+                reason = "overlap"
+            else:
+                rows = _candidates(conn, cursor)
+                chosen = _waiting(rows, s["cap"])
+                if chosen:
+                    batch = _create(conn, chosen, "timer", now)
+                reason = "scheduled" if batch else "empty"
+                if rows:
+                    cursor = chosen[-1]["seq"] if len(chosen) == s["cap"] else rows[-1]["seq"]
+            interval = s["period"] * 60
+            missed = (int(now) - s["next_at"]) // interval
+            due = s["next_at"] + missed * interval
+            if missed and batch:
+                reason = "catchup"
+            conn.execute(
+                "INSERT INTO timer_runs VALUES (?,?,?,?,?)", (s["id"], due, now, reason, batch)
+            )
+            conn.execute(
+                "UPDATE schedules SET cursor=?,next_at=? WHERE id=?",
+                (cursor, due + interval, s["id"]),
+            )
+            return Run(reason, now, due, batch)
+
+    def disable(self) -> None:
+        with connect(self.root, write=True) as conn:
+            conn.execute("UPDATE schedules SET enabled=0 WHERE enabled=1")
+
+    def runs(self) -> list[Run]:
+        with connect(self.root) as conn:
+            return [
+                Run(**row)
+                for row in conn.execute("""
+                SELECT reason,run_at,scheduled_at,batch_id FROM timer_runs ORDER BY run_at DESC
+            """)
+            ]
 
     def activity(self) -> tuple[list[int], float | None]:
         with connect(self.root) as conn:
