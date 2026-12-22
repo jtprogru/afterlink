@@ -59,7 +59,7 @@
         {% else %}
           <noscript><a class="button secondary" href="/articles/{{ record.id }}{{ catalog_query }}">{{ icon('sync') }} Обновить статус</a></noscript>
         {% endif %}
-        {% if not recent %}<p class="hint">Для выполнения заданий запустите <code>make habr-worker</code> в отдельном терминале. {% if last_seen is not none %}Последний сигнал: {{ last_seen|timestamp }}.{% endif %}</p>{% endif %}
+        {% if not recent %}<p class="hint">Для выполнения заданий запустите <code>make afterlink-worker</code> в отдельном терминале. {% if last_seen is not none %}Последний сигнал: {{ last_seen|timestamp }}.{% endif %}</p>{% endif %}
         <h3>Локальные файлы</h3>
         {% for fmt, name, ref in [('html', 'HTML', article.html), ('md', 'Markdown', article.md)] %}
           <div class="file row">

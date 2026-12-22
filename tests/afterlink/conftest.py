@@ -107,7 +107,11 @@ def large_library(tmp_path, library):
 @pytest.fixture(autouse=True)
 def isolate_make(monkeypatch):
     # Command-line overrides inherited via MAKEFLAGS beat the temporary data directory.
-    monkeypatch.delenv("MAKEFLAGS", raising=False)
+    for name in os.environ.copy():
+        if name in ("MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES") or name.startswith(
+            ("HABR_", "AFTERLINK_")
+        ):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture
@@ -122,13 +126,13 @@ def server(tmp_path, port):
     @contextmanager
     def run(stop=signal.SIGTERM):
         url = f"http://127.0.0.1:{port}"
-        env = dict(os.environ, HABR_DATA_DIR=str(tmp_path), HABR_PORT=str(port))
-        process = subprocess.Popen(["make", "habr-run"], env=env, start_new_session=True)
+        env = dict(os.environ, AFTERLINK_DATA_DIR=str(tmp_path), AFTERLINK_PORT=str(port))
+        process = subprocess.Popen(["make", "afterlink-run"], env=env, start_new_session=True)
         try:
             deadline = time.monotonic() + 30
             with httpx.Client(base_url=url, trust_env=False, timeout=1) as client:
                 while time.monotonic() < deadline:
-                    assert process.poll() is None, "habr-run exited before readiness"
+                    assert process.poll() is None, "afterlink-run exited before readiness"
                     try:
                         if client.get("/healthz").status_code == 200:
                             break

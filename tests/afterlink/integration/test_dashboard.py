@@ -53,7 +53,7 @@ def test_recent_additions(tmp_path, library):
 
 
 def test_known_complexity(tmp_path, library, monkeypatch):
-    monkeypatch.setenv("HABR_DEFAULT_COMPLEXITY", "Средний")
+    monkeypatch.setenv("AFTERLINK_DEFAULT_COMPLEXITY", "Средний")
     a, b, *_ = library
     with TestClient(create_app(tmp_path)) as client:
         assert ids(client.get("/catalog", params={"complexity": "Средний"})) == [a]

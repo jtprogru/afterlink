@@ -58,7 +58,7 @@ def run(client, monkeypatch, respond, now=100):
 
 
 def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch):
-    monkeypatch.delenv("HABR_DEFAULT_COMPLEXITY", raising=False)
+    monkeypatch.delenv("AFTERLINK_DEFAULT_COMPLEXITY", raising=False)
     state = client.app.state
     state.jobs.enqueue(17)
     raw = """<article data-article-id="17"><h1>Первая версия</h1>
@@ -112,7 +112,7 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
     assert state.catalog.summary()["errors"] == 0
     assert not restored.record.labels and not restored.record.complexity
     assert "Не указана" in client.get("/articles/17").text
-    monkeypatch.setenv("HABR_DEFAULT_COMPLEXITY", "Простой")
+    monkeypatch.setenv("AFTERLINK_DEFAULT_COMPLEXITY", "Простой")
     for path in ("/catalog", "/articles/17", "/articles/17/read"):
         page = client.get(path).text
         assert "Простой (по умолчанию)" in page and "Оригинал недоступен" not in page

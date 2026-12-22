@@ -33,7 +33,7 @@ def test_version_sizes_count_shared_html_once(tmp_path):
 def test_verify_offline(tmp_path):
     create_app(tmp_path)
     html, _ = saved_pair(tmp_path)
-    command = ["make", "habr-verify", f"HABR_DATA_DIR={tmp_path}"]
+    command = ["make", "afterlink-verify", f"AFTERLINK_DATA_DIR={tmp_path}"]
     clean = subprocess.run(command, capture_output=True, text=True, timeout=15)
     assert clean.returncode == 0 and "Проверено: 1" in clean.stdout
     (tmp_path / "target" / html.key).unlink()

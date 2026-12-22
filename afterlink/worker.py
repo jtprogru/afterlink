@@ -13,7 +13,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from math import ceil
-from pathlib import Path
 from threading import Event
 from types import FrameType
 
@@ -23,6 +22,7 @@ from .adapters import db
 from .adapters.catalog import Catalog
 from .adapters.files import Files
 from .adapters.jobs import Jobs
+from .config import data_dir
 from .images import save_images
 from .ports import ArtifactStore, CatalogStore, Conflict, Job, JobStore, StorageError
 from .processing import (
@@ -263,7 +263,6 @@ def main() -> int:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     log.setLevel(logging.INFO)
-    root = Path(os.environ.get("HABR_DATA_DIR", "data/habr_web"))
     stopping = False
 
     def stop(signum: int, frame: FrameType | None) -> None:
@@ -278,6 +277,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
+        root = data_dir()
         db.initialize(root, create=False)
         check_pandoc()
         with httpx.Client(trust_env=False) as client:

@@ -242,7 +242,7 @@ def test_timer_cli(tmp_path):
         "--at",
         "1970-01-01T03:02:40+03:00",
     ]
-    env = dict(os.environ, HABR_DATA_DIR=str(tmp_path))
+    env = dict(os.environ, AFTERLINK_DATA_DIR=str(tmp_path))
     result = subprocess.run(cmd, env=env, check=True, capture_output=True, text=True, timeout=10)
     assert "№1" in result.stdout
     assert Jobs(tmp_path).latest(22).state == "queued"

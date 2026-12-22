@@ -71,7 +71,7 @@ def snapshot(root: Path, count: int) -> None:
 
 
 def cli(source: Path, target: Path, action: str) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, HABR_LEGACY_DIR=str(source), HABR_DATA_DIR=str(target))
+    env = dict(os.environ, AFTERLINK_LEGACY_DIR=str(source), AFTERLINK_DATA_DIR=str(target))
     return subprocess.run(
         [sys.executable, "-m", "afterlink.legacy", action],
         env=env,
@@ -135,8 +135,8 @@ def test_space(
 ) -> None:
     source, target = tmp_path / "old", tmp_path / "sub" / "web"
     mixed_archive(source)
-    monkeypatch.setenv("HABR_LEGACY_DIR", str(source))
-    monkeypatch.setenv("HABR_DATA_DIR", str(target))
+    monkeypatch.setenv("AFTERLINK_LEGACY_DIR", str(source))
+    monkeypatch.setenv("AFTERLINK_DATA_DIR", str(target))
     monkeypatch.setattr(sys, "argv", ["legacy", "preview"])
     monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
     with pytest.raises(SystemExit, match="1"):
@@ -174,8 +174,8 @@ def test_corrupt_copy(
     source, target = tmp_path / "old", tmp_path / "web"
     mixed_archive(source)
     before = tree(source)
-    monkeypatch.setenv("HABR_LEGACY_DIR", str(source))
-    monkeypatch.setenv("HABR_DATA_DIR", str(target))
+    monkeypatch.setenv("AFTERLINK_LEGACY_DIR", str(source))
+    monkeypatch.setenv("AFTERLINK_DATA_DIR", str(target))
     monkeypatch.setattr(sys, "argv", ["legacy", "import"])
     put = Files.put
 

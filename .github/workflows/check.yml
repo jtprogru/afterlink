@@ -1,4 +1,4 @@
-name: Habr checks
+name: Afterlink checks
 
 on: [push, pull_request]
 
@@ -18,13 +18,13 @@ jobs:
           version: latest-known
           require-checksums: true
       - run: sudo apt-get update && sudo apt-get install -y pandoc
-      - run: make habr-setup
+      - run: make afterlink-setup
       - run: uv run --locked python -m playwright install-deps chromium
       - name: Run checks with loopback only
         run: |
           sudo unshare --net sh -ec '
             ip link set lo up
-            exec sudo -Hu "$SUDO_USER" env PATH="$1" UV_OFFLINE=1 make habr-check
+            exec sudo -Hu "$SUDO_USER" env PATH="$1" UV_OFFLINE=1 make afterlink-check
           ' sh "$PATH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

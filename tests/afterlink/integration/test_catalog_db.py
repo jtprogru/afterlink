@@ -41,7 +41,7 @@ def test_unknown_schema_unchanged(tmp_path, version):
         conn.execute(f"PRAGMA user_version = {version}")
     original = path.read_bytes()
     for create in (False, True):
-        with pytest.raises(StorageError, match="make habr-migrate"):
+        with pytest.raises(StorageError, match="make afterlink-migrate"):
             db.initialize(tmp_path, create=create)
         assert path.read_bytes() == original
 
@@ -49,7 +49,7 @@ def test_unknown_schema_unchanged(tmp_path, version):
 def cli(root, command):
     return subprocess.run(
         ["uv", "run", "--locked", "python", "-m", "afterlink.adapters.db", command],
-        env=dict(os.environ, HABR_DATA_DIR=str(root)),
+        env=dict(os.environ, AFTERLINK_DATA_DIR=str(root)),
         text=True,
         capture_output=True,
         timeout=15,
@@ -60,7 +60,7 @@ def test_status_empty_and_worker(tmp_path):
     root = tmp_path / "absent"
     result = cli(root, "status")
     assert result.returncode == 0 and "0 → 3" in result.stdout, result.stderr
-    with pytest.raises(StorageError, match="make habr-migrate"):
+    with pytest.raises(StorageError, match="make afterlink-migrate"):
         db.initialize(root, create=False)
     assert not root.exists()
     assert cli(root, "migrate").returncode == 0
@@ -88,7 +88,7 @@ def test_v2_backfills_saved_html_without_claiming_a_network_check(tmp_path):
     with db.connect(tmp_path, write=True) as conn:
         conn.executescript(db._queue_schema() + "PRAGMA user_version=2;")
         conn.execute("INSERT INTO jobs(article_id,mode) VALUES(8,'refresh')")
-    with pytest.raises(StorageError, match="make habr-migrate"):
+    with pytest.raises(StorageError, match="make afterlink-migrate"):
         db.initialize(tmp_path)
     result = cli(tmp_path, "migrate")
     assert result.returncode == 0, result.stderr
@@ -104,7 +104,7 @@ def test_v2_backfills_saved_html_without_claiming_a_network_check(tmp_path):
 
 def test_backup_before_migration(tmp_path):
     original = old_catalog(tmp_path)
-    with pytest.raises(StorageError, match="make habr-migrate"):
+    with pytest.raises(StorageError, match="make afterlink-migrate"):
         db.initialize(tmp_path)
     assert "1 → 3" in cli(tmp_path, "status").stdout
     assert not (tmp_path / "backups").exists()

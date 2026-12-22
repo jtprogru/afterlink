@@ -1,5 +1,4 @@
 import argparse
-import os
 import shutil
 import sqlite3
 import sys
@@ -8,6 +7,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ..config import data_dir
 from ..ports import Busy, Conflict, StorageError
 
 
@@ -30,7 +30,7 @@ def _transaction(root: Path, mode: str) -> Generator[sqlite3.Connection]:
         ):
             raise Busy("База занята, повторите позже") from exc
         raise StorageError(
-            "Ошибка базы каталога. Проверьте доступ и схему: make habr-migrate"
+            "Ошибка базы каталога. Проверьте доступ и схему: make afterlink-migrate"
         ) from exc
 
 
@@ -92,7 +92,9 @@ def _version(conn: sqlite3.Connection) -> int:
         if version >= 3:
             reference.executescript(PUBLICATIONS)
         if not 0 <= version <= VERSION or _schema(conn) != _schema(reference):
-            raise StorageError(f"Неизвестная схема (версия {version}). Проверьте make habr-migrate")
+            raise StorageError(
+                f"Неизвестная схема (версия {version}). Проверьте make afterlink-migrate"
+            )
     return version
 
 
@@ -134,16 +136,38 @@ def initialize(root: Path, *, create: bool = True) -> None:
     _prepare(root, create=create, migrate=False)
 
 
+def _has_database(root: Path) -> bool:
+    try:
+        try:
+            size = (root / "db.sqlite3").stat().st_size
+        except FileNotFoundError:
+            if any(root.iterdir()):
+                raise StorageError(
+                    "Каталог данных не пуст, но db.sqlite3 не найден. "
+                    "Проверьте путь и полноту копии библиотеки"
+                ) from None
+            return False
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise StorageError("Не удалось проверить каталог данных") from exc
+    if not size:
+        raise StorageError("Файл db.sqlite3 пуст. Проверьте путь и полноту копии библиотеки")
+    return True
+
+
 def _prepare(root: Path, *, create: bool, migrate: bool) -> None:
     try:
-        if create:
+        exists = _has_database(root)
+        if create and not exists:
             root.mkdir(exist_ok=True, parents=True)
-        with _transaction(root, "rwc" if create else "ro") as conn:
+        mode = ("rw" if exists else "rwc") if create else "ro"
+        with _transaction(root, mode) as conn:
             version = _version(conn)
             if version == VERSION:
                 return
             if not create or (version and not migrate):
-                raise StorageError(f"Схема версии {version}. Выполните make habr-migrate")
+                raise StorageError(f"Схема версии {version}. Выполните make afterlink-migrate")
             if version:
                 print(f"Резервная копия: {_backup(root, version)}")
             if version == 0:
@@ -158,19 +182,19 @@ def _prepare(root: Path, *, create: bool, migrate: bool) -> None:
                 backfill_publications(conn, Files(root))
             conn.execute(f"PRAGMA user_version = {VERSION}")
     except OSError as exc:
-        raise StorageError("Ошибка доступа к каталогу. Проверьте make habr-migrate") from exc
+        raise StorageError("Ошибка доступа к каталогу. Проверьте make afterlink-migrate") from exc
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("status", "migrate"))
-    root = Path(os.environ.get("HABR_DATA_DIR", "data/habr_web"))
     args = parser.parse_args()
     try:
+        root = data_dir()
         if args.command == "migrate":
             _prepare(root, create=True, migrate=True)
         version = 0
-        if (root / "db.sqlite3").exists():
+        if _has_database(root):
             with connect(root) as conn:
                 version = _version(conn)
         step = (

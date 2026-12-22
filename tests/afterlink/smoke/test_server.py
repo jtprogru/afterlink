@@ -16,12 +16,14 @@ def test_restart(server, stop):
 
 def test_occupied_port(tmp_path):
     with socket.create_server(("127.0.0.1", 0)) as busy:
-        env = dict(os.environ, HABR_DATA_DIR=str(tmp_path), HABR_PORT=str(busy.getsockname()[1]))
+        env = dict(
+            os.environ, AFTERLINK_DATA_DIR=str(tmp_path), AFTERLINK_PORT=str(busy.getsockname()[1])
+        )
         result = subprocess.run(
-            ["make", "habr-run"], env=env, capture_output=True, text=True, timeout=15
+            ["make", "afterlink-run"], env=env, capture_output=True, text=True, timeout=15
         )
         assert result.returncode != 0
-        assert "HABR_PORT" in result.stderr
+        assert "AFTERLINK_PORT" in result.stderr
 
 
 def test_web_ready(server):

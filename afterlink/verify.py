@@ -1,15 +1,13 @@
-import os
-from pathlib import Path
-
 from .adapters import db
 from .adapters.catalog import Catalog
 from .adapters.files import Files
 from .archive import damaged
+from .config import data_dir
 from .ports import StorageError
 
 
 def main() -> int:
-    root = Path(os.environ.get("HABR_DATA_DIR", "data/habr_web"))
+    root = data_dir()
     db.initialize(root, create=False)
     catalog = Catalog(root)
     files = Files(root)

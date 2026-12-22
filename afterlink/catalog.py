@@ -8,7 +8,7 @@ from .sources import resolve
 def complexity_label(record: Record) -> str:
     if record.complexity:
         return record.complexity
-    default = os.environ.get("HABR_DEFAULT_COMPLEXITY", "").strip()
+    default = os.environ.get("AFTERLINK_DEFAULT_COMPLEXITY", "").strip()
     return f"{default} (по умолчанию)" if default else "Не указана"
 
 

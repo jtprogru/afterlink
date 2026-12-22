@@ -16,6 +16,7 @@ from .adapters import db
 from .adapters.catalog import Catalog, backfill_publications
 from .adapters.files import Files
 from .catalog import parse_url, plan_merge
+from .config import data_dir
 from .imports import MAX_BYTES, parse_snapshot
 from .ports import Artifact, ArtifactStore, CatalogStore, Record, StorageError
 
@@ -145,7 +146,7 @@ def _transfer(
     target: Path, data: bytes, records: list[Record], items: dict[int, Item], counts: Counter[str]
 ) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".habr-import-") as tmp:
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".afterlink-import-") as tmp:
         stage = Path(tmp)
         db.initialize(stage)
         (stage / "source.json").write_bytes(data)
@@ -183,8 +184,9 @@ def main() -> None:
     parser.add_argument("command", choices=("preview", "import"))
     args = parser.parse_args()
     try:
-        root = Path(os.getenv("HABR_LEGACY_DIR", "data/habr_bookmarks")).resolve(strict=True)
-        target = Path(os.getenv("HABR_DATA_DIR", "data/habr_web"))
+        target = data_dir()
+        # Внешний архив старого формата, только для чтения.
+        root = Path(os.getenv("AFTERLINK_LEGACY_DIR", "data/habr_bookmarks")).resolve(strict=True)
         if target.is_symlink() or (
             target.exists() and (not target.is_dir() or any(target.iterdir()))
         ):

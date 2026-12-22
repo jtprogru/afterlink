@@ -31,7 +31,12 @@ def test_offline_worker_without_web(server, tmp_path, port):
     with server():
         initial = prepare(tmp_path)
     with socket.create_server(("127.0.0.1", port)):
-        command = ["make", "habr-worker-once", f"HABR_DATA_DIR={tmp_path}", f"HABR_PORT={port}"]
+        command = [
+            "make",
+            "afterlink-worker-once",
+            f"AFTERLINK_DATA_DIR={tmp_path}",
+            f"AFTERLINK_PORT={port}",
+        ]
         subprocess.run(command, timeout=30, check=True)
     latest = Jobs(tmp_path).latest(17)
     assert latest.id == initial.id and latest.state == "succeeded" and latest.attempts == 0
@@ -42,8 +47,8 @@ def test_offline_worker_without_web(server, tmp_path, port):
 
 @contextmanager
 def running_worker(root):
-    env = dict(os.environ, HABR_DATA_DIR=str(root), PATH=f"{root}:{os.environ['PATH']}")
-    worker = subprocess.Popen(["make", "habr-worker"], env=env, start_new_session=True)
+    env = dict(os.environ, AFTERLINK_DATA_DIR=str(root), PATH=f"{root}:{os.environ['PATH']}")
+    worker = subprocess.Popen(["make", "afterlink-worker"], env=env, start_new_session=True)
 
     def until(ready):
         deadline = time.monotonic() + 15
@@ -69,16 +74,16 @@ def running_worker(root):
 def test_stop_web_mid_conversion(server, tmp_path):
     pandoc = shutil.which("pandoc")
     assert pandoc
+    with server():
+        prepare(tmp_path)
     gate = tmp_path / "pandoc"
     gate.write_text(
         '#!/bin/sh\ncase "$*" in *--version*) ;; *)\n'
-        '  touch "$HABR_DATA_DIR/started"\n'
-        '  while [ ! -f "$HABR_DATA_DIR/release" ]; do sleep 0.05; done ;;\nesac\n'
+        '  touch "$AFTERLINK_DATA_DIR/started"\n'
+        '  while [ ! -f "$AFTERLINK_DATA_DIR/release" ]; do sleep 0.05; done ;;\nesac\n'
         f'exec "{pandoc}" "$@"\n'
     )
     gate.chmod(0o700)
-    with server():
-        prepare(tmp_path)
     with running_worker(tmp_path) as until:
         with server() as client:
             until((tmp_path / "started").exists)
@@ -121,4 +126,4 @@ def test_queued_until_worker(server):
     with server() as client:
         card = client.get("/articles/123").text
         assert "Задание №1" in card and "В очереди" in card
-        assert "make habr-worker" in card and "Попыток HTTP: 0" in card
+        assert "make afterlink-worker" in card and "Попыток HTTP: 0" in card

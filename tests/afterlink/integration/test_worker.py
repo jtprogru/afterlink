@@ -20,7 +20,7 @@ def run_once(root, **env):
         capture_output=True,
         text=True,
         timeout=10,
-        env=dict(os.environ, HABR_DATA_DIR=str(root), **env),
+        env=dict(os.environ, AFTERLINK_DATA_DIR=str(root), **env),
     )
 
 
@@ -64,7 +64,7 @@ def test_idle_heartbeat_once_per_minute(tmp_path, caplog):
 
 def test_p01a_no_database(tmp_path):
     result = run_once(tmp_path)
-    assert result.returncode != 0 and "make habr-migrate" in result.stderr
+    assert result.returncode != 0 and "make afterlink-migrate" in result.stderr
     assert not list(tmp_path.iterdir())
 
 
@@ -236,7 +236,7 @@ if '--version' not in sys.argv:
     result = subprocess.run(
         [sys.executable, "-m", "afterlink.worker"],
         timeout=10,
-        env=dict(os.environ, HABR_DATA_DIR=str(tmp_path), PATH=str(tmp_path)),
+        env=dict(os.environ, AFTERLINK_DATA_DIR=str(tmp_path), PATH=str(tmp_path)),
         capture_output=True,
     )
     assert result.returncode == 0, result.stderr
@@ -362,7 +362,7 @@ if '--version' not in sys.argv:
     result = subprocess.run(
         [sys.executable, "-m", "afterlink.worker"],
         timeout=10,
-        env=dict(os.environ, HABR_DATA_DIR=str(tmp_path), PATH=str(tmp_path)),
+        env=dict(os.environ, AFTERLINK_DATA_DIR=str(tmp_path), PATH=str(tmp_path)),
         capture_output=True,
         text=True,
     )
