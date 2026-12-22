@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as HTTPError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import import_routes
 from .adapters import db
 from .adapters.catalog import Catalog
 from .adapters.files import Files
@@ -165,4 +166,5 @@ def create_app(root: Path) -> FastAPI:
     app.add_exception_handler(StorageError, storage_error)
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
     app.include_router(router)
+    app.include_router(import_routes.router)
     return app
