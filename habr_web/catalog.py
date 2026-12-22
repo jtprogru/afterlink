@@ -1,3 +1,4 @@
+import os
 import re
 from dataclasses import fields, replace
 
@@ -8,6 +9,13 @@ _URL = re.compile(
     r"([0-9]+)/?(?:[?#]\S*)?",
     re.ASCII,
 )
+
+
+def complexity_label(record: Record) -> str:
+    if record.complexity:
+        return record.complexity
+    default = os.environ.get("HABR_DEFAULT_COMPLEXITY", "").strip()
+    return f"{default} (по умолчанию)" if default else "Не указана"
 
 
 def parse_url(url: str) -> tuple[int, str]:

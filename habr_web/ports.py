@@ -23,6 +23,9 @@ class Record:
     published_at: str | None = None
     hubs: tuple[str, ...] | None = None
     page: int | None = None
+    labels: tuple[str, ...] | None = None
+    complexity: str | None = None
+    modified_at: float | None = None
 
 
 @dataclass(frozen=True)

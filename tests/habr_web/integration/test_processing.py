@@ -40,6 +40,19 @@ def test_p02_body_and_metadata():
     assert not any(word in text for word in ("Меню", "Реклама", "Комментарии"))
 
 
+def test_publication_labels_and_invalid_optional_data():
+    fields = """<div class="tm-article-labels">
+      <div class="publication-label"> Кейс </div><div class="publication-label">Кейс</div>
+      <div class="publication-label"><a>Из песочницы</a></div>
+      <div class="publication-label"> </div></div>
+      <span class="tm-article-complexity__label"> </span>
+      <script type="application/ld+json">invalid</script>
+      <script type="application/ld+json">{"@type":"Article","dateModified":"bad"}</script>"""
+    details, _ = processing.extract(Record(42, URL), fields.encode() + PAGE)
+    assert details.labels == ("Кейс", "Из песочницы")
+    assert details.complexity is None and details.modified_at is None
+
+
 def test_current_hub_markup():
     hubs = b'<a class="tm-publication-hub__link"><span>Python</span>'
     hubs += b'<span class="tm-article-snippet__profiled-hub"> * </span></a>'
