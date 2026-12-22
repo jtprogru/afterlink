@@ -212,7 +212,6 @@ button:active, .button:active { transform: translateY(1px); }
 @keyframes pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 20%, transparent); } }
 #articles { scroll-margin-block-start: 1rem; }
 #filters {
-  order: 1;
   width: 100%;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
@@ -224,7 +223,13 @@ button:active, .button:active { transform: translateY(1px); }
 #filters .row { grid-column: 1 / -1; }
 #filters label { display: inline-block; margin-bottom: .15rem; }
 #filters button { margin-left: auto; }
-.active-filters a:not(:last-child) { background: var(--bg); padding: .35rem .65rem; border-radius: .6rem; }
+#filters label:has(:checked) { color: var(--accent); }
+#filters select:not(#sort, #size):has(option:checked:not(:first-child)),
+#filters input[type=search]:not(:placeholder-shown) { border-color: var(--accent); }
+.active-filters { width: 100%; gap: .5rem; font-size: .9rem; }
+.active-filters strong { margin-right: .25rem; font-variant-numeric: tabular-nums; }
+.active-filters a:not(:last-child) { background: color-mix(in srgb, var(--accent) 10%, var(--paper)); padding: .35rem .65rem; border-radius: .6rem; }
+.active-filters a:last-child { margin-left: auto; font-weight: 600; }
 .range { margin: 0 var(--gap) .75rem; font-variant-numeric: tabular-nums; }
 .views { display: flex; padding: 2px; background: var(--bg); border-radius: .65rem; border: 1px solid var(--edge); }
 .views label { position: relative; display: flex; align-items: center; justify-content: center; gap: .35rem; min-height: 2.25rem; min-width: 2.25rem; color: var(--muted); padding: .35rem .55rem; border-radius: .4rem; font-size: .875rem; }

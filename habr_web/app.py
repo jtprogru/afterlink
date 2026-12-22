@@ -243,6 +243,7 @@ def catalog_page(
         summary=counts,
         current_metric=current_metric,
         included=included,
+        catalog_total=len(library.articles),
         total=total,
         articles=articles,
         active=jobs.active_states([item.record.id for item in articles]),

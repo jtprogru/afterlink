@@ -35,6 +35,21 @@
   <section class="surface library" id="articles">
     <div class="toolbar">
       <h2>Статьи</h2>
+      <div class="views" role="group" aria-label="Вид каталога">
+        <label title="Список"><input type="radio" name="view" aria-label="Список" value="list" checked>{{ icon('list') }}</label>
+        <label title="Компактный список"><input type="radio" name="view" aria-label="Компактный список" value="compact" id="compact">{{ icon('compact') }} Компактно</label>
+        <label title="Карточки"><input type="radio" name="view" aria-label="Карточки" value="grid" id="grid">{{ icon('catalog') }}</label>
+      </div>
+      <div id="applied" data-live class="row active-filters" {% if not filters %}hidden{% endif %}>
+        <strong>Найдено {{ total }} из {{ catalog_total }}</strong>
+        {% set labels = dict(facets, site='Сайт', q='Поиск', status='Статус') %}
+        {% for key, remaining in filters.items() %}
+          {% set value = statuses[status] if key == 'status' else params[key] %}
+          {% set text = flags[key] if key in flags else labels[key] ~ ': ' ~ value %}
+          <a href="/catalog{{ remaining }}#articles" aria-label="Снять: {{ text }}">{{ text }}{% if key == 'attention' %} (ошибки или проверка){% endif %} ×</a>
+        {% endfor %}
+        <a href="/catalog#articles">Сбросить</a>
+      </div>
       <form id="filters" method="get" action="/catalog#articles">
         <div><label for="search">Поиск</label>
           <input type="search" name="q" id="search" value="{{ params.get('q', '') }}" placeholder="Название или автор">
@@ -76,21 +91,7 @@
           {% endfor %}
           <button>{{ icon('filter') }} Применить</button>
         </div>
-        <div id="applied" class="row active-filters" {% if not filters %}hidden{% endif %}>
-          {% set labels = dict(facets, site='Сайт', q='Поиск', status='Статус') %}
-          {% for key, remaining in filters.items() %}
-            {% set value = statuses[status] if key == 'status' else params[key] %}
-            {% set text = flags[key] if key in flags else labels[key] ~ ': ' ~ value %}
-            <a href="/catalog{{ remaining }}#articles" aria-label="Снять: {{ text }}">{{ text }} ×</a>
-          {% endfor %}
-          <a href="/catalog#articles">Сбросить</a>
-        </div>
       </form>
-      <div class="views" role="group" aria-label="Вид каталога">
-        <label title="Список"><input type="radio" name="view" aria-label="Список" value="list" checked>{{ icon('list') }}</label>
-        <label title="Компактный список"><input type="radio" name="view" aria-label="Компактный список" value="compact" id="compact">{{ icon('compact') }} Компактно</label>
-        <label title="Карточки"><input type="radio" name="view" aria-label="Карточки" value="grid" id="grid">{{ icon('catalog') }}</label>
-      </div>
     </div>
     <div id="collection" data-live>
       {% if articles %}

@@ -17,7 +17,6 @@ function update(page, manual, filterUrl) {
   const worker = document.querySelector('#worker').textContent.trim();
   const focused = document.activeElement.id;
   const regions = [...document.querySelectorAll('[data-live]')];
-  if (filterUrl) regions.push(document.querySelector('#applied'));
   if (regions.some(region => !page.getElementById(region.id))) throw Error('Incomplete page');
   if (filterUrl) {
     const status = page.querySelector('#status').value;
