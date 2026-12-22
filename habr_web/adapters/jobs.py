@@ -1,3 +1,15 @@
+import json
+import secrets
+import sqlite3
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+from ..catalog import merge_record
+from ..ports import Artifact, Conflict, Job, Record, StorageError
+from .catalog import read_article
+from .db import connect
+
 SCHEMA = """
 CREATE TABLE jobs (
     id INTEGER PRIMARY KEY,
@@ -36,3 +48,259 @@ CREATE TABLE worker_status (
 );
 INSERT INTO worker_status(id) VALUES(1);
 """
+
+
+def _dump(artifact: Artifact | None) -> str | None:
+    return json.dumps(asdict(artifact)) if artifact else None
+
+
+def _job(row: sqlite3.Row) -> Job:
+    fields = dict(row)
+    del fields["owner"]
+    if row["html"] is not None:
+        try:
+            fields["html"] = Artifact(**json.loads(row["html"]))
+        except (ValueError, TypeError) as exc:
+            raise StorageError("Ошибка в данных HTML задания") from exc
+    return Job(**fields)
+
+
+def _latest(db: sqlite3.Connection, article_id: int) -> Job | None:
+    row = db.execute(
+        "SELECT * FROM jobs WHERE article_id=? ORDER BY id DESC LIMIT 1", (article_id,)
+    ).fetchone()
+    return _job(row) if row else None
+
+
+def _update(db: sqlite3.Connection, job: Job, now: float, changes: str, *args: object) -> Job:
+    row = db.execute(
+        f"""UPDATE jobs SET {changes}, updated_at=?
+        WHERE id=? AND article_id=? AND state='running' AND token=? AND lease_until>?
+        RETURNING *""",
+        (*args, now, job.id, job.article_id, job.token, now),
+    ).fetchone()
+    if not row:
+        raise Conflict("Захват задания утрачен")
+    return _job(row)
+
+
+def _finish_batch(db: sqlite3.Connection, job: Job) -> None:
+    if job.batch_id is not None:
+        db.execute(
+            """UPDATE batches SET state='done' WHERE id=? AND state!='stopped'
+            AND NOT EXISTS (SELECT 1 FROM jobs WHERE batch_id=batches.id
+                            AND state IN ('queued','running','retry_wait'))""",
+            (job.batch_id,),
+        )
+
+
+def _request_after(db: sqlite3.Connection) -> float:
+    return float(db.execute("SELECT next_request_at FROM worker_status").fetchone()[0])
+
+
+class Jobs:
+    def __init__(self, root: Path):
+        self.root = root
+
+    def enqueue(self, article_id: int, mode: str = "process") -> Job:
+        if mode not in ("process", "refresh", "rebuild", "retry"):
+            raise Conflict("Неизвестный режим задания")
+        with connect(self.root, write=True) as db:
+            latest = _latest(db, article_id)
+            if latest and latest.state in ("queued", "running", "retry_wait"):
+                return latest
+            article = db.execute("SELECT html FROM articles WHERE id=?", (article_id,)).fetchone()
+            if article is None:
+                raise Conflict("Статья не найдена")
+            html = None
+            if mode == "retry":
+                if latest is None or latest.state != "failed":
+                    raise Conflict("Нет неудачного задания для повтора")
+                mode, html = latest.mode, latest.html
+            if mode == "rebuild" and not (article["html"] or html):
+                raise Conflict("Сначала загрузите HTML статьи")
+            row = db.execute(
+                """INSERT INTO jobs(article_id,mode,html,updated_at)
+                VALUES(?,?,?,?) RETURNING *""",
+                (article_id, mode, _dump(html), time.time()),
+            ).fetchone()
+            return _job(row)
+
+    def latest(self, article_id: int) -> Job | None:
+        with connect(self.root) as db:
+            return _latest(db, article_id)
+
+    def claim(self, owner: str, now: float, ttl: float) -> Job | None:
+        with connect(self.root, write=True) as db:
+            db.execute(
+                """UPDATE jobs SET state='cancelled',token=NULL,owner=NULL,lease_until=0,
+                updated_at=? WHERE state='running' AND lease_until<=?
+                AND batch_id IN (SELECT id FROM batches WHERE state='stopped')""",
+                (now, now),
+            )
+            row = db.execute(
+                """UPDATE jobs SET state='running',owner=?,token=?,lease_until=?,
+                    updated_at=?,next_at=0
+                WHERE id=(
+                    SELECT id FROM jobs WHERE state IN ('queued','running','retry_wait')
+                    AND next_at<=? AND lease_until<=?
+                    AND (batch_id IS NULL OR (SELECT next_request_at FROM worker_status)<=?
+                         OR html IS NOT NULL OR (mode!='refresh' AND EXISTS (
+                             SELECT 1 FROM articles WHERE id=jobs.article_id AND html IS NOT NULL
+                         )))
+                    AND (batch_id IS NULL OR batch_id IN (
+                        SELECT id FROM batches WHERE state='active'
+                    )) ORDER BY id LIMIT 1
+                ) RETURNING *""",
+                (owner, secrets.token_hex(16), now + ttl, now, now, now, now),
+            ).fetchone()
+            return _job(row) if row else None
+
+    def renew(self, job: Job, now: float, ttl: float) -> None:
+        with connect(self.root, write=True) as db:
+            _update(db, job, now, "lease_until=?", now + ttl)
+
+    def checkpoint(
+        self,
+        job: Job,
+        stage: str,
+        now: float,
+        *,
+        html: Artifact | None = None,
+        attempt: bool = False,
+    ) -> Job:
+        with connect(self.root, write=True) as db:
+            data = _dump(html)
+            saved = _update(
+                db,
+                job,
+                now,
+                "stage=?,attempts=attempts+?,html=coalesce(?,html)",
+                stage,
+                attempt,
+                data,
+            )
+            if html:
+                db.execute(
+                    """UPDATE articles SET html=?,status='html',updated_at=?
+                    WHERE id=? AND html IS NULL AND md IS NULL""",
+                    (data, now, job.article_id),
+                )
+            return saved
+
+    def complete(self, job: Job, record: Record, html: Artifact, md: Artifact, now: float) -> None:
+        if record.id != job.article_id:
+            raise Conflict("Статья не соответствует заданию")
+        data = _dump(html)
+        with connect(self.root, write=True) as db:
+            _update(
+                db,
+                job,
+                now,
+                """state='succeeded', stage='done',html=?,error=NULL,
+                token=NULL,owner=NULL,lease_until=0""",
+                data,
+            )
+            row = db.execute("SELECT * FROM articles WHERE id=?", (job.article_id,)).fetchone()
+            previous = read_article(row)
+            merged, _ = merge_record(previous.record, record)
+            if previous.md or previous.error or (previous.html and previous.html != html):
+                db.execute(
+                    """INSERT INTO archive_versions
+                    (replaced_by,article_id,html,md,status,error,updated_at)
+                    SELECT ?,id,html,md,status,error,updated_at FROM articles WHERE id=?""",
+                    (job.id, job.article_id),
+                )
+            db.execute(
+                """UPDATE articles SET html=?,md=?,status='saved',error=NULL,updated_at=?,
+                title=?,author=?,published_at=?,hubs=?,page=? WHERE id=?""",
+                (
+                    data,
+                    _dump(md),
+                    now,
+                    merged.title,
+                    merged.author,
+                    merged.published_at,
+                    json.dumps(merged.hubs) if merged.hubs is not None else None,
+                    merged.page,
+                    job.article_id,
+                ),
+            )
+            _finish_batch(db, job)
+
+    def fail(self, job: Job, error: str, now: float, *, next_at: float | None = None) -> None:
+        with connect(self.root, write=True) as db:
+            state = "failed" if next_at is None else "retry_wait"
+            if (
+                next_at is not None
+                and job.batch_id is not None
+                and db.execute(
+                    "SELECT 1 FROM batches WHERE id=? AND state='stopped'", (job.batch_id,)
+                ).fetchone()
+            ):
+                state, next_at = "cancelled", 0
+            _update(
+                db,
+                job,
+                now,
+                "state=?,error=?,next_at=?,token=NULL,owner=NULL,lease_until=0",
+                state,
+                error,
+                next_at or 0,
+            )
+            if state == "failed":
+                db.execute(
+                    """UPDATE articles SET error=CASE WHEN error LIKE 'legacy:%' THEN error
+                       ELSE ? END, updated_at=? WHERE id=?""",
+                    (error, now, job.article_id),
+                )
+                _finish_batch(db, job)
+
+    def request_after(self) -> float:
+        with connect(self.root) as db:
+            return _request_after(db)
+
+    def reserve_request(self, now: float, delay: float) -> float:
+        with connect(self.root, write=True) as db:
+            available = _request_after(db)
+            if available > now:
+                return available
+            db.execute("UPDATE worker_status SET next_request_at=?", (now + delay,))
+            return 0
+
+    def defer_requests(self, until: float) -> None:
+        with connect(self.root, write=True) as db:
+            db.execute("UPDATE worker_status SET next_request_at=max(next_request_at,?)", (until,))
+
+    def heartbeat(self, now: float) -> None:
+        with connect(self.root, write=True) as db:
+            db.execute(
+                "UPDATE worker_status SET last_seen=? WHERE last_seen IS NULL OR last_seen<?",
+                (now, now),
+            )
+
+    def last_seen(self) -> float | None:
+        with connect(self.root) as db:
+            seen = db.execute("SELECT last_seen FROM worker_status").fetchone()[0]
+            return float(seen) if seen is not None else None
+
+    def archive_bytes(self) -> int:
+        with connect(self.root) as db:
+            # Rebuilds can share HTML with multiple versions and checkpoints.
+            row = db.execute("""
+                WITH refs(file) AS (
+                    SELECT html FROM articles UNION SELECT md FROM articles
+                    UNION SELECT html FROM archive_versions UNION SELECT md FROM archive_versions
+                    UNION SELECT html FROM jobs
+                )
+                SELECT coalesce(sum(json_extract(file,'$.size')),0) FROM refs
+            """).fetchone()
+            return int(row[0])
+
+    def summary(self) -> dict[str, int]:
+        with connect(self.root) as db:
+            counts = dict.fromkeys(
+                ("queued", "running", "retry_wait", "failed", "cancelled", "succeeded"), 0
+            )
+            counts.update(db.execute("SELECT state,count(*) FROM jobs GROUP BY state"))
+            return counts
