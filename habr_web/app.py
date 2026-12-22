@@ -20,9 +20,10 @@ from .adapters.files import Files
 from .adapters.jobs import Jobs
 from .archive import damaged, verified
 from .catalog import parse_url
+from .collection import processed_candidates, suggest
 from .images import cached_image
 from .imports import MAX_BYTES
-from .library import FACETS
+from .library import FACETS, published, topics
 from .ports import Article, ArtifactStore, CatalogStore, Conflict, JobStore, Record, StorageError
 from .processing import ProcessingError, extract_body
 from .reader import reader_html
@@ -84,9 +85,19 @@ def dashboard(
     if start:
         position = next((i for i, item in enumerate(older) if str(item.record.id) == start), 0)
         older = older[position:] + older[:position]
+    candidates = processed_candidates(library.articles)
+    suggestion = suggest(
+        candidates,
+        current=request.query_params.get("suggestion"),
+        another=request.query_params.get("another"),
+    )
     return render(
         request,
         "dashboard.html",
+        suggestion=suggestion,
+        can_change=len(candidates) > 1,
+        suggestion_date=published(suggestion) if suggestion else None,
+        suggestion_topics=topics(suggestion) if suggestion else (),
         topics=library.groups("topic")[:8],
         years=library.groups("year"),
         authors=library.groups("author")[:5],

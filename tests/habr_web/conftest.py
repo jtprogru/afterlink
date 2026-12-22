@@ -83,6 +83,27 @@ def library(tmp_path):
     return tuple(r.id for r in records)
 
 
+@pytest.fixture
+def large_library(tmp_path, library):
+    state = create_app(tmp_path).state
+    state.catalog.merge_batch(
+        [
+            Record(
+                i,
+                f"https://habr.com/ru/articles/{i}/",
+                f"Запись {i}",
+                f"Автор {i}",
+                "2010-05-01",
+                (f"Тема {i % 20}",),
+                labels=(f"Тип {i % 10}",),
+            )
+            for i in range(7, 5001)
+        ],
+        "json",
+    )
+    return state
+
+
 @pytest.fixture(autouse=True)
 def isolate_make(monkeypatch):
     # Command-line overrides inherited via MAKEFLAGS beat the temporary data directory.

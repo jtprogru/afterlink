@@ -103,6 +103,24 @@ def test_metric_to_reader_and_back(server, library):
         expect(page.locator("tbody tr")).to_have_count(3)
 
 
+def test_empty_library(server):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/")
+        expect(page.get_by_text("В каталоге пока нет статей.")).to_be_visible(timeout=1000)
+        expect(page.locator("progress, a[href*='/read']")).to_have_count(0)
+        expect(page.get_by_role("link", name="Импорт", exact=True)).to_be_visible()
+        page.locator("summary", has_text="Добавить статью").click()
+        page.get_by_label("Ссылка на статью").fill("https://habr.com/ru/articles/1/")
+        page.get_by_role("button", name="Добавить", exact=True).click()
+        page.locator(".brand").click()
+        expect(page.locator(".total dd")).to_have_text("1")
+        expect(page.get_by_text("Пока нет готовых статей.")).to_be_visible()
+        page.goto("/catalog?status=saved")
+        page.get_by_role("link", name="Показать все статьи").click()
+        expect(page.locator("tbody tr")).to_have_count(1)
+
+
 def test_legacy_anchor(server, tmp_path):
     with server() as client, sync_playwright() as pw:
         Catalog(tmp_path).merge_batch(

@@ -69,6 +69,12 @@ async function refresh(manual = false, draw = null) {
   sync.setAttribute('aria-busy', 'true');
   try {
     const url = new URL(draw?.href || location.href);
+    const suggestion = document.querySelector('#suggestion');
+    if (suggestion && draw?.id !== 'another') {
+      url.searchParams.delete('another');
+      url.searchParams.delete('suggestion');
+      if (suggestion.dataset.suggestion) url.searchParams.set('suggestion', suggestion.dataset.suggestion);
+    }
     const older = document.querySelector('#discovery')?.dataset.older;
     if (older && draw?.id !== 'other-old') url.searchParams.set('older', older);
     const response = await fetch(url, {

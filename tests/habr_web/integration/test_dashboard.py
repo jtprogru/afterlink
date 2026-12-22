@@ -13,6 +13,28 @@ def ids(response):
     ]
 
 
+def test_local_only_and_bounded(tmp_path, large_library):
+    with TestClient(create_app(tmp_path)) as client:
+        state = large_library
+        original = state.jobs.summary()
+        archive = tmp_path / "target"
+        archive.rename(tmp_path / "offline")
+        for path in ("/", "/?suggestion=1"):
+            response = client.get(path)
+            assert response.status_code == 200 and len(response.content) < 50000
+            doc = BeautifulSoup(response.text, "html.parser")
+            assert doc.select_one(".total dd").text == "5000"
+            assert doc.select_one(".saved dd").text == "3"
+            assert not doc.select("table, option[value^='Автор']")
+            assert len(doc.select("#topics .bar")) == len(doc.select("#labels .rank")) == 8
+            assert len(doc.select("#authors .rank")) == 5
+            assert len(doc.select("#recent .rank")) == len(doc.select("#discovery .rank")) == 3
+            assert len(doc.select("#suggestion h3")) == 1
+        assert state.jobs.summary() == original
+        assert state.catalog.get(1).status == "saved"
+        assert not archive.exists()
+
+
 def test_recent_additions(tmp_path, library):
     with TestClient(create_app(tmp_path)) as client:
         catalog = client.app.state.catalog
