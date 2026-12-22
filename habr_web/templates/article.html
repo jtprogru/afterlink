@@ -2,8 +2,13 @@
 {% set record = article.record %}
 {% set state = 'paused' if paused else job.state if job else '' %}
 {% set page_title = record.title or 'Статья №' ~ record.id %}
-{% set back_url = '/catalog' ~ catalog_query ~ ('#articles' if catalog_query else '') %}
-{% set back_label = 'В каталог' %}
+{% if 'collection' in request.query_params %}
+  {% set back_url = '/collection' ~ catalog_query %}
+  {% set back_label = 'В подборку' %}
+{% else %}
+  {% set back_url = '/catalog' ~ catalog_query ~ ('#articles' if catalog_query else '') %}
+  {% set back_label = 'В каталог' %}
+{% endif %}
 {% block content %}
   {% if duplicate %}<p role="status">Уже в коллекции</p>{% endif %}
   <div id="article" data-live>

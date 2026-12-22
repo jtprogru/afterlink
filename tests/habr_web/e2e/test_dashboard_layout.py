@@ -56,6 +56,41 @@ def test_local_only_and_bounded(server, large_library):
         assert not failures
 
 
+def test_keyboard_and_no_js(server, library):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(
+            base_url=str(client.base_url), java_script_enabled=False
+        )
+        page.goto("/?suggestion=1")
+
+        def activate(target):
+            for _ in range(60):
+                page.keyboard.press("Tab")
+                if target.evaluate("el => el === document.activeElement"):
+                    assert target.evaluate("el => getComputedStyle(el).outlineStyle !== 'none'")
+                    page.keyboard.press("Enter")
+                    return
+            pytest.fail("Не получилось перейти по Tab")
+
+        expect(
+            page.get_by_role("link", name="Можно читать локально")
+        ).to_have_accessible_description("3", timeout=1000)
+        activate(page.get_by_role("link", name="Python", exact=True))
+        expect(page.locator("tbody tr")).to_have_count(2)
+        page.locator("#readable").check()
+        page.get_by_role("button", name="Применить").click()
+        expect(page.locator("tbody tr")).to_have_count(1)
+        activate(page.locator("#read-1"))
+        expect(page.locator(".prose")).to_contain_text("Local Alpha")
+        page.goto("/")
+        page.locator("#search").fill("анна")
+        page.locator("#search").press("Enter")
+        expect(page.locator("tbody tr")).to_have_count(3)
+        page.goto("/")
+        activate(page.get_by_role("link", name="Подборка", exact=False))
+        expect(page.locator("#collection a[href*='/read']")).to_have_count(2)
+
+
 def test_fluid_grid(full_page):
     page = full_page
     for width in (768, 320):

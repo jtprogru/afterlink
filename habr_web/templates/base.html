@@ -61,7 +61,7 @@
         </a>
         <nav aria-label="Разделы">
           {% set section = request.url.path %}
-          {% if section == '/articles' %}{% set section = '/' %}
+          {% if section in ('/articles', '/collection') %}{% set section = '/' %}
           {% elif section.startswith('/articles/') or (section == '/' and 'page' in request.query_params) %}{% set section = '/catalog' %}{% endif %}
           {% for path, label, glyph in [('/', 'Обзор', 'book'), ('/catalog', 'Каталог', 'catalog'), ('/imports', 'Импорт', 'upload'), ('/processing', 'Обработка', 'pulse')] %}
             <a href="{{ path }}" {% if section == path or section.startswith(path ~ '/') %}aria-current="page"{% endif %}>{{ icon(glyph) }}{{ label }}</a>

@@ -1,3 +1,4 @@
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime
@@ -20,7 +21,7 @@ from .adapters.files import Files
 from .adapters.jobs import Jobs
 from .archive import damaged, verified
 from .catalog import parse_url
-from .collection import processed_candidates, suggest
+from .collection import COLLECTION_LIMIT, processed_candidates, random_collection, suggest
 from .images import cached_image
 from .imports import MAX_BYTES
 from .library import FACETS, published, topics
@@ -55,6 +56,8 @@ def query_string(params: dict[str, str]) -> str:
 
 
 def catalog_query(request: Request) -> str:
+    if request.url.path.startswith("/articles/") and "collection" in request.query_params:
+        return "?collection=" + ",".join(map(str, collection_ids(request)))
     return query_string(catalog_params(request))
 
 
@@ -115,6 +118,34 @@ def dashboard(
         error=error,
         status_code=422 if error else 200,
     )
+
+
+def collection_ids(request: Request) -> list[int]:
+    params = request.query_params
+    values = params.getlist("collection") + params.getlist("first")
+    if not values:
+        return []
+    limit = 1 if "first" in params else COLLECTION_LIMIT
+    ids = values[0].split(",", limit)
+    if (
+        len(values) != 1
+        or len(ids) > limit
+        or len(set(ids)) != len(ids)
+        or any(not re.fullmatch(r"[1-9][0-9]{0,18}", i) or int(i) >= 2**63 for i in ids)
+    ):
+        raise HTTPException(422, "Некорректные ID статей в подборке")
+    return [int(i) for i in ids]
+
+
+@router.get("/collection")
+def collection(request: Request, catalog: CatalogDep) -> HTMLResponse:
+    ids = collection_ids(request)
+    candidates = processed_candidates(catalog.library().articles)
+    if "collection" in request.query_params:
+        records = [candidates[i] for i in ids if i in candidates]
+    else:
+        records = random_collection(candidates, ids[0] if ids else None)
+    return render(request, "collection.html", records=records)
 
 
 @router.get("/catalog")
@@ -219,6 +250,7 @@ def article(
     files: FilesDep,
     duplicate: bool = False,
 ) -> HTMLResponse:
+    query = catalog_query(request)
     item = find(catalog, article_id)
     bad = damaged(catalog, files, item)
     if bad:
@@ -233,7 +265,7 @@ def article(
     return render(
         request,
         "article.html",
-        catalog_query=catalog_query(request),
+        catalog_query=query,
         article=item,
         duplicate=duplicate,
         bad=bad,
@@ -245,6 +277,7 @@ def article(
 
 @router.get("/articles/{article_id}/read")
 def reader(request: Request, article_id: int, catalog: CatalogDep, files: FilesDep) -> HTMLResponse:
+    query = catalog_query(request)
     item = find(catalog, article_id)
     if not item.html:
         raise HTTPException(404, "Локальная копия статьи ещё не сохранена.")
@@ -260,7 +293,7 @@ def reader(request: Request, article_id: int, catalog: CatalogDep, files: FilesD
         article=item,
         details=details,
         content=content,
-        catalog_query=catalog_query(request),
+        catalog_query=query,
     )
     response.headers["X-DNS-Prefetch-Control"] = "off"
     response.headers["Content-Security-Policy"] = "script-src 'none'; connect-src 'none'"
@@ -299,6 +332,7 @@ def upload_html(
     jobs: JobsDep,
     file: UploadFile,
 ) -> RedirectResponse:
+    query = catalog_query(request)
     item = find(catalog, article_id)
     if jobs.active_states([article_id]):
         raise Conflict("Дождитесь завершения текущего задания статьи")
@@ -313,7 +347,7 @@ def upload_html(
         raise HTTPException(422, "Слишком глубокая вложенность HTML") from exc
     html = files.put(article_id, uuid.uuid4().hex, "html", raw)
     jobs.enqueue(article_id, "refresh", html=html)
-    return RedirectResponse(f"/articles/{article_id}{catalog_query(request)}", status_code=303)
+    return RedirectResponse(f"/articles/{article_id}{query}", status_code=303)
 
 
 @router.post("/articles/{article_id}/jobs", dependencies=[Depends(require_csrf)])
@@ -324,11 +358,12 @@ def enqueue(
     jobs: JobsDep,
     mode: Annotated[str, Form()] = "process",
 ) -> RedirectResponse:
+    query = catalog_query(request)
     find(catalog, article_id)
     if mode not in {"process", "refresh", "rebuild", "retry", "images"}:
         raise HTTPException(422, "Неизвестный режим обработки")
     jobs.enqueue(article_id, mode)
-    return RedirectResponse(f"/articles/{article_id}{catalog_query(request)}", status_code=303)
+    return RedirectResponse(f"/articles/{article_id}{query}", status_code=303)
 
 
 def http_error(request: Request, exc: Exception) -> HTMLResponse:
