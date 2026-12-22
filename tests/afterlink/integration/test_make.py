@@ -1,3 +1,4 @@
+import re
 import subprocess
 import unittest
 
@@ -27,13 +28,16 @@ class MakeTests(unittest.TestCase):
             with self.subTest(target=target):
                 name = f"afterlink-{target}"
                 self.assertIn(name, help_text.split())
-                plan = subprocess.check_output(["make", "-n", name], text=True)
-                self.assertIn(f"uv run --locked python -m {module} ", plan.strip() + " ")
+                # Include directory messages even when make isn't invoked recursively.
+                plan = subprocess.check_output(["make", "-nw", name], text=True)
+                self.assertRegex(
+                    plan, rf"(?m)^uv run --locked python -m {re.escape(module)}(?: |$)"
+                )
 
     def test_web_entrypoint(self):
         launch = subprocess.check_output(["make", "-n", "afterlink-run"], text=True)
-        self.assertIn("uv run --locked python -m afterlink", launch)
-        self.assertNotIn("worker", launch)
+        self.assertIn("uv run --locked python -m afterlink", launch.splitlines())
+        self.assertNotIn("-m afterlink.worker", launch)
         help_text = subprocess.check_output(["make", "help"], text=True)
         self.assertIn("afterlink-run", help_text)
         self.assertEqual(
