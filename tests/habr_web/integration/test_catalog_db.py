@@ -1,0 +1,127 @@
+import os
+import sqlite3
+import subprocess
+from contextlib import closing
+from dataclasses import replace
+
+import pytest
+
+from habr_web.adapters import db
+from habr_web.adapters.catalog import Catalog
+from habr_web.adapters.files import Files
+from habr_web.ports import Busy, Record, StorageError
+
+
+def test_failed_write_rolls_back(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "db.sqlite3")) as conn:
+        conn.execute("CREATE TABLE example (id INTEGER)")
+    with pytest.raises(RuntimeError), db.connect(tmp_path, write=True) as conn:
+        conn.execute("INSERT INTO example VALUES (1)")
+        raise RuntimeError("stop")
+    with db.connect(tmp_path) as conn:
+        assert conn.execute("SELECT * FROM example").fetchall() == []
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def test_fresh_schema(tmp_path):
+    root = tmp_path / "new"
+    db.initialize(root)
+    db.initialize(root, create=False)
+    with db.connect(root) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        for table in ("articles", "batches", "jobs"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("version", [0, 1, 2, 99])
+def test_unknown_schema_unchanged(tmp_path, version):
+    path = tmp_path / "db.sqlite3"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE foreign_table(x)")
+        conn.execute(f"PRAGMA user_version = {version}")
+    original = path.read_bytes()
+    for create in (False, True):
+        with pytest.raises(StorageError, match="make habr-migrate"):
+            db.initialize(tmp_path, create=create)
+        assert path.read_bytes() == original
+
+
+def cli(root, command):
+    return subprocess.run(
+        ["uv", "run", "--locked", "python", "-m", "habr_web.adapters.db", command],
+        env=dict(os.environ, HABR_DATA_DIR=str(root)),
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+
+
+def test_status_empty_and_worker(tmp_path):
+    root = tmp_path / "absent"
+    result = cli(root, "status")
+    assert result.returncode == 0 and "0 → 2" in result.stdout, result.stderr
+    with pytest.raises(StorageError, match="make habr-migrate"):
+        db.initialize(root, create=False)
+    assert not root.exists()
+    assert cli(root, "migrate").returncode == 0
+    db.initialize(root, create=False)
+
+
+def old_catalog(root):
+    with closing(sqlite3.connect(root / "db.sqlite3")) as conn:
+        conn.executescript(db.ARTICLES + "PRAGMA user_version=1;")
+    catalog = Catalog(root)
+    files = Files(root)
+    catalog.merge_batch([Record(8, "https://habr.com/ru/articles/8/")], "url")
+    html = files.put(8, "old", "html", b"html")
+    catalog.import_snapshot([replace(catalog.get(8), status="html", html=html)])
+    (root / "source.json").write_bytes(b"[]")
+    return catalog.get(8)
+
+
+def test_backup_before_migration(tmp_path):
+    original = old_catalog(tmp_path)
+    with pytest.raises(StorageError, match="make habr-migrate"):
+        db.initialize(tmp_path)
+    assert "1 → 2" in cli(tmp_path, "status").stdout
+    assert not (tmp_path / "backups").exists()
+    result = cli(tmp_path, "migrate")
+    assert result.returncode == 0, result.stderr
+    db.initialize(tmp_path, create=False)
+    assert cli(tmp_path, "migrate").returncode == 0
+    (backup,) = (tmp_path / "backups").iterdir()
+    assert "1 → 2" in cli(backup, "status").stdout
+    for root in (tmp_path, backup):
+        assert Catalog(root).get(8) == original
+        assert Files(root).open(original.html.key) == b"html"
+        assert (root / "source.json").read_bytes() == b"[]"
+
+
+def test_backup_not_restorable(tmp_path):
+    original = old_catalog(tmp_path)
+    (tmp_path / "target" / original.html.key).write_bytes(b"bad!")
+    result = cli(tmp_path, "migrate")
+    assert result.returncode != 0
+    assert "1 → 2" in cli(tmp_path, "status").stdout
+    assert Catalog(tmp_path).get(8) == original
+    assert not list((tmp_path / "backups").iterdir())
+
+
+def test_failed_migration_rolls_back(tmp_path):
+    original = old_catalog(tmp_path)
+    with db.connect(tmp_path) as reader:
+        reader.execute("SELECT * FROM articles").fetchone()
+        failed = cli(tmp_path, "migrate")
+        assert failed.returncode != 0 and "занята" in failed.stderr
+    assert "1 → 2" in cli(tmp_path, "status").stdout
+    assert Catalog(tmp_path).get(8) == original
+    (backup,) = (tmp_path / "backups").iterdir()
+    assert Files(backup).inspect(original.html.key) == original.html
+    assert cli(tmp_path, "migrate").returncode == 0
+
+
+def test_writer_busy(tmp_path):
+    db.initialize(tmp_path)
+    with db.connect(tmp_path, write=True), pytest.raises(Busy):
+        Catalog(tmp_path).merge_batch([Record(8, "https://habr.com/en/articles/8/")], "url")
+    assert Catalog(tmp_path).list_page(1) == []

@@ -1,0 +1,148 @@
+import json
+import sqlite3
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+from ..catalog import plan_merge
+from ..ports import Article, Artifact, Conflict, Record, Report, StorageError
+from .db import connect
+
+
+def read_article(row: sqlite3.Row) -> Article:
+    try:
+        record = Record(
+            row["id"],
+            row["url"],
+            row["title"],
+            row["author"],
+            row["published_at"],
+            tuple(json.loads(row["hubs"])) if row["hubs"] else None,
+            row["page"],
+        )
+        return Article(
+            record,
+            row["source"],
+            row["seq"],
+            row["created_at"],
+            row["status"],
+            Artifact(**json.loads(row["html"])) if row["html"] else None,
+            Artifact(**json.loads(row["md"])) if row["md"] else None,
+            row["error"],
+            row["updated_at"],
+        )
+    except (TypeError, ValueError) as exc:
+        raise StorageError("Ошибка в данных статьи") from exc
+
+
+def _get(conn: sqlite3.Connection, article_id: int) -> Article | None:
+    if not 0 < article_id < 2**63:
+        return None
+    row = conn.execute("SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+    return read_article(row) if row else None
+
+
+class Catalog:
+    def __init__(self, root: Path):
+        self.root = root
+
+    def get(self, article_id: int) -> Article | None:
+        with connect(self.root) as conn:
+            return _get(conn, article_id)
+
+    def merge_batch(self, records: list[Record], source: str, *, preview: bool = False) -> Report:
+        with connect(self.root, write=not preview) as conn:
+            existing = {}
+            for key in {record.id for record in records}:
+                if article := _get(conn, key):
+                    existing[key] = article.record
+            changes, report = plan_merge(records, existing)
+            if preview:
+                return report
+            seq = conn.execute("SELECT coalesce(max(seq), 0) FROM articles").fetchone()[0]
+            now, batch = time.time(), seq + 1
+            for record in changes:
+                values = (
+                    record.title,
+                    record.author,
+                    record.published_at,
+                    json.dumps(record.hubs) if record.hubs is not None else None,
+                    record.page,
+                    now,
+                    record.id,
+                )
+                if record.id in existing:
+                    conn.execute(
+                        """UPDATE articles SET title=?,author=?,published_at=?,hubs=?,
+                        page=?,updated_at=? WHERE id=?""",
+                        values,
+                    )
+                else:
+                    seq += 1
+                    conn.execute(
+                        """INSERT INTO articles(title, author, published_at, hubs, page,
+                        updated_at, id, url, seq, display_batch, source, created_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (*values, record.url, seq, batch, source, now),
+                    )
+            return report
+
+    def list_page(self, page: int, limit: int = 30) -> list[Article]:
+        if page < 1 or limit < 1:
+            raise ValueError("Нужны положительные номер страницы и размер выборки")
+        offset = (page - 1) * limit
+        if offset >= 2**63:
+            return []
+        with connect(self.root) as conn:
+            rows = conn.execute(
+                "SELECT * FROM articles ORDER BY display_batch DESC, seq LIMIT ? OFFSET ?",
+                (limit, offset),
+            )
+            return [read_article(row) for row in rows]
+
+    def summary(self) -> dict[str, int]:
+        with connect(self.root) as conn:
+            return dict(
+                conn.execute("""SELECT count(*) AS total,
+                count(*) FILTER(WHERE status='waiting') AS waiting,
+                count(*) FILTER(WHERE status='saved') AS saved,
+                count(*) FILTER(WHERE status='html') AS html,
+                count(*) FILTER(WHERE status='check') AS "check",
+                count(*) FILTER(WHERE error IS NOT NULL OR (
+                    SELECT state FROM jobs WHERE article_id=articles.id ORDER BY id DESC LIMIT 1
+                )='failed') AS errors FROM articles""").fetchone()
+            )
+
+    def import_snapshot(self, articles: list[Article]) -> None:
+        with connect(self.root, write=True) as conn:
+            for item in articles:
+                result = conn.execute(
+                    """UPDATE articles SET status=?, html=?, md=?, error=?, updated_at=?
+                    WHERE id=? AND status='waiting' AND html IS NULL
+                    AND md IS NULL AND error IS NULL""",
+                    (
+                        item.status,
+                        json.dumps(asdict(item.html)) if item.html else None,
+                        json.dumps(asdict(item.md)) if item.md else None,
+                        item.error,
+                        time.time(),
+                        item.record.id,
+                    ),
+                )
+                if not result.rowcount:
+                    raise Conflict("Статья не найдена или уже содержит архивные данные")
+
+    def record_verification(
+        self, article_id: int, status: str, *, expected: Article | None = None
+    ) -> None:
+        with connect(self.root, write=True) as conn:
+            current = _get(conn, article_id)
+            if not current:
+                raise Conflict("Статья не найдена")
+            if expected and (current.html, current.md) != (expected.html, expected.md):
+                raise Conflict("Версия статьи изменилась, повторите проверку")
+            if current.status != status:
+                conn.execute(
+                    "UPDATE articles SET status=?, updated_at=? WHERE id=?",
+                    (status, time.time(), article_id),
+                )
