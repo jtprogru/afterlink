@@ -1,3 +1,27 @@
+{% macro icon(name) -%}
+  {% set paths = {
+    'catalog': 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+    'upload': 'M12 16V3m-5 5 5-5 5 5M4 14v4q0 2 2 2h12q2 0 2-2v-4',
+    'pulse': 'M2 12h5l3-9 4 18 3-9h5',
+    'sync': 'M20 5v5h-5m5 0a8.3 8.3 0 0 0-15-3M4 19v-5h5m-5 0a8.3 8.3 0 0 0 15 3',
+    'link': 'M10 13a4.5 4.5 0 0 0 6.5 0l4-4a4.6 4.6 0 0 0-6.5-6.5l-2.5 2.6M14 11a4.5 4.5 0 0 0-6.5 0l-4 4a4.6 4.6 0 0 0 6.5 6.5l2.5-2.6',
+    'plus': 'M5 12h14M12 5v14', 'next': 'm9 6 6 6-6 6', 'back': 'm15 6-6 6 6 6',
+    'book': 'M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z',
+    'clock': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+    'code': 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+    'check': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0m-13 0 3 3 5-6',
+    'inspect': 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6M10 7v3m0 3h.01',
+    'error': 'M10 4q2-3 4 0l8 14q1 2-2 2H4q-3 0-2-2zM12 9v4m0 3.5h.01',
+    'file': 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
+    'list': 'M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1',
+    'stop': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9h6v6H9z'
+  } %}
+  <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
+{%- endmacro %}
+{% macro metric(label, number, glyph, tone) %}
+  <div class="{{ tone }}"><dt>{{ icon(glyph) }}{{ label }}</dt><dd>{{ number }}</dd></div>
+{% endmacro %}
+{% set recent = last_seen is defined and last_seen is not none and now - last_seen < 30 %}
 <!doctype html>
 <html lang="ru">
   <head>
@@ -8,13 +32,29 @@
   </head>
   <body>
     <header class="top">
-      <nav aria-label="Разделы">
-        <a class="brand" href="/">Закладки Хабра</a>
-        <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>Каталог</a>
-        <a href="/imports" {% if request.url.path.startswith('/imports') %}aria-current="page"{% endif %}>Импорт</a>
-        <a href="/processing" {% if request.url.path.startswith('/processing') %}aria-current="page"{% endif %}>Обработка</a>
-      </nav>
+      <div class="wrap">
+        <a class="brand" href="/">
+          <svg width="30" height="34" viewBox="0 0 30 34" aria-hidden="true">
+            <path fill="#ff672e" d="M2 5Q2 1 6 1H24Q28 1 28 5V31Q28 34 25 32L15 25 5 32Q2 34 2 31Z"/>
+            <path stroke="white" stroke-width="3" stroke-linecap="round" d="M10 9v10m10-10v10M10 14h10"/>
+          </svg>Закладки Хабра
+        </a>
+        <nav aria-label="Разделы">
+          {% for path, label, glyph in [('/', 'Каталог', 'catalog'), ('/imports', 'Импорт', 'upload'), ('/processing', 'Обработка', 'pulse')] %}
+            <a href="{{ path }}" {% if request.url.path == path or request.url.path.startswith(path ~ '/') or (path == '/' and request.url.path.startswith('/articles')) %}aria-current="page"{% endif %}>{{ icon(glyph) }}{{ label }}</a>
+          {% endfor %}
+        </nav>
+        {% if last_seen is defined %}
+          <a class="signal" href="/processing">
+            <span id="worker" title="Последний сигнал: {{ last_seen|timestamp if last_seen is not none else 'нет данных' }}" class="{{ 'online' if recent }}">
+              {% if recent %}<span><span class="long">Обработчик </span>активен</span>{% else %}Нет сигнала{% endif %}
+            </span>
+          </a>
+        {% endif %}
+      </div>
     </header>
-    <main>{% block content %}{% endblock %}</main>
+    <main class="wrap">
+      {% block content %}{% endblock %}
+    </main>
   </body>
 </html>

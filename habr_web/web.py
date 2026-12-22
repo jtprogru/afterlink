@@ -1,6 +1,7 @@
 import hmac
 import re
 import secrets
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -23,12 +24,21 @@ TEMPLATES.env.globals.update(
         "check": "Требует проверки",
     },
     job_states={
+        "paused": "На паузе",
         "queued": "В очереди",
         "running": "В работе",
         "retry_wait": "Ожидает повтора",
         "failed": "Ошибка",
         "cancelled": "Отменено",
         "succeeded": "Выполнено",
+    },
+    job_stages={
+        "queued": "Подготовка",
+        "download": "Загрузка HTML",
+        "verify": "Проверка HTML",
+        "convert": "Конвертация в Markdown",
+        "publish": "Сохранение файлов",
+        "done": "Готово",
     },
     sources={"manual": "Вручную", "json": "JSON", "legacy": "Архив"},
 )
@@ -82,6 +92,7 @@ async def require_csrf(request: Request) -> None:
 def render(
     request: Request, template: str, *, status_code: int = 200, **context: object
 ) -> HTMLResponse:
+    context.setdefault("now", time.time())
     response = TEMPLATES.TemplateResponse(
         request, template, {"csrf": csrf_token(request), **context}, status_code=status_code
     )
@@ -118,7 +129,8 @@ class LocalOnly:
                     [
                         (
                             b"content-security-policy",
-                            b"default-src 'none'; style-src 'self'; base-uri 'none'; "
+                            b"default-src 'none'; style-src 'self'; img-src 'self'; "
+                            b"base-uri 'none'; "
                             b"form-action 'self'; frame-ancestors 'none'",
                         ),
                         (b"x-content-type-options", b"nosniff"),
