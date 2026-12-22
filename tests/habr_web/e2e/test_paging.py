@@ -8,7 +8,7 @@ from habr_web.ports import Record
 
 
 @pytest.mark.parametrize("javascript,width", [(False, 320), (True, 1280)])
-def test_filter_jump(server, tmp_path, javascript, width):
+def test_filter_jump_and_compact_view(server, tmp_path, javascript, width):
     with server() as client, sync_playwright() as playwright:
         catalog = Catalog(tmp_path)
         records = [
@@ -29,6 +29,10 @@ def test_filter_jump(server, tmp_path, javascript, width):
             page.get_by_role("button", name="Применить").click()
         expect(page.locator(".range")).to_have_text("Показано 1–10 из 100")
         first = page.locator("tbody tr").first
+        height = first.bounding_box()["height"]
+        compact = page.get_by_label("Компактный список")
+        compact.check()
+        assert first.bounding_box()["height"] < height
         page.locator("#page-top").fill("8")
         if javascript:
             catalog.record_verification(103, "check")
@@ -37,6 +41,8 @@ def test_filter_jump(server, tmp_path, javascript, width):
             expect(page.locator("#page-top")).to_have_value("8")
         page.locator(".jump button").first.click()
         expect(first).to_contain_text("Запись 74")
+        if javascript:
+            expect(compact).to_be_checked()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("link", name="Следующая страница").last.click()
         expect(first).to_contain_text("Запись 84")

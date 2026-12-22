@@ -54,8 +54,9 @@
         <button>Применить</button>
       </form>
       <div class="views" role="group" aria-label="Вид каталога">
-        <label title="Список"><input type="radio" name="view" aria-label="Список" checked>{{ icon('list') }}</label>
-        <label title="Карточки"><input type="radio" name="view" aria-label="Карточки" id="grid">{{ icon('catalog') }}</label>
+        <label title="Список"><input type="radio" name="view" aria-label="Список" value="list" checked>{{ icon('list') }}</label>
+        <label title="Компактный список"><input type="radio" name="view" aria-label="Компактный список" value="compact" id="compact">{{ icon('compact') }} Компактно</label>
+        <label title="Карточки"><input type="radio" name="view" aria-label="Карточки" value="grid" id="grid">{{ icon('catalog') }}</label>
       </div>
     </div>
     <div id="collection" data-live>

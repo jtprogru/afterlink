@@ -88,6 +88,14 @@ const filters = document.querySelector('#filters');
 if (filters) {
   filters.addEventListener('change', () => filters.requestSubmit());
   filters.querySelector('button').hidden = true;
+  for (const input of document.querySelectorAll('.views input')) {
+    try {
+      if (input.value === localStorage.getItem('catalogView')) input.checked = true;
+    } catch { /* Storage is optional. */ }
+    input.addEventListener('change', () => {
+      try { localStorage.setItem('catalogView', input.value); } catch { /* Session only. */ }
+    });
+  }
 }
 
 try {
