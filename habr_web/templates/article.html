@@ -58,9 +58,13 @@
           <dt>ID</dt><dd>{{ record.id }}</dd>
           <dt>Автор</dt><dd>{{ record.author or '—' }}</dd>
           <dt>Публикация</dt><dd>{{ record.published_at or '—' }}</dd>
+          <dt>Изменена на Хабре</dt><dd>{{ record.modified_at|timestamp if record.modified_at is not none else 'Нет данных' }}</dd>
+          <dt>Сложность</dt><dd>{{ complexity_label(record) }}</dd>
+          <dt>Метки</dt><dd>{{ record.labels|join(' · ') if record.labels else 'Нет меток' }}</dd>
           <dt>Хабы</dt><dd>{{ record.hubs|join(', ') if record.hubs else '—' }}</dd>
           <dt>Источник</dt><dd>{{ sources.get(article.source, article.source) }}</dd>
           <dt>Добавлена</dt><dd>{{ article.created_at|timestamp }}</dd>
+          <dt>Запись обновлена</dt><dd>{{ article.updated_at|timestamp }}</dd>
         </dl>
       </section>
     </div>

@@ -26,6 +26,9 @@
   } %}
   <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
 {%- endmacro %}
+{% macro publication(record) -%}
+  {% if record.labels %}{{ record.labels|join(' · ') }} · {% endif %}Сложность: {{ complexity_label(record) }}
+{%- endmacro %}
 {% macro download(fmt, name) -%}
   <a class="button secondary" id="{{ fmt }}" href="/articles/{{ record.id }}/files/{{ fmt }}" download>{{ icon('download') }} Скачать {{ name }}</a>
 {%- endmacro %}

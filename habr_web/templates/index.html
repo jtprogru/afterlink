@@ -71,7 +71,10 @@
               {% set record = item.record %}
               {% set state = active.get(record.id) %}
               <tr>
-                <td><a id="article-{{ record.id }}" href="/articles/{{ record.id }}{{ catalog_query }}">{{ record.title or 'Статья №' ~ record.id }}</a>{% if record.title %}<small>№{{ record.id }}</small>{% endif %}</td>
+                <td>
+                  <a id="article-{{ record.id }}" href="/articles/{{ record.id }}{{ catalog_query }}">{{ record.title or 'Статья №' ~ record.id }}</a>
+                  <small>{% if record.title %}№{{ record.id }} · {% endif %}{{ publication(record) }}</small>
+                </td>
                 <td>{{ record.author or '—' }}</td>
                 <td>{{ (record.published_at or '—')[:10] }}</td>
                 <td>{{ sources.get(item.source, item.source) }}</td>

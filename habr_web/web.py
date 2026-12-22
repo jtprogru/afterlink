@@ -11,12 +11,14 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .catalog import complexity_label
 from .ports import ArtifactStore, CatalogStore, JobStore
 
 ROOT = Path(__file__).parent
 MAX_BODY = 6 * 1024 * 1024
 TEMPLATES = Jinja2Templates(directory=ROOT / "templates")
 TEMPLATES.env.globals.update(
+    complexity_label=complexity_label,
     archive_states={
         "waiting": "Ожидает",
         "saved": "Сохранена",
