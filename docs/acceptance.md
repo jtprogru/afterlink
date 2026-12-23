@@ -1,111 +1,64 @@
-# Приёмка Afterlink
+# Приёмка Afterlink на Go
 
-## HTML из браузера (v4)
+**Выпуск пока не разрешён.** Проверен локальный запуск на macOS/arm64. На обеих архитектурах Linux нужны нативные прогоны: кросс-сборка и `go vet` их не заменяют. Все проверки используют новые временные каталоги и синтетические материалы. Не подключайте к этой сборке личную библиотеку.
 
-1. На временной библиотеке воспроизведите 403 → загрузка файла → публикация → дозагрузка изображений → повторный 403: `make afterlink-test CASE=tests/afterlink/integration/test_sources.py::test_browser_html_after_403`. Тест использует локальные ответы HTTP. До публикации ошибка остаётся; пока очередь занята, повтор недоступен.
-2. После публикации проверьте «Сохранены» и `/catalog?manual_html=1&unavailable=1`: одна и та же статья с меткой «Из браузера», чтение доступно. В «Ошибках», «Нужны действия» и массовом повторе её нет. Повторный 403 остаётся в истории; в карточке есть дата, причина и «Обновить с сайта», но нет красного сообщения и кнопки повтора.
-3. Для независимого сбоя Pandoc или дозагрузки запустите `make afterlink-test CASE=tests/afterlink/integration/test_sources.py::test_retry_behind_source_failure`. До исправления доступна прежняя копия. Одиночный и массовый повтор должны выполнить именно неудачную операцию, не загружая статью заново.
-4. Для проверки перехода на отдельной копии v3 следуйте [порядку миграции](../README.md#обновление-схемы-до-v4). Сверьте историю и контрольные суммы до и после, проверьте чтение, повторите миграцию: новая резервная копия не появляется. Не запускайте обработчик или таймер на копии.
+## Сборка
 
-## Переименование (v3)
+23 декабря 2026 г. База `86cb009e1a4e`, рабочие изменения без коммита, метка `86cb009e1a4e-dirty`. Это не идентификатор релиза. Go 1.26.12, `CGO_ENABLED=0`, `modernc.org/sqlite` v1.64.0. В таблице — SHA-256 исполняемых файлов с этой меткой.
 
-Локальная проверка переименования из чистых копий без личной `data/`:
+| Платформа | Проверка | SHA-256 |
+|---|---|---|
+| darwin/arm64 | macOS 27.2.1: `--version` → `afterlink 86cb009e1a4e-dirty`, SQLite 3.54.1, FTS5, `make check` | `d8df063679225c2b217834ca133b1df78bd7c0b0ff7c3ac15478b40e5f0c3c7c` |
+| linux/amd64 | статический ELF, без запуска | `73712a2f61d460304f5b648cb570dfff340d70fd24e1bd7efe9bb77cbecb6b0a` |
+| linux/arm64 | статический ELF, без запуска | `0fa114ddef5a2a822cb643a638f394e7aca67e9606850ba52fcb1b5ae6aefce1` |
 
-| Версия | Основные тесты | Smoke | Chromium |
-|---|---:|---:|---:|
-| До перехода (`5454f06`) | 289 | 8 | 50 |
-| Afterlink | 315 | 8 | 50 |
+Бинарники из рабочей и отдельной чистой копии исходников macOS совпали побайтно. Модули и версии сверены с `go version -m`: 12 на macOS, 10 на Linux. После фиксации ревизии или изменения исходников заново снимите метку и суммы.
 
-После `make afterlink-setup` прошёл `UV_OFFLINE=1 make afterlink-check`, включая lock, Ruff и строгий mypy. Это не результат GitHub Actions. `UV_OFFLINE` ограничивает только uv.
+## Что проверено на macOS
 
-На старой версии создан синтетический архив v3: три сайта, ссылка без копии, HTML без Markdown и полная копия с рисунком, историей версий и HTTP 410 у оригинала. На дубликате `make afterlink-db-status` показал v3 без обновлений. Без миграции, импорта и внешних подключений открылись прежние адреса, текст, иллюстрации и файлы. После чтения и `make afterlink-verify` совпали содержимое таблиц (включая очередь, партии и расписание), список файлов, размеры и SHA-256 всего дерева. Сам `verify` проверяет только текущие HTML и Markdown и может менять статусы.
+- Чистая копия без прежнего приложения и пользовательского содержимого. Зависимости и Chromium подготовлены заранее. `make check` запущен через `sandbox-exec` с запретом исходящей сети, кроме loopback и локальных сокетов, с `GOTOOLCHAIN=local`, `GOPROXY=off`, `npm_config_offline=true`. Отдельные пробы в одноразовой копии подтвердили, что испорченное форматирование и намеренно падающий тест останавливают проверку.
+- `go mod verify`, `go mod tidy -diff`, gofmt, vet, обычные тесты, `go test -race`, smoke и браузерные сценарии прошли. Отдельно: `golangci-lint` с тегами `smoke,e2e,acceptance` и `actionlint` без замечаний. `go test -coverpkg=./...` для обычного набора — 85,7% операторов. Это не доля переноса из [исторической матрицы](port-matrix.md).
+- `TestFTS5Support`: `MATCH` нашёл фразу, после замены документа прежний термин дал 0, новый — 1. По 30 секунд fuzz для `FuzzResolve`, `FuzzExtract`, `FuzzHTTPHeaders`, `FuzzDecodeFeed` без падений.
+- `TestAfterlinkBinary`, `TestEmptySearch`, `TestConcurrentProcesses`: отдельные процессы из пустого каталога без инструментов разработки в `PATH`. Отказ без установки и при повторном `init`, нулевые счётчики, пустой архив без индекса, ресурсы UI, занятый порт до старта обработчика, SIGINT/SIGTERM, повторный запуск. Два варианта ссылки дали одну карточку; ручной HTML обработан без запроса оригинала, байты скачанного оригинала совпали. Пересборка сохранила общий HTML, сменила снимок, прежняя ссылка на фрагмент вернула 409.
+- Node.js 26.15.1, npm 11.21.3, Playwright 1.66.1, Chromium: 24 сценария с JavaScript и без. Проверены 320/768/1280/1440 px, длинные строки, масштаб 200%, обе темы и системный режим, клавиатура, возврат из карточки, история, фильтры, обновление без потери фокуса, правок и раскрытых секций, восстановление после 503.
 
-Для повторения проверок выбора каталога и подключения сайта:
+## Единая установка: каталог, ленты, архив и поиск
+
+Воспроизведение журнала: `CGO_ENABLED=0 go test -count=1 -v -run '^TestAfterlinkEndToEnd$' ./tests/integration`. Настоящие маршруты, очередь, файлы, SQLite и FTS5; управляемые часы и ответы внешнего транспорта. Неожиданный GET прерывает тест. Ниже номера подменённых GET, не обращения к реальным сайтам.
+
+| GET | Наблюдение |
+|---|---|
+| 1–3 | Первая статья: 503, перезапуск, 200 и локальный рисунок. |
+| 4–7 | Четыре физических ленты на пять включённых подписок. Две области общей ленты получили одну загрузку. Начальная граница не создала находок, выключенная лента не опрашивалась. |
+| 8–12 | Выпуски, условный 304 и повтор после перезапуска. У второй статьи два происхождения, для неё ещё нет загрузки HTML. Пропуск, возврат и конкурирующее ручное добавление дали одну карточку. Два неподдерживаемых блога не попали в архив. |
+| 13–19 | При 429 на 100-й секунде группа ждала до 160-й. Другая площадка продолжала работу. После разрешения обработаны вторая статья, её рисунок и третья статья. |
+| 20–23 | Отказы оригинала, ручная версия, ошибка преобразования и целевой повтор. Поиск не подменил цитату другой редакцией. |
+
+Итог: 3 статьи, 11 снимков, 14 заданий (9 успешных, 4 намеренных отказа, 1 отмена), 6 подписок, 5 физических лент, 5 находок. До проверок порчи `rebuild` представил 3 из 3 текстов. При занятом писателе и при обрыве процесса после публикации `update` заменял один документ, следующий проход оставлял все три без изменений. Дополнительных GET не было. Отдельно проверены повреждения текущего и исторического файлов, доступность независимой копии, откат записи, потеря аренды и отказ при устаревшем `snapshot_id`.
+
+## Измерения поиска
+
+Отдельный прогон на том же Mac:
 
 ```sh
-make afterlink-test CASE=tests/afterlink/integration/test_data_dir.py
-make afterlink-test CASE=tests/afterlink/contracts/test_article_source.py
-make afterlink-test CASE=tests/afterlink/integration/test_sources.py::test_fourth_source_only_needs_registration
+bench=$(mktemp -d) &&
+go test -tags=acceptance -c -o "$bench/afterlink-corpus.test" ./internal/search &&
+/usr/bin/time -l "$bench/afterlink-corpus.test" -test.run '^TestSearchCorpus$' -test.v
 ```
 
-## История приёмки обзора и каталога
+Набор и эталоны — в [corpus_test.go](../internal/search/corpus_test.go). В каждой статье от 1 до 100 повторов синтетического абзаца; в каждой 50-й — похожие, но отличающиеся знаками обозначения. Время подготовки архива не входит в `rebuild`.
 
-Все результаты ниже получены **до переименования**. Команды и пути обновлены для Afterlink, прежние числа тестов не служат порогом для нового прогона.
+| Текстов | Markdown, байт | Индекс, байт | `rebuild` | `update`, 0 / 1 замена | p95 первого / повторного запроса |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 220 078 | 1 355 776 | 141 мс | 22 / 21 мс | 1,12 / 1,02 мс |
+| 5 000 | 10 988 186 | 64 307 200 | 7,40 с | 1,16 / 1,08 с | 17,45 / 16,04 мс |
 
-Проверено локально на временных SQLite и файлах, без личной библиотеки. `make afterlink-check`: lock, Ruff, формат и строгий mypy прошли; **288** контрактных и интеграционных тестов, **8** smoke и **45** сценариев Chromium прошли. Отдельно запускались `make afterlink-test CASE=tests/afterlink/contracts`, `make afterlink-test CASE=tests/afterlink/integration` и `make afterlink-e2e`. Это локальный прогон, не результат CI.
+18 запросов RU/EN, каждый один раз и ещё пять повторов. Замер `Find` включает открытие индекса, чтение и сверку файлов. p95 — ближайший верхний ранг для 18 и 90 измерений. Первый запрос не означает холодный системный кеш: кеш ОС не сбрасывался. Максимальный RSS всего тестового процесса — 62 406 656 байт. Это контрольный корпус с короткими текстами, не прогноз задержек реальной библиотеки.
 
-В таблице пути от `tests/afterlink/`. Команда для каждого указанного теста: `uv run --locked python -m pytest -q tests/afterlink/<путь>::<имя>`. Например, `make afterlink-test CASE=tests/afterlink/integration/test_dashboard.py::test_overview_and_catalog`. Для изначально зелёных регрессий «копия» означает временную копию с намеренно внесённым дефектом. К — `contracts` (публичный контракт, в том числе память и SQLite), И — `integration` (HTTP), Б — `e2e` (Chromium). A–F здесь относятся к обзору, а не к одноимённым этапам старых версий ниже.
+В обоих наборах проверены 100% текстов, ошибок чтения и извлечения нет. Все 15 положительных запросов дали нужный раздел первым (top-5: 15/15), три отрицательных — без совпадений. Дублей и подмен снимка нет. Семантическая близость не измерялась.
 
-Фикстура `conftest.py::library` создаёт A–F из §2 плана с локальными HTML и Markdown, в том числе у C недоступен оригинал, а у F последняя попытка провалилась без отметки недоступности. Возрастная граница в контракте проверяется на дату 2026-06-15. В `large_library` — 5 000 статей.
+`EXPLAIN QUERY PLAN`: отбор лент по сроку использует `due_feeds` и `active_subscriptions`, поиск происхождений — `origins_by_subscription`, дедупликация — уникальный индекс `identity`. Кандидаты FTS5 — виртуальный индекс `M3`, чтение документа по `rowid`, временное B-дерево для сортировки. `TestLibraryQueryPlan` также проверяет расчёт партии на 5 000 карточках и 10 000 заданиях.
 
-| ID | Код / шаблон | Проверка | Наблюдавшийся отказ → результат |
-|---|---|---|---|
-| A01 | `app.index`, `app.catalog_page`, `dashboard.html`, `index.html` | `integration/test_dashboard.py::test_overview_and_catalog` | На `/` только список → обзор без таблицы и пагинации, на `/catalog` 25 и 1 строка. |
-| A02 | `base.html`, `article.html`, `error.html` | `e2e/test_layout.py::test_shared_page_layout` | 3 раздела вместо 4; при длинном заголовке высота шапки на 320 px стала 87 вместо 44 → одинаковая геометрия, один активный раздел и рабочие ссылки назад. |
-| A03 | `app.index`, `app.catalog_query`, `app.catalog_page` | `integration/test_pagination.py::test_legacy_catalog_urls`, `integration/test_pagination.py::test_page_validation_preserves_json_for_non_browser_clients`, `integration/test_pagination.py::test_catalog_filters_before_pagination` | Старые параметры игнорировались; без следования за редиректом `page=0` давал 307 → один переход для валидных ссылок, 422 с прежним JSON сразу для нулевой страницы, 404 за концом списка. |
-| A04 | `dashboard.html`, `index.html:pager`, `page_url` | `e2e/test_overview.py::test_legacy_anchor` | Потерян якорь → видимая ссылка на обзоре, старый URL с параметрами ведёт к списку, формы и обе панели используют `/catalog`. |
-| A05 | `app.add_article`, `app.dashboard`, `add.html`, `base.html` | `e2e/test_home.py::test_form_without_javascript`, `integration/test_articles.py::test_persistent_article`, `integration/test_articles.py::test_rejected_link_preserves_input`, `integration/test_articles.py::test_two_urls_one_article`, `integration/test_articles.py::test_local_forms_only` | Не было формы и токена (403), при 422 выделялся каталог → раскрытие без JS, ошибка с введённым URL на обзоре, 303, повтор без дубля, 403 без записи. |
-| A06 | `dashboard.html`, `suggestion.html`, `index.html` | `e2e/test_overview.py::test_empty_library` | Не было сообщения о пустой библиотеке → доступны добавление и импорт, после первой ссылки всего 1, читать пока нечего, фильтр можно снять. |
-| B01 | `CatalogStore.library`, `Catalog.library`, `MemoryCatalog.library`, `Article.readable`, `Library.select`, `index.html` | `contracts/test_catalog.py::test_readable_selection`, `integration/test_dashboard.py::test_readable_selection` | Не было контракта, HTTP давал все 6 → A,C,D со ссылками чтения, после `check` только A,C. |
-| B02 | `app.dashboard`, `app.catalog_query`, `article.html`, `reader.html` | `e2e/test_overview.py::test_metric_to_reader_and_back` | Не было перехода → через локальный текст D и карточку обратно в те же 3 записи. |
-| B03 | `Catalog.library`, `Library.select`, `HAS_ERROR` | `contracts/test_catalog.py::test_attention_union`, `integration/test_dashboard.py::test_attention_union`, `integration/test_dashboard.py::test_attention_latest_job_without_article_error` | Флаги пропускали весь список; в копии с проверкой только `error` терялся сбой иллюстраций → C,E,F без дублей, недоступен только C, учитывается последнее задание независимо от ошибки записи. |
-| B04 | `Library.summary`, `app.dashboard`, `dashboard.html` | `e2e/test_overview.py::test_summary_links` | Две ссылки вместо четырёх → 6/3/2/3 и все ID каждой выборки. |
-| B05 | `app.dashboard`, `dashboard.html#archive` | `integration/test_dashboard.py::test_archive_breakdown`, `e2e/test_tiles.py::test_archive_breakdown` | Не было плитки; в копии вместо C открывалась D → 3 из 6 (50%), все шесть выборок и переход к обработке без старта партии. |
-| C01 | `collection.processed_candidates` | `contracts/test_processed_candidates.py::test_processed_candidates`, `contracts/test_processed_candidates.py::test_incomplete_saved`, `contracts/test_processed_candidates.py::test_only_saved` | В выборку попадали неполные записи → только A,C; проверены отсутствие каждого файла и неподходящие статусы с обоими файлами. |
-| C02 | `collection.suggest`, `app.dashboard`, `suggestion.html` | `contracts/test_processed_candidates.py::test_one_random_article`, `e2e/test_reading_suggestion.py::test_one_random_article` | Не было выбора и карточки, затем года → управляемые первый/последний A/C, одна карточка, метаданные и текст выбранной статьи. |
-| C03 | `collection.suggest`, `suggestion.html`, `live.js:refresh` | `e2e/test_reading_suggestion.py::test_another_article`, `e2e/test_reading_suggestion.py::test_few_candidates`, `e2e/test_reading_suggestion.py::test_another_during_poll` | С JS менялся URL, при задержке опроса клик игнорировался → A↔C с сохранением ввода, клик прерывает опрос; без JS обычный GET, при 1/0 нет смены. |
-| C04 | `collection.random_collection`, `app.collection`, `collection.html`, `base.html` | `integration/test_random_collection.py::test_empty_collection`, `integration/test_random_collection.py::test_random_collection`, `e2e/test_reading_suggestion.py::test_random_collection` | 404, затем нет ограничения (8 вместо 5); C давала 409 из-за отсутствующего заголовка в фикстуре → 0/1/2/5/5 уникальных, текущая первая, перемешивание и чтение C. |
-| C05 | `app.collection_ids`, `collection`, `catalog_query`, `article`, `reader`, `enqueue`, `upload_html`, `article.html` | `e2e/test_reading_suggestion.py::test_collection_round_trip`, `e2e/test_reading_suggestion.py::test_invalid_collection`, `e2e/test_reading_suggestion.py::test_invalid_first`, `e2e/test_reading_suggestion.py::test_stale_collection`, `integration/test_random_collection.py::test_invalid_collection_post`, `integration/test_random_collection.py::test_collection_upload_return` | Некорректные ID давали 200, при 422 POST успевал создать задание → порядок C,A сохранён через чтение и POST, проверка до записи, из устаревших ID возвращены только пригодные, URL локальный. |
-| C06 | `app.reader`, `archive.verified`, `collection.processed_candidates` | `integration/test_random_collection.py::test_unreadable_after_draw`, `e2e/test_reading_suggestion.py::test_unreadable_after_draw` | В копии без отметки `check` оставалась A → с проверкой 409, нет сети и задания, A исключена, C открывается. |
-| D01 | `Library.select`, `dashboard.html`, `index.html`, `live.js` | `integration/test_dashboard.py::test_search_title_author`, `e2e/test_overview.py::test_search_title_author` | Возвращались все записи, отсутствовало поле → `анНА` даёт A,C,E, ввод не отправляется до подтверждения, пробелы, `%` и `_` проверены. |
-| D02 | `library.site`, `topics`, `unique_names`, `values` | `contracts/test_library.py::test_topics_by_site`, `integration/test_dashboard.py::test_publication_types` | Не было извлечения тем → 2/2/0, удаляется только служебная звёздочка, исходные данные прежние, теги Хакера не становятся типом. |
-| D03 | `Library.groups`, `dashboard.html:bars`, `index.html` | `integration/test_dashboard.py::test_top_topics`, `e2e/test_overview.py::test_top_topics` | Нет полос, затем нет выбора десятой группы → DevOps 2/2, Linux 2/1, Python 2/1; видны 8 из 10, десятая доступна в каталоге. |
-| D04 | `Library.select`, `library.published`, `dashboard.html:bars` | `integration/test_dashboard.py::test_topic_drilldown`, `e2e/test_tiles.py::test_topic_drilldown` | Лишняя статья за 2021 год, в копии потерян `readable` → DevOps за 2020 даёт A,C; Python даёт A,B или только A. Проверены `Go`, `Golang`, `C++`, `&` и кириллица. |
-| D05 | `library.site`, `Library.select`, `app.catalog_page` | `integration/test_dashboard.py::test_site_filter` | На Хабре отображались чужие сайты → отбор по адаптеру, включая публикацию на поддомене Medium. |
-| D06 | `Library.select`, `app.catalog_page` | `integration/test_catalog_query.py::test_sort_and_page`, `integration/test_catalog_query.py::test_sort_published`, `integration/test_catalog_query.py::test_sort_title` | Копия без порядка партий начиналась с 1 вместо 12; обе новые сортировки начинались с 7 вместо 9 → стабильный порядок, даты с часовым поясом, регистронезависимые названия, пустые в конце, 12 разных ID на двух страницах. |
-| D07 | `app.catalog_params`, `catalog_page`, `query_string`, `index.html`, `style.css` | `integration/test_catalog_query.py::test_combined_filters`, `e2e/test_catalog_filters.py::test_combined_filters`, `e2e/test_catalog_filters.py::test_catalog_flags_and_groups`, `e2e/test_catalog_filters.py::test_remove_catalog_filters`, `integration/test_reader.py::test_refresh_tracks_original_separately_from_local_copy` | 404 после обработки шести статей, не было снятия условий, подпись флага совпадала с предупреждением → 21–26 из 26, затем 11–20 из 20; переходы, снятие одного и сброс всех фильтров, предупреждение только у нужной статьи. |
-| D08 | `app.catalog_query`, `catalog_page`, `index.html:pager`, `article.html` | `e2e/test_catalog_filters.py::test_preserve_catalog_context` | Панели и номер теряли 10 параметров; копия теряла их после POST и чтения → с прямого URL обе панели, номер, карточка, задание, HTML и читалка сохраняют выборку с JS и без, с JS также компактный вид. |
-| D09 | `app.catalog_page`, `index.html` | `integration/test_catalog_query.py::test_invalid_query`, `integration/test_catalog_query.py::test_unknown_topic`, `integration/test_catalog_query.py::test_catalog_query_is_text` | 200 на неверные год, флаг, сортировку и сайт; в копии без экранирования появился элемент `img` → 422 на неверные значения, пустая выборка для неизвестной темы, HTML и SQL-подобный текст остаются текстом. |
-| E01 | `library.published`, `Library.groups`, `dashboard.html:bars` | `contracts/test_library.py::test_publication_years`, `e2e/test_tiles.py::test_publication_years` | Первым шёл 2020 вместо 2018 → по возрастанию, без неверных дат; 2020 даёт A,C, 2024 — 1/0. |
-| E02 | `library.values`, `dashboard.html:ranking`, `index.html` | `integration/test_dashboard.py::test_top_authors`, `e2e/test_tiles.py::test_top_authors` | Не было авторов, затем выбора за пределами пятёрки → Анна 3, без пустой строки, доступен автор вне топа. |
-| E03 | `library.values`, `unique_names`, `dashboard.html:ranking` | `integration/test_dashboard.py::test_publication_types`, `e2e/test_tiles.py::test_publication_types` | «Обзор» давал весь список → B,E, дубли не увеличивают число, показано максимум 8, остальные фильтруются. |
-| E04 | `library.values`, `Library.select`, `app.FLAGS`, `dashboard.html:ranking` | `integration/test_dashboard.py::test_known_complexity`, `e2e/test_tiles.py::test_known_complexity` | Весь список вместо A и вместо известных значений → «Указана у 2 из 6», подстановка из окружения не участвует. |
-| E05 | `app.dashboard`, `dashboard.html#recent` | `integration/test_dashboard.py::test_recent_additions`, `e2e/test_tiles.py::test_recent_additions` | Не было ссылок, в копии «Все» открывало обзор → первые три в порядке добавления, обновление не поднимает старую запись, заглушка без названия. |
-| E06 | `Library.older`, `app.dashboard`, `dashboard.html#discovery`, `live.js:refresh` | `contracts/test_library.py::test_archive_discovery`, `e2e/test_tiles.py::test_archive_discovery` | Не было выборки → A,C,E; 14 июня 2021 входит, 15 июня нет, у E нет чтения, с четвёртой статьёй меняется состав. |
-| E07 | `dashboard.html:bars`, `ranking`, `#recent` | `e2e/test_tiles.py::test_sparse_metadata` | Копия скрывала единственную статью → у ссылки Medium без метаданных доступны карточка, ввод и сводка, нет пустых диаграмм. |
-| F01 | `live.js:refresh`, `collection.suggest`, `app.dashboard` | `e2e/test_reading_suggestion.py::test_refresh_preserves_selection`, `contracts/test_processed_candidates.py::test_refresh_does_not_draw` | Опрос повторял `another` вместо выбранной статьи → два опроса и ручное обновление сохраняют A и ввод; обработанная B меняет счётчик и доступна после исключения A/C; затем пустое состояние. |
-| F02 | `live.js:schedule`, `refresh`, `update`, `base.html` | `e2e/test_overview.py::test_refresh_failure_recovery` | Копия не показывала предупреждение → после 503 остаётся 6, после восстановления 7, нет опроса скрытой страницы и в режиме «Выкл.», нет скрипта в читалке. |
-| F03 | `style.css`, `dashboard.html` | `e2e/test_dashboard_layout.py::test_desktop_overview` | «Читать» за пределами окна → сводка и действия на первом экране 1440×900, высота до 1800, без перекрытий также на 1280×800 в двух темах. |
-| F04 | `style.css:.dashboard-grid`, `base.html` | `e2e/test_dashboard_layout.py::test_fluid_grid`, `e2e/test_layout.py::test_shared_page_layout` | На 320 px оставались узкие панели рядом → один столбец в порядке DOM, без горизонтальной прокрутки на 320 и 768 px. |
-| F05 | `base.html:metric`, `style.css`, `dashboard.html` | `e2e/test_dashboard_layout.py::test_keyboard_and_no_js`, `e2e/test_home.py::test_form_without_javascript`, `e2e/test_reading_suggestion.py::test_another_article` | У ссылки метрики пустое описание → доступно число, видимый фокус, Tab/Enter открывают срез, статью и подборку; без JS доступны формы и смена статьи. |
-| F06 | `Catalog.library`, `app.dashboard`, `dashboard.html`, `live.js` | `integration/test_dashboard.py::test_local_only_and_bounded`, `e2e/test_dashboard_layout.py::test_local_only_and_bounded` | Без ограничения авторов в копии 8 вместо 5 → на 5 000 записях менее 50 КБ HTML, файлы архива убраны на время HTTP-проверки, задания не меняются, нет внешних запросов и ошибок CSP в браузере. |
-| F07 | `index.html`, `base.html`, старые маршруты и проверки | `smoke/test_server.py::test_web_ready`, `e2e/test_home.py::test_form_without_javascript`, `e2e/test_paging.py::test_filter_jump_and_compact_view`, `e2e/test_live.py::test_catalog_polling_and_article_completion`, `e2e/test_reading.py::test_local_reader`, `integration/test_legacy.py::test_transfer`, `integration/test_archive.py::test_verify_offline` | 32 отказа старых сценариев после разделения → переход на `/catalog` там, где нужен список; импорт, три режима, обработка, расписание, защита форм и файлов, перенос и сверка прошли в `make afterlink-check`. |
+## Что осталось до выпуска
 
-Дополнительно на временном сервере в Chromium 1440×900 через Playwright пройдены три пути: Python → Alpha → чтение → карточка → 1–2 из 2; Alpha → «Другая» → Gamma → подборка Gamma, Alpha; «Оригинал недоступен» → Gamma → локальный текст. Полный каталог для этих переходов листать не пришлось. Это не ручная визуальная приёмка человеком.
-
-# Сквозные проверки V1–V4
-
-Из чистой копии без `.venv`, рабочего архива и Git remote: `make afterlink-setup`, затем `UV_OFFLINE=1 make afterlink-check`. Локально на macOS с Python 3.14 и Pandoc 3.15 прошли Ruff, проверка формата, строгий mypy, 198 контрактных и интеграционных проверок, 8 smoke и 1 браузерный сценарий. Starlette предупредил о будущем изменении транспорта TestClient. `UV_OFFLINE` ограничивает uv, а не сетевые вызовы приложения. В CI внешняя сеть на этапе проверок отключается через `unshare`; конфигурация проверена `actionlint`, не удалённым запуском.
-
-## Воспроизведение
-
-Для одного теста: `uv run --locked python -m pytest -q tests/afterlink/integration/test_articles.py::test_persistent_article`. Подставьте путь и имя из таблицы. Для уже работающего поведения проверялась чувствительность к дефекту во временной копии. Внешний HTTP в обязательном наборе заменён локальными ответами. В `test_home.py` браузер работает без JavaScript и блокирует нелокальные запросы. В `e2e/test_live.py` Chromium с JavaScript проверяет автообновление, ручной режим, восстановление после HTTP 503, открытые детали, поля форм и ширину 320 CSS-пикселей.
-
-| ID · файл в `tests/afterlink/` | Тест | Отказ → результат |
-|---|---|---|
-| I01 · `integration/test_make.py` | `test_python_tools_use_uv` | Не было новых целей → справка и dry run проверяют вызовы uv для CLI приложения. |
-| C01 · `integration/test_articles.py` | `test_persistent_article` | POST возвращал 404 → 303, карточка, запись остаётся после рестарта настоящего сервера. |
-| C02 · тот же файл | `test_two_urls_one_article` | Без признака повтора обе вкладки получили обычный переход → один ID и один повтор с исходным URL. |
-| C03, C09 · тот же файл | `test_rejected_link_preserves_input`, `test_local_forms_only` | В копиях терялось значение или запрос без токена давал 303 → ошибка у поля и отказ без записи для ненадёжного Host, отсутствующего или чужого токена. |
-| P01 · `smoke/test_worker.py` | `test_queued_until_worker` | POST задания давал 404 → два нажатия и перезапуск сохраняют одно задание без HTTP-попыток. |
-| P01a · тот же файл | `test_offline_worker_without_web` | Без вызова worker задание оставалось queued → реальный Pandoc конвертирует локальный HTML при занятом веб-порте; после рестарта Markdown скачивается. |
-| P01b–c · тот же файл | `test_stop_web_mid_conversion`, `test_stop_worker_web_stays_available` | Убрали отображение активной работы или подменили запуск выводом справки → тесты упали. После восстановления остановка сервера во время конвертации не прерывает статью, остановка worker не мешает формам. Остановка сервера проверялась на этапе Pandoc, а не на живом сетевом соединении. |
-| P02, P07 · `integration/test_archive.py` | `test_download_verified_attachment`, `test_changed_bytes_not_served`, `test_verify_offline` | Отсутствовала ссылка, затем неверный ответ 503 при подмене файла и отсутствовала команда сверки → вложение по ID, 409 при повреждении, рабочий HTML остаётся доступен, сверка отмечает отсутствующий файл. |
-| P02 · `integration/test_processing.py` | `test_current_hub_markup` | `hubs=None` → названия хабов извлекаются без звёздочки профиля. |
-| P06 · `integration/test_archive.py`, `integration/test_jobs.py` | `test_version_sizes_count_shared_html_once`, `test_legacy_error_survives_new_attempts` | Не показывался размер и терялась старая ошибка → 39 байт для двух версий с общим HTML; ошибка переноса сохраняется отдельно от ошибки попытки и уходит в историю после успеха. |
-| B01, P04 · `integration/test_batches.py` | `test_new_arrivals_never_expand_a_previewed_batch`, `test_no_batch_churn_during_http_pause` | Между расчётом и запуском добавлялась лишняя статья, при лимите захватывалось сетевое задание → сохраняется показанный состав, во время паузы HTTP доступна локальная конвертация. |
-| C01–A03 · `e2e/test_home.py` | `test_form_without_javascript` | С подменённой кнопкой подтверждения Chromium не прошёл импорт → с рабочей формой пройдены добавление, JSON, перезапуск, очередь, пауза, продолжение, остановка партии, включение и выключение расписания. |
-
-## Отдельная проверка вне CI
-
-В одноразовом каталоге `make afterlink-worker-once` обработал [открытую статью №435698](https://habr.com/ru/articles/435698/): сохранено 116 143 байта HTML и 8 601 байт Markdown. Найдены заголовок, автор, дата, блок кода и ссылка на изображение. При первой проверке не извлеклись хабы; после исправления на том же сохранённом HTML получены три хаба. Эти размеры не являются критерием для последующих загрузок. Личная выгрузка не использовалась: сценарий 504/4/500/0 выполнен на синтетической копии, см. [условия переноса](legacy.md).
+На нативных Linux/amd64 и Linux/arm64 выполнить [проверки CI](../.github/workflows/check.yml) и тот же сквозной сценарий; записать реальные `--version`, версии Go/SQLite, `MATCH`, суммы и результаты по каждой платформе. Нужны проверки локальной ФС, часовых поясов, TLS, блокировок и сигналов именно на целевой ОС. CI подготовлен, но удалённый запуск не подтверждён. Реальные сайты, заполнение диска до отказа и противодействие злонамеренной кратковременной подмене пути в момент открытия SQLite этим протоколом не проверены.
