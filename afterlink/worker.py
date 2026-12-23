@@ -163,6 +163,7 @@ class Worker:
                 job, "images" if images_only else "illustrations", self.clock()
             )
 
+        source_failure = False
         try:
             html, html_origin = job.html, job.html_origin
             if not html and job.mode != "refresh":
@@ -190,6 +191,7 @@ class Worker:
                 details, body = extract_body(article.record, raw)
             except ProcessingError as exc:
                 if not html:
+                    source_failure = isinstance(exc, (TemporaryError, UnavailableError))
                     self.jobs.record_check(
                         job, self.clock(), str(exc), unavailable=isinstance(exc, UnavailableError)
                     )
@@ -260,7 +262,7 @@ class Worker:
                     self.jobs.fail(job, str(exc), now, next_at=until)
                     log.warning("%s %s, повтор через %d с", context, exc, ceil(until - now))
                     return
-            self.jobs.fail(job, str(exc), now)
+            self.jobs.fail(job, str(exc), now, source_failure=source_failure)
             log.error("%s Ошибка на этапе %s: %s", context, job.stage, exc)
 
 

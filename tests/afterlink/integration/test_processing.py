@@ -107,10 +107,19 @@ def test_p03_redirect(address):
     assert seen == [URL]
 
 
-def test_p03_404():
-    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(404))) as client:
-        with pytest.raises(processing.ProcessingError, match="404"):
+@pytest.mark.parametrize("status", (401, 403, 404, 410, 451))
+def test_p03_unavailable(status):
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(status))) as client:
+        with pytest.raises(processing.UnavailableError, match=f"HTTP {status}"):
             processing.fetch(Record(42, URL), client, lambda first: None)
+
+
+@pytest.mark.parametrize("status", (204, 400, 405))
+def test_p03_unexpected_status(status):
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(status))) as client:
+        with pytest.raises(processing.ProcessingError, match=f"HTTP {status}") as result:
+            processing.fetch(Record(42, URL), client, lambda first: None)
+    assert result.type is processing.ProcessingError
 
 
 def test_p03_mime():
@@ -144,7 +153,7 @@ def test_p04_rate_limit():
             lambda req: httpx.Response(429, headers={"Retry-After": "60"})
         )
     ) as client:
-        with pytest.raises(processing.ProcessingError, match="429") as result:
+        with pytest.raises(processing.TemporaryError, match="429") as result:
             processing.fetch(Record(42, URL), client, lambda first: None)
     assert result.value.retry_after == "60"
     assert result.value.pause_all

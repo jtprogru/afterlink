@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..catalog import merge_record
 from ..ports import Artifact, Conflict, HTMLOrigin, Job, Record, StorageError
-from .catalog import read_article, save_publication
+from .catalog import MANUAL_SAVED, read_article, save_publication
 from .db import connect
 
 SCHEMA = """
@@ -316,7 +316,15 @@ class Jobs:
             )
             _finish_batch(db, job)
 
-    def fail(self, job: Job, error: str, now: float, *, next_at: float | None = None) -> None:
+    def fail(
+        self,
+        job: Job,
+        error: str,
+        now: float,
+        *,
+        next_at: float | None = None,
+        source_failure: bool = False,
+    ) -> None:
         with connect(self.root, write=True) as db:
             state = "failed" if next_at is None else "retry_wait"
             if (
@@ -327,20 +335,21 @@ class Jobs:
                 ).fetchone()
             ):
                 state, next_at = "cancelled", 0
-            _update(
+            failed = _update(
                 db,
                 job,
                 now,
-                "state=?,error=?,next_at=?,token=NULL,owner=NULL,lease_until=0",
+                "state=?,error=?,next_at=?,source_failure=?,token=NULL,owner=NULL,lease_until=0",
                 state,
                 error,
                 next_at or 0,
+                state == "failed" and source_failure,
             )
-            if state == "failed" and job.stage != "images":
+            if state == "failed" and failed.stage != "images":
                 db.execute(
-                    """UPDATE articles SET error=CASE WHEN error LIKE 'legacy:%' THEN error
-                       ELSE ? END, updated_at=? WHERE id=?""",
-                    (error, now, job.article_id),
+                    f"""UPDATE articles SET error=CASE WHEN error LIKE 'legacy:%' THEN error
+                       ELSE ? END, updated_at=? WHERE id=? AND NOT (? AND {MANUAL_SAVED})""",
+                    (error, now, job.article_id, failed.source_only),
                 )
             if state == "failed":
                 _finish_batch(db, job)

@@ -189,6 +189,10 @@ def test_unknown_replacement_does_not_inherit_manual_origin(jobs: Jobs) -> None:
     jobs.checkpoint(job, "convert", 11, html=NEW_HTML)
     jobs.complete(job, ARTICLE, NEW_HTML, NEW_MD, 12)
     assert catalog.get(1).html_origin is None
+    failed = running(jobs, "refresh")
+    jobs.fail(failed, "HTTP 403", 11, source_failure=True)
+    assert catalog.library().errors == {1}
+    assert Batches(jobs.root).preview().failed == (1,)
 
 
 def test_retry_reuses_refresh_checkpoint(jobs: Jobs) -> None:

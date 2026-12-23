@@ -11,6 +11,7 @@ from afterlink.adapters.batches import Batches
 from afterlink.adapters.catalog import Catalog
 from afterlink.adapters.files import Files
 from afterlink.adapters.jobs import Jobs
+from afterlink.catalog import parse_url
 from afterlink.ports import Record
 
 
@@ -141,6 +142,7 @@ def test_p04_no_attempt_while_throttled(tmp_path, queue):
         worker.Worker(Catalog(tmp_path), Files(tmp_path), queue, client, lambda: 100).run_once()
     job = queue.latest(42)
     assert job.attempts == 0 and job.state == "retry_wait" and job.next_at == 160
+    assert not job.source_failure
     assert Catalog(tmp_path).get(42).checked_at is None
 
 
@@ -181,6 +183,97 @@ def publish_manual(root, record, raw):
     return jobs, article
 
 
+@pytest.mark.parametrize(
+    ("response", "error", "source_failure"),
+    [
+        (httpx.Response(403), "HTTP 403", True),
+        (httpx.Response(204), "HTTP 204", False),
+        (httpx.Response(400), "HTTP 400", False),
+        (httpx.Response(405), "HTTP 405", False),
+        (httpx.Response(200, text="oops"), "Ожидался HTML", False),
+        (httpx.Response(200, html=PAGE.decode().replace("42", "99")), "ID", False),
+        (httpx.Response(302, headers={"location": "/ru/articles/99/"}), "переход", False),
+    ],
+)
+def test_manual_refresh_failure(tmp_path, response, error, source_failure):
+    jobs, before = publish_manual(tmp_path, Record(42, URL), PAGE)
+    jobs.enqueue(42, "refresh")
+    assert execute(tmp_path, jobs, lambda req: response, now=200)
+    job = jobs.latest(42)
+    assert job.state == "failed" and job.attempts == 1 and job.html is None
+    assert job.source_failure is source_failure and error in job.error
+    after = Catalog(tmp_path).get(42)
+    assert after.checked_at == 200 and after.check_error == job.error
+    assert after.unavailable_since == (200 if source_failure else None)
+    assert after.error == (None if source_failure else job.error)
+    assert after.status == "saved" and after.html_origin == "manual"
+    assert after.html == before.html and after.md == before.md
+
+
+@pytest.mark.parametrize("status", [429, 503, None])
+def test_manual_refresh_exhausted(tmp_path, status):
+    jobs, before = publish_manual(tmp_path, Record(42, URL), PAGE)
+    jobs.enqueue(42, "refresh")
+
+    def reply(request):
+        if status is None:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(status)
+
+    for attempt, now in enumerate((200, 300, 400), 1):
+        assert execute(tmp_path, jobs, reply, now=now)
+        job = jobs.latest(42)
+        assert job.attempts == attempt and job.html is None
+        assert job.state == ("failed" if attempt == 3 else "retry_wait")
+        assert job.source_failure is (attempt == 3)
+        assert job.error == (f"HTTP {status}" if status else "Таймаут сети")
+        after = Catalog(tmp_path).get(42)
+        assert after.checked_at == now and after.check_error == job.error
+        assert after.unavailable_since is None and after.error is None
+        assert after.status == "saved" and after.html_origin == "manual"
+        assert after.html == before.html and after.md == before.md
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_paywall_is_source_failure_only_on_download(tmp_path, local):
+    record = Record(*parse_url("https://medium.com/p/9f9e6005e9ed"))
+    raw = f'<link rel="canonical" href="{record.url}"><article><h1>T</h1>Body</article>'.encode()
+    preview = raw + b'<div class="paywall">Subscribe</div>'
+    jobs, before = publish_manual(tmp_path, record, raw)
+    html = Files(tmp_path).put(record.id, "preview", "html", preview) if local else None
+    jobs.enqueue(record.id, "refresh", html=html)
+
+    def reply(request):
+        return httpx.Response(200, headers={"content-type": "text/html"}, content=preview)
+
+    assert execute(tmp_path, jobs, offline if local else reply, now=200)
+    job = jobs.latest(record.id)
+    assert job.state == "failed" and "подписка" in job.error and job.html == html
+    assert job.source_failure is not local
+    after = Catalog(tmp_path).get(record.id)
+    assert after.checked_at == after.unavailable_since == (None if local else 200)
+    assert after.check_error == (None if local else job.error)
+    assert after.error == (job.error if local else None)
+    assert after.status == "saved" and after.html_origin == "manual"
+    assert after.html == before.html and after.md == before.md
+
+
+def test_restart_after_last_check_cannot_infer_source_failure(tmp_path):
+    jobs, before = publish_manual(tmp_path, Record(42, URL), PAGE)
+    jobs.enqueue(42, "refresh")
+    job = jobs.claim("interrupted", 200, 60)
+    for _ in range(worker.MAX_ATTEMPTS):
+        job = jobs.checkpoint(job, "download", 201, attempt=True)
+    jobs.record_check(job, 202, "HTTP 403", unavailable=True)
+    assert execute(tmp_path, jobs, offline, now=300)
+    failed = jobs.latest(42)
+    assert failed.state == "failed" and not failed.source_failure
+    after = Catalog(tmp_path).get(42)
+    assert after.check_error == "HTTP 403" and after.unavailable_since == 202
+    assert after.error == failed.error == "Исчерпаны попытки загрузки"
+    assert after.html == before.html and after.md == before.md
+
+
 def test_p06_retry_conversion(tmp_path, queue, monkeypatch):
     binary = tmp_path / "pandoc"
     binary.write_text("#!/bin/sh\nexit 9\n")
@@ -190,7 +283,7 @@ def test_p06_retry_conversion(tmp_path, queue, monkeypatch):
         assert execute(tmp_path, queue)
     failed = queue.latest(42)
     assert failed.state == "failed" and failed.stage == "convert" and "Pandoc" in failed.error
-    assert failed.html_origin == "auto"
+    assert not failed.source_failure and failed.html_origin == "auto"
     assert Files(tmp_path).open(failed.html.key) == PAGE
     queue.enqueue(42, "retry")
     assert execute(tmp_path, queue, offline, now=200)
@@ -232,6 +325,7 @@ def test_p06_failed_refresh(tmp_path, queue):
     latest = queue.latest(42)
     assert latest.state == "failed" and latest.attempts == 1 and "404" in latest.error
     after = Catalog(tmp_path).get(42)
+    assert latest.source_failure and after.error == latest.error
     assert after.status == "saved" and after.html == before.html and after.md == before.md
     assert Files(tmp_path).open(after.html.key) == PAGE and Files(tmp_path).open(after.md.key)
 
