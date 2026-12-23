@@ -4,6 +4,29 @@ from afterlink.adapters.catalog import Catalog
 from afterlink.ports import Record
 
 
+def test_text_zoom_reflows_without_clipping(server, library):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(
+            base_url=str(client.base_url), viewport={"width": 320, "height": 800}, has_touch=True
+        )
+        for path in (
+            "/",
+            "/catalog",
+            "/processing",
+            "/imports",
+            "/articles/1",
+            "/articles/1/read",
+            "/collection",
+            "/articles/999",
+        ):
+            page.goto(path)
+            page.evaluate("document.documentElement.style.fontSize = '200%'")
+            page.evaluate("document.querySelectorAll('details').forEach(el => el.open = true)")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), path
+            for link in page.locator(".top nav a").all():
+                expect(link).to_be_in_viewport(ratio=1)
+
+
 def test_grid_view_and_filter_options_survive_refresh(server, library, tmp_path):
     with server() as client, sync_playwright() as pw:
         page = pw.chromium.launch().new_page(base_url=str(client.base_url))
