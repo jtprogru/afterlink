@@ -58,7 +58,7 @@
         {% for key, label in dict(facets, site='Сайт').items() %}
           {% set current = params.get(key, '').strip().casefold() %}
           <div><label for="{{ key }}">{{ label }}</label>
-            <select id="{{ key }}" name="{{ key }}">
+            <select id="{{ key }}" name="{{ key }}" data-live>
               <option value="">Все</option>
               {% for name in options[key] %}
                 <option value="{{ name }}" {% if name.casefold() == current %}selected{% endif %}>{{ name }}</option>
@@ -99,7 +99,7 @@
         <p class="range hint">Показано {{ start + 1 }}–{{ start + articles|length }} из {{ total }}</p>
         {{ pager('top') }}
         <table class="catalog" aria-label="Статьи в каталоге">
-          <thead><tr><th>Статья</th><th>Автор</th><th>Публикация</th><th>Источник</th><th>Статус</th></tr></thead>
+          <thead><tr>{% for label in ('Статья', 'Автор', 'Публикация', 'Источник', 'Статус') %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
           <tbody>
             {% for item in articles %}
               {% set record = item.record %}

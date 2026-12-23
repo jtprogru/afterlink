@@ -4,6 +4,26 @@ from afterlink.adapters.catalog import Catalog
 from afterlink.ports import Record
 
 
+def test_grid_view_and_filter_options_survive_refresh(server, library, tmp_path):
+    with server() as client, sync_playwright() as pw:
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/catalog")
+        page.locator("#grid").check()
+        page.set_viewport_size({"width": 320, "height": 800})
+        page.reload()
+        expect(page.locator(".views :checked")).to_be_visible(timeout=1000)
+        expect(page.get_by_role("columnheader", name="Автор")).to_have_count(1)
+        page.locator("#search").fill("черновик")
+        Catalog(tmp_path).merge_batch(
+            [Record(99, "https://habr.com/ru/articles/99/", "Пример", "Новый автор")], "json"
+        )
+        page.locator("#sync").click()
+        expect(page.locator("#article-99")).to_be_visible()
+        expect(page.locator("#author option", has_text="Новый автор")).to_have_count(1)
+        expect(page.locator("#search")).to_have_value("черновик")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_live_dashboard_keeps_keyboard_focus_and_scroll(server, library, tmp_path):
     with server() as client, sync_playwright() as pw:
         catalog = Catalog(tmp_path)
