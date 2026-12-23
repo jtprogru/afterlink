@@ -25,10 +25,10 @@ function update(page, manual, filterUrl) {
   }
 
   // Keep the reviewed batch and its confirmation together, even if new articles arrive.
-  const recalculate = document.querySelector('#recalculate');
-  if (recalculate) {
-    recalculate.hidden = document.querySelector('[name=expected]')?.value ===
-                         page.querySelector('[name=expected]')?.value;
+  if (limit) {
+    previewChanged = document.querySelector('[name=expected]')?.value !==
+                     page.querySelector('[name=expected]')?.value;
+    checkLimit();
   }
   for (const region of regions) {
     const next = page.getElementById(region.id);
@@ -128,6 +128,19 @@ document.querySelector('#theme').addEventListener('submit', event => {
   document.documentElement.dataset.theme = theme;
   document.cookie = `theme=${theme}; Max-Age=31536000; Path=/; SameSite=Strict`;
 });
+
+const limit = document.querySelector('#limit');
+let previewChanged = false;
+function checkLimit() {
+  const edited = !limit.validity.valid || limit.value !== limit.defaultValue;
+  const start = document.querySelector('#start-batch');
+  if (start) start.hidden = edited;
+  document.querySelector('#recalculate').hidden = !edited && !previewChanged;
+}
+if (limit) {
+  limit.addEventListener('input', checkLimit);
+  window.addEventListener('pageshow', checkLimit);
+}
 
 document.querySelector('.schedule-form')?.addEventListener('input', () => {
   const recheck = document.querySelector('#recheck');

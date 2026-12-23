@@ -54,14 +54,14 @@
           {% set pauses = [0, preview.requests - 1]|max %}
           <p class="hint">Только обязательные паузы между запросами: {{ (4.2 * pauses)|round(1) }}–{{ 6 * pauses }} с.</p>
         {% endif %}
-        <form method="post" action="/processing/batches">
+        <form id="start-batch" method="post" action="/processing/batches">
           {{ token() }}
           <input type="hidden" name="limit" value="{{ preview.ids|length }}">
           <input type="hidden" name="expected" value="{{ preview.ids|join(',') }}">
           <button>{{ icon('play') }} Обработать ожидающие ({{ preview.ids|length }})</button>
         </form>
       {% endif %}
-      <p class="hint" id="recalculate" hidden>Данные изменились. Нажмите «Рассчитать», чтобы обновить состав партии.</p>
+      <p class="hint" id="recalculate" role="status" hidden>Данные изменились. Нажмите «Рассчитать», чтобы обновить состав партии.</p>
       <div id="retries" data-live>
         {% if preview.failed %}
           <form method="post" action="/processing/batches">
