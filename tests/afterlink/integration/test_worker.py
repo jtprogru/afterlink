@@ -520,7 +520,7 @@ def test_p06_retry_refresh(tmp_path, queue, monkeypatch):
     binary = tmp_path / "pandoc"
     binary.write_text("#!/bin/sh\nexit 9\n")
     binary.chmod(0o700)
-    newer = PAGE.replace(b"Body", b"Changed")
+    newer = PAGE.replace(b"Title", b"New title").replace(b"Body", b"Changed")
     with monkeypatch.context() as env:
         env.setenv("PATH", str(tmp_path))
 
@@ -530,11 +530,13 @@ def test_p06_retry_refresh(tmp_path, queue, monkeypatch):
         execute(tmp_path, queue, updated, now=200)
     failed = queue.latest(42)
     assert failed.state == "failed" and failed.html != original.html
+    assert Catalog(tmp_path).get(42).record.title == original.record.title == "Title"
     assert Catalog(tmp_path).get(42).html == original.html
     assert Catalog(tmp_path).get(42).md == original.md
     queue.enqueue(42, "retry")
     execute(tmp_path, queue, offline, now=300)
     current = Catalog(tmp_path).get(42)
+    assert current.record.title == "New title"
     assert current.html == failed.html and b"Changed" in Files(tmp_path).open(current.md.key)
     assert current.checked_at == 200 and current.check_error is None
 

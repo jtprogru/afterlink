@@ -252,15 +252,21 @@ class Jobs:
                 html_origin,
             )
             if html:
+                if details is not None and details.id != job.article_id:
+                    raise Conflict("Статья не соответствует заданию")
                 inserted = db.execute(
                     """UPDATE articles SET html=?,html_origin=?,status='html',updated_at=?
                     WHERE id=? AND html IS NULL AND md IS NULL""",
                     (data, html_origin, now, job.article_id),
                 )
-                if inserted.rowcount and details is not None:
-                    if details.id != job.article_id:
-                        raise Conflict("Статья не соответствует заданию")
-                    save_publication(db, details)
+                if details is not None:
+                    db.execute(
+                        """UPDATE articles SET title=? WHERE id=? AND html=?
+                        AND (title IS NULL OR title='')""",
+                        (details.title, job.article_id, data),
+                    )
+                    if inserted.rowcount:
+                        save_publication(db, details)
             return saved
 
     def finish_images(self, job: Job, now: float, warning: str | None) -> None:

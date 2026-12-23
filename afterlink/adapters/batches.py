@@ -46,6 +46,7 @@ class Preview:
     excluded: dict[str, int]
     requests: int
     seconds: float | None
+    titles: dict[int, str]
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ class Run:
 def _candidates(conn: sqlite3.Connection, after: int = 0) -> list[sqlite3.Row]:
     return conn.execute(
         f"""
-        SELECT articles.id, articles.seq, articles.html IS NULL AS needs_http,
+        SELECT articles.id, articles.seq, articles.title, articles.html IS NULL AS needs_http,
             retry.mode, retry.stage, retry.html, retry.html_origin,
             CASE WHEN j.state IN ('queued','running','retry_wait') THEN 'busy'
                  WHEN articles.status='check' THEN 'check'
@@ -199,6 +200,7 @@ class Batches:
             Counter(r["category"] for r in rows if r["category"] != "waiting"),
             sum(r["needs_http"] for r in waiting),
             avg * len(waiting) if avg else None,
+            {r["id"]: r["title"] for r in rows if r["title"]},
         )
 
     def start(

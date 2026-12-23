@@ -307,6 +307,29 @@ def test_processing_refresh_skips_unchanged_history(tmp_path):
         assert "На паузе" in client.get("/articles/22").text
 
 
+def test_processing_title_before_conversion_finishes(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        add(tmp_path, 22)
+        Batches(tmp_path).start()
+        jobs = Jobs(tmp_path)
+        job = jobs.claim("worker", 100, 30)
+        first = client.get("/processing")
+        assert BeautifulSoup(first.text, "html.parser").select_one("#job-1").text == "Статья №22"
+        html = Files(tmp_path).put(22, "test", "html", b"local")
+        title = "Про <HTML> и Markdown"
+        details = replace(Catalog(tmp_path).get(22).record, title=title)
+        jobs.checkpoint(job, "convert", 101, html=html, details=details)
+        changed = client.get("/processing", headers={"If-None-Match": first.headers["etag"]})
+        assert changed.status_code == 200
+        page = BeautifulSoup(changed.text, "html.parser")
+        assert page.select_one("#running-22").text == title
+        assert page.select_one("#batches #job-1").text == title
+        jobs.fail(job, "Pandoc", 102)
+        page = BeautifulSoup(client.get("/processing").text, "html.parser")
+        assert title in page.select_one("#retries label").text
+        assert page.select_one("#job-1").text == title
+
+
 def test_processing_page(tmp_path):
     client = TestClient(create_app(tmp_path), follow_redirects=False)
     add(tmp_path, 22, 23, 24)
