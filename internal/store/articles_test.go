@@ -92,6 +92,16 @@ func TestArticleIdentityConflict(t *testing.T) {
 	if _, err = s.Writer.Exec(`INSERT INTO articles(id,adapter,external_key,url,seq,origin,created_at,updated_at) VALUES(?,?,?,?,1,'manual',1,1)`, b.ArticleID(), a.Adapter, a.ExternalKey, a.URL); err != nil {
 		t.Fatal(err)
 	}
+	c, err := source.Resolve("https://habr.com/ru/articles/44/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if results, err := s.AddArticles(ctx, []source.Address{c, b}, 20); !errors.Is(err, ErrConflict) || results != nil {
+		t.Fatalf("expected batch conflict: %v %v", results, err)
+	}
+	if _, inserted, err := s.AddArticle(ctx, c, 21); err != nil || !inserted {
+		t.Fatalf("first insert was not rolled back: %v %v", inserted, err)
+	}
 	for _, addr := range []source.Address{a, b} {
 		if _, _, err = s.AddArticle(ctx, addr, 20); !errors.Is(err, ErrConflict) {
 			t.Errorf("expected conflict: %v", err)

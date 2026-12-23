@@ -17,17 +17,36 @@ func ArticleIdentity(a source.Address) string {
 
 // AddArticle saves a single manually chosen address without enqueuing work.
 func (s *Store) AddArticle(ctx context.Context, addr source.Address, now int64) (source.ArticleID, bool, error) {
-	var id source.ArticleID
-	var inserted bool
-	err := s.Write(ctx, func(tx *sql.Tx) error {
-		var err error
-		id, inserted, err = AddArticleTx(ctx, tx, addr, "manual", source.Metadata{}, now)
-		return err
-	})
+	results, err := s.AddArticles(ctx, []source.Address{addr}, now)
 	if err != nil {
 		return "", false, err
 	}
-	return id, inserted, nil
+	return results[0].ID, results[0].Inserted, nil
+}
+
+// ArticleAddition identifies the saved article and whether it was new.
+type ArticleAddition struct {
+	ID       source.ArticleID
+	Inserted bool
+}
+
+// AddArticles saves manual additions in input order in one transaction.
+func (s *Store) AddArticles(ctx context.Context, addresses []source.Address, now int64) ([]ArticleAddition, error) {
+	results := make([]ArticleAddition, len(addresses))
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		for i, addr := range addresses {
+			id, inserted, err := AddArticleTx(ctx, tx, addr, "manual", source.Metadata{}, now)
+			if err != nil {
+				return err
+			}
+			results[i] = ArticleAddition{ID: id, Inserted: inserted}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 // AddArticleTx joins both directions of a discovery/article race in the caller's write transaction.
