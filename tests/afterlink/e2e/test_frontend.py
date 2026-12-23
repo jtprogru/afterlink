@@ -4,6 +4,29 @@ from afterlink.adapters.catalog import Catalog
 from afterlink.ports import Record
 
 
+def test_live_dashboard_keeps_keyboard_focus_and_scroll(server, library, tmp_path):
+    with server() as client, sync_playwright() as pw:
+        catalog = Catalog(tmp_path)
+        catalog.merge_batch(
+            [
+                Record(i, f"https://habr.com/ru/articles/{i}/", published_at=f"{1970 + i}-01-01")
+                for i in range(10, 30)
+            ],
+            "json",
+        )
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/")
+        link = page.locator("#years .bar a:first-child").last
+        link.focus()
+        scroll = page.locator("#years .bars").evaluate("el => el.scrollTop")
+        assert scroll > 0
+        catalog.merge_batch([Record(30, "https://habr.com/ru/articles/30/")], "manual")
+        page.locator("#sync").evaluate("button => button.click()")
+        expect(page.locator("#count-total")).to_have_text("27")
+        expect(link).to_be_focused(timeout=1000)
+        assert page.locator("#years .bars").evaluate("el => el.scrollTop") == scroll
+
+
 def test_edited_limit_needs_new_preview(server, tmp_path):
     with server() as client, sync_playwright() as pw:
         Catalog(tmp_path).merge_batch(

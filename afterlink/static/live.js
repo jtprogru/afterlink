@@ -15,7 +15,10 @@ function schedule() {
 function update(page, manual, filterUrl) {
   const announcement = document.querySelector('[data-announce]')?.textContent;
   const worker = document.querySelector('#worker').textContent.trim();
-  const focused = document.activeElement.id;
+  const focused = document.activeElement;
+  const scope = focused.closest('[id]');
+  const years = document.querySelector('#years .bars');
+  const scroll = years?.scrollTop;
   const regions = [...document.querySelectorAll('[data-live]')];
   if (regions.some(region => !page.getElementById(region.id))) throw Error('Incomplete page');
   if (filterUrl) {
@@ -44,8 +47,15 @@ function update(page, manual, filterUrl) {
     if (!region.isEqualNode(next)) region.replaceWith(next);
   }
   document.title = page.title;
-  if (focused && document.activeElement === document.body) {
-    document.getElementById(focused)?.focus({ preventScroll: true });
+  if (scroll && !years.isConnected) document.querySelector('#years .bars')?.scrollTo(0, scroll);
+  if (!focused.isConnected && document.activeElement === document.body) {
+    let target = focused.id ? document.getElementById(focused.id) : null;
+    if (!focused.id && focused.matches('a[href]') && scope) {
+      const links = document.getElementById(scope.id)?.querySelectorAll('a[href]') || [];
+      target = [...links].find(link => link.href === focused.href &&
+        link.hasAttribute('aria-label') === focused.hasAttribute('aria-label'));
+    }
+    target?.focus({ preventScroll: true });
   }
   const status = document.querySelector('[data-announce]')?.textContent;
   notice.className = 'sr';

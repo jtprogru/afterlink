@@ -1,7 +1,7 @@
 <section class="panel" id="suggestion"{% if suggestion %} data-suggestion="{{ suggestion.id }}"{% endif %}>
   <h2>Что почитать?</h2>
   {% if suggestion %}
-    <h3><a href="/articles/{{ suggestion.id }}">{{ suggestion.title or 'Статья №' ~ suggestion.id }}</a></h3>
+    <h3 data-announce><a href="/articles/{{ suggestion.id }}">{{ suggestion.title or 'Статья №' ~ suggestion.id }}</a></h3>
     <p class="hint">{{ [suggestion.author, suggestion_date.year if suggestion_date, suggestion_topics|join(' · '), suggestion.complexity]|select|join(' · ') }}</p>
     <div class="row">
       <a class="button" href="/articles/{{ suggestion.id }}/read">{{ icon('book') }} Читать</a>
@@ -9,7 +9,7 @@
       <a href="/collection?first={{ suggestion.id }}">Подборка →</a>
     </div>
   {% else %}
-    <p>Пока нет готовых статей.</p>
+    <p data-announce>Пока нет готовых статей.</p>
     <a href="/processing">К обработке →</a>
   {% endif %}
 </section>

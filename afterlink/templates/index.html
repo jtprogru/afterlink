@@ -4,7 +4,7 @@
 {% macro page_url(n) -%}/catalog?{{ dict(page_context, page=n)|urlencode }}#articles{%- endmacro %}
 {% macro pager(position) %}
   {% if pages > 1 %}
-    <nav class="pager" aria-label="Страницы каталога {{ 'сверху' if position == 'top' else 'снизу' }}">
+    <nav class="pager" id="pager-{{ position }}" aria-label="Страницы каталога {{ 'сверху' if position == 'top' else 'снизу' }}">
       {% if page > 1 %}<a rel="prev" href="{{ page_url(page - 1) }}" aria-label="Предыдущая страница">{{ icon('back') }}</a>{% endif %}
       {% for n in numbers %}
         {% if not loop.first and n > loop.previtem + 1 %}<span aria-hidden="true">…</span>{% endif %}
@@ -18,7 +18,7 @@
         {% endfor %}
         <label for="page-{{ position }}">Страница</label>
         <input id="page-{{ position }}" type="number" name="page" min="1" max="{{ pages }}" placeholder="{{ page }}" required>
-        <span>из {{ pages }}</span><button class="secondary">{{ icon('next') }} Перейти</button>
+        <span>из {{ pages }}</span><button id="jump-{{ position }}" class="secondary">{{ icon('next') }} Перейти</button>
       </form>
     </nav>
   {% endif %}
