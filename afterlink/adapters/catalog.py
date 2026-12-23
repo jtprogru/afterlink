@@ -175,12 +175,13 @@ class Catalog:
         with connect(self.root, write=True) as conn:
             for item in articles:
                 result = conn.execute(
-                    """UPDATE articles SET status=?, html=?, md=?, error=?, updated_at=?
+                    """UPDATE articles SET status=?,html=?,html_origin=?,md=?,error=?,updated_at=?
                     WHERE id=? AND status='waiting' AND html IS NULL
                     AND md IS NULL AND error IS NULL""",
                     (
                         item.status,
                         json.dumps(asdict(item.html)) if item.html else None,
+                        item.html_origin if item.html else None,
                         json.dumps(asdict(item.md)) if item.md else None,
                         item.error,
                         time.time(),

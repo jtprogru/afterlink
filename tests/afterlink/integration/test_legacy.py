@@ -158,6 +158,8 @@ def test_transfer(tmp_path: Path) -> None:
     catalog = Catalog(target)
     saved, partial, mismatch, failed, waiting = catalog.list_page(1)
     assert saved.status == "saved" and saved.html and saved.md
+    assert all(a.html_origin == "legacy" for a in (saved, partial, mismatch, failed))
+    assert waiting.html_origin is None
     assert Files(target).open(saved.html.key) == b"abc"
     assert Files(target).open(saved.md.key) == b"md"
     assert partial.status == "html" and partial.html and not partial.md

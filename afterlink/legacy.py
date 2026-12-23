@@ -166,6 +166,7 @@ def _transfer(
                         status=item.status,
                         error=item.error,
                         html=_copy(files, n, "html", item.html),
+                        html_origin="legacy" if item.html else None,
                         md=_copy(files, n, "md", item.md),
                     )
                 )
