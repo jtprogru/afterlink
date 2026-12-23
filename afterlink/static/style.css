@@ -25,7 +25,7 @@
 :root[data-theme=light] { color-scheme: light; }
 :root[data-theme=dark] { color-scheme: dark; }
 @media (pointer: coarse) {
-  :root { --control-height: 2.75rem; }
+  :root { --control-height: 3rem; }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -98,7 +98,7 @@ label { font-weight: 550; }
 label:has(input[type=checkbox]) { cursor: pointer; min-height: 1.5rem; }
 input[type=number] { width: 7rem; }
 input[type=checkbox] { width: 1.1rem; height: 1.1rem; min-height: 0; vertical-align: middle; }
-input[aria-invalid] { border-color: var(--danger); }
+input[aria-invalid=true], input:user-invalid { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
 button, .button, input::file-selector-button, select, summary { cursor: pointer; }
 button, .button, input::file-selector-button {
   display: inline-flex;
@@ -112,7 +112,6 @@ button, .button, input::file-selector-button {
   color: light-dark(white, #281c17);
   background: var(--orange);
   border-color: transparent;
-  transition: background-color .15s, border-color .15s;
 }
 button:hover, .button:hover { background: var(--accent); }
 button:active, .button:active { transform: translateY(1px); }
@@ -167,7 +166,8 @@ button:active, .button:active { transform: translateY(1px); }
 .bar meter { width: 100%; min-width: 0; }
 .bar meter::-webkit-meter-bar { background: var(--line); border: none; }
 .bar meter::-webkit-meter-optimum-value { background: var(--orange); border-radius: 1rem; }
-#years .bars { max-height: 11.4rem; overflow: auto; }
+#years .bars { max-height: 11.4rem; overflow: auto; padding-inline: .35rem; scroll-padding-block: .4rem; }
+#archive .row a { min-block-size: 1.5rem; }
 #years .bar { grid-template-columns: 3em 1fr 3em 3em; }
 .rank { display: flex; justify-content: space-between; gap: .5rem; line-height: 1.8; }
 #labels .ranks { display: flex; flex-wrap: wrap; gap: .35rem; }
@@ -221,6 +221,9 @@ button:active, .button:active { transform: translateY(1px); }
 }
 #filters :is(select, input[type=search]) { width: 100%; }
 #filters .row { grid-column: 1 / -1; }
+#filters label:has(input), #retries label { display: flex; align-items: center; gap: .45rem; }
+#filters input[type=checkbox], #retries input[type=checkbox] { flex: none; margin: 0; }
+#retries label { width: 100%; }
 #filters label { display: inline-block; margin-bottom: .15rem; }
 #filters button { margin-left: auto; }
 #filters label:has(:checked) { color: var(--accent); }
@@ -445,7 +448,15 @@ summary + .job-list { margin-block-start: .75rem; }
   .refresh label, .jump label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .stats div { padding-inline: .38rem; }
   .stats dt { font-size: .75rem; }
-
+}
+@media (pointer: coarse) {
+  .views label, .pager a, a.read-link, label:has(input[type=checkbox]) { min-height: var(--control-height); }
+  .views label, .pager a { min-width: var(--control-height); }
+  .refresh select, .jump input, .upload input, #filters select, .url-field input { font-size: 1rem; }
+}
+@media (forced-colors: active) {
+  .views label:has(:checked), .top [aria-current], #metrics div:is(.included, :has([aria-current])) { outline: 2px solid Highlight; outline-offset: -2px; }
+  :focus-visible, .views label:has(:focus-visible), #metrics a:focus-visible::after { outline-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

@@ -51,6 +51,7 @@
 <html lang="ru" data-theme="{{ theme }}">
   <head>
     <meta charset="utf-8">
+    <meta name="color-scheme" content="{{ 'light dark' if theme == 'auto' else theme }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page_title }} · Afterlink</title>
     <link rel="icon" href="/favicon.ico">
@@ -113,7 +114,7 @@
         {% if live %}
           <div class="refresh" hidden>
             <label for="interval">Авто<span class="long">обновление</span></label>
-            <select id="interval">
+            <select id="interval" aria-label="Автообновление">
               <option value="5">5 с</option><option value="15">15 с</option>
               <option value="30">30 с</option><option value="60">1 мин</option>
               <option value="0">Выкл.</option>
