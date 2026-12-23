@@ -64,7 +64,7 @@ def test_old_library_requires_explicit_choice(tmp_path, both):
         assert "data/habr_web" in result.stderr and "data/afterlink" in result.stderr
         assert tree(tmp_path) == before
     result = run(tmp_path, "afterlink-db-status", f"AFTERLINK_DATA_DIR={old}")
-    assert result.returncode == 0 and "Версия схемы: 3" in result.stdout
+    assert result.returncode == 0 and "Версия схемы: 4" in result.stdout
     assert tree(tmp_path) == before
 
 
@@ -89,7 +89,7 @@ def test_new_library(tmp_path, explicit, empty):
     assert result.returncode == 0 and "Версия схемы: 0" in result.stdout
     assert tree(tmp_path) == before
     result = run(tmp_path, "afterlink-migrate", **env)
-    assert result.returncode == 0 and "Версия схемы: 3" in result.stdout, result.stderr
+    assert result.returncode == 0 and "Версия схемы: 4" in result.stdout, result.stderr
     assert (root / "db.sqlite3").stat().st_size
 
 

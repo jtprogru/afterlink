@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -43,6 +43,9 @@ class Artifact:
     sha256: str
 
 
+HTMLOrigin = Literal["auto", "manual", "legacy"]
+
+
 @dataclass(frozen=True)
 class Article:
     record: Record
@@ -57,6 +60,16 @@ class Article:
     checked_at: float | None = None
     unavailable_since: float | None = None
     check_error: str | None = None
+    html_origin: HTMLOrigin | None = None
+
+    @property
+    def manual_saved(self) -> bool:
+        return (
+            self.status == "saved"
+            and self.html_origin == "manual"
+            and self.html is not None
+            and self.md is not None
+        )
 
     @property
     def readable(self) -> bool:
@@ -108,6 +121,17 @@ class Job:
     error: str | None = None
     batch_id: int | None = None
     updated_at: float = 0.0
+    html_origin: HTMLOrigin | None = None
+    source_failure: bool = False
+
+    @property
+    def source_only(self) -> bool:
+        return (
+            self.state == "failed"
+            and self.mode == "refresh"
+            and self.source_failure
+            and self.html is None
+        )
 
 
 class JobStore(Protocol):

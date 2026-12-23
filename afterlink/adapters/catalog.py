@@ -44,6 +44,7 @@ def read_article(row: sqlite3.Row) -> Article:
             extra.get("checked_at"),
             extra.get("unavailable_since"),
             extra.get("check_error"),
+            extra.get("html_origin"),
         )
     except (TypeError, ValueError) as exc:
         raise StorageError("Ошибка в данных статьи") from exc

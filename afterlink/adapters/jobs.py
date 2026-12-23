@@ -57,6 +57,7 @@ def _dump(artifact: Artifact | None) -> str | None:
 def _job(row: sqlite3.Row) -> Job:
     fields = dict(row)
     del fields["owner"]
+    fields["source_failure"] = bool(fields["source_failure"])
     if row["html"] is not None:
         try:
             fields["html"] = Artifact(**json.loads(row["html"]))

@@ -69,7 +69,15 @@ ALTER TABLE articles ADD COLUMN checked_at REAL;
 ALTER TABLE articles ADD COLUMN unavailable_since REAL;
 ALTER TABLE articles ADD COLUMN check_error TEXT;
 """
-VERSION = 3
+HTML_ORIGINS = """
+ALTER TABLE articles ADD COLUMN html_origin TEXT CHECK(html_origin IN ('auto','manual','legacy'));
+ALTER TABLE jobs ADD COLUMN html_origin TEXT CHECK(html_origin IN ('auto','manual','legacy'));
+ALTER TABLE archive_versions ADD COLUMN html_origin TEXT
+    CHECK(html_origin IN ('auto','manual','legacy'));
+ALTER TABLE jobs ADD COLUMN source_failure INTEGER NOT NULL DEFAULT 0
+    CHECK(source_failure IN (0,1));
+"""
+VERSION = 4
 
 
 def _queue_schema() -> str:
@@ -91,6 +99,8 @@ def _version(conn: sqlite3.Connection) -> int:
             reference.executescript(_queue_schema())
         if version >= 3:
             reference.executescript(PUBLICATIONS)
+        if version >= 4:
+            reference.executescript(HTML_ORIGINS)
         if not 0 <= version <= VERSION or _schema(conn) != _schema(reference):
             raise StorageError(
                 f"Неизвестная схема (версия {version}). Проверьте make afterlink-migrate"
@@ -126,8 +136,12 @@ def _backup(root: Path, version: int) -> Path:
         with connect(stage) as copy:
             for row in copy.execute("SELECT * FROM articles"):
                 article = read_article(row)
+                if row["html"] is not None and article.html is None:
+                    raise StorageError(f"Ошибка в данных HTML статьи №{article.record.id}")
                 for artifact in (article.html, article.md):
-                    if artifact and files.inspect(artifact.key) != artifact:
+                    if artifact and (
+                        not isinstance(artifact.key, str) or files.inspect(artifact.key) != artifact
+                    ):
                         raise StorageError(f"Повреждён файл статьи №{article.record.id}")
         return stage.rename(backups / f"v{version}-{stage.name}")
 
@@ -174,13 +188,21 @@ def _prepare(root: Path, *, create: bool, migrate: bool) -> None:
                 conn.executescript(ARTICLES)
             if version < 2:
                 conn.executescript(_queue_schema())
-            conn.executescript(PUBLICATIONS)
-            if version:
-                from .catalog import backfill_publications
-                from .files import Files
+            if version < 3:
+                conn.executescript(PUBLICATIONS)
+                if version:
+                    from .catalog import backfill_publications
+                    from .files import Files
 
-                backfill_publications(conn, Files(root))
+                    backfill_publications(conn, Files(root))
+            conn.executescript(HTML_ORIGINS)
+            if version:
+                from .backfill import backfill_html_origins
+
+                summary = backfill_html_origins(conn)
             conn.execute(f"PRAGMA user_version = {VERSION}")
+        if version:
+            print(summary)
     except OSError as exc:
         raise StorageError("Ошибка доступа к каталогу. Проверьте make afterlink-migrate") from exc
 
@@ -197,9 +219,10 @@ def main() -> None:
         if _has_database(root):
             with connect(root) as conn:
                 version = _version(conn)
-        step = (
-            "обновлений нет" if version == VERSION else f"{version} → {VERSION}: метаданные статей"
-        )
+        step = "обновлений нет"
+        if version != VERSION:
+            metadata = "метаданные статей, " if version < 3 else ""
+            step = f"{version} → {VERSION}: {metadata}происхождение HTML"
         print(f"Версия схемы: {version}; {step}")
     except StorageError as exc:
         sys.exit(str(exc))
