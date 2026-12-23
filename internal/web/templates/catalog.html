@@ -1,0 +1,140 @@
+{{define "pager"}}
+{{if gt .Pages 1}}
+  <nav class="pager" id="pager-{{.Position}}" aria-label="Страницы каталога {{if eq .Position "top"}}сверху{{else}}снизу{{end}}">
+    {{if .Prev}}<a rel="prev" href="{{.Link "page" (printf "%d" .Prev)}}" aria-label="Предыдущая страница">{{template "icon" "m15 6-6 6 6 6"}}</a>{{end}}
+    {{range .Numbers}}
+      {{if not .}}<span aria-hidden="true">…</span>
+      {{else if eq . $.Page}}<span aria-current="page">{{.}}</span>
+      {{else}}<a href="{{$.Link "page" (printf "%d" .)}}" aria-label="Страница {{.}}" {{if and (ne . 1) (ne . $.Pages) (ne . $.Prev) (ne . $.Next)}}class="extra-page"{{end}}>{{.}}</a>{{end}}
+    {{end}}
+    {{if .Next}}<a rel="next" href="{{.Link "page" (printf "%d" .Next)}}" aria-label="Следующая страница">{{template "icon" "m9 6 6 6-6 6"}}</a>{{end}}
+    <form class="jump" action="/catalog#articles" method="get" aria-label="Перейти на страницу">
+      {{range $k,$v := .Values}}<input type="hidden" name="{{$k}}" value="{{index $v 0}}">{{end}}
+      <label for="page-{{.Position}}">Страница</label>
+      <input id="page-{{.Position}}" type="number" name="page" min="1" max="{{.Pages}}" placeholder="{{.Page}}" required>
+      <span>из {{.Pages}}</span><button type="submit" id="jump-{{.Position}}" class="secondary">Перейти</button>
+    </form>
+  </nav>
+{{end}}
+{{end}}
+{{define "content"}}
+{{with .Data}}
+  <div class="heading">
+    <h1>Каталог</h1>
+    <a class="signal" href="/processing"><span id="worker" data-live data-announce {{if .Online}}class="online"{{end}} title="Последний сигнал: {{with .Heartbeat}}{{date .}}{{else}}нет данных{{end}}">{{if .Online}}Обработчик активен{{else}}Нет сигнала обработчика{{end}}</span></a>
+  </div>
+  <details class="add" id="add">
+    <summary class="button secondary">{{template "icon" "M5 12h14M12 5v14"}} Добавить статью</summary>
+    <form method="post" action="/articles" class="link-form" aria-labelledby="url-label">
+      {{template "csrf" $}}
+      <label id="url-label" for="url">Ссылка на статью</label>
+      <div class="url-field">{{template "icon" "M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"}}
+        <input id="url" name="url" type="url" placeholder="https://…" required autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="none" aria-describedby="link-help">
+      </div>
+      <button type="submit">Добавить</button>
+    </form>
+    <p class="hint" id="link-help">{{join .Domains " · "}}. Сохранится только ссылка. При включённом расписании её может подобрать следующая партия.</p>
+  </details>
+  <h2 class="quick-heading">Фильтр по статусу{{if or (gt (len .Applied) 1) (and .Filtered (eq .Status "total"))}} <span class="hint">· с учётом других условий</span>{{end}}</h2>
+  <dl id="metrics" data-live class="stats quick-filters">
+    {{range .Statuses}}
+      <div class="{{.}}{{if and $.Data.Included (or (eq . "check") (eq . "errors"))}} included{{end}}">
+        <dt><a id="metric-{{.}}" href="{{$.Data.Link "status" .}}" aria-describedby="count-{{.}}" {{if eq . $.Data.Current}}aria-current="true"{{end}}>{{index $.Data.Labels .}}</a></dt>
+        <dd id="count-{{.}}">{{index $.Data.Counts .}}</dd>
+      </div>
+    {{end}}
+  </dl>
+  <section class="surface library" id="articles">
+    <div class="toolbar">
+      <h2>Статьи</h2>
+      <a href="/search">По тексту</a>
+      <div class="views" role="group" aria-label="Вид каталога">
+        <label for="list" title="Список"><input type="radio" name="view" value="list" id="list" checked>{{template "icon" "M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1"}}<span class="sr">Список</span></label>
+        <label for="compact"><input type="radio" name="view" value="compact" id="compact">{{template "icon" "M3 4h18M3 8h18M3 12h18M3 16h18M3 20h18"}} Компактно</label>
+        <label for="grid"><input type="radio" name="view" value="grid" id="grid">{{template "icon" "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"}} Карточки</label>
+      </div>
+      <div id="applied" data-live class="row active-filters" {{if not .Filtered}}hidden{{end}}>
+        <strong>Найдено {{.Total}} из {{.CatalogTotal}}</strong>
+        {{range .Applied}}<a href="{{.Value}}" aria-label="Снять: {{.Label}}">{{.Label}}{{if eq .Label "Нужны действия"}} (ошибки или проверка){{end}} ×</a>{{end}}
+        <a href="/catalog#articles">Сбросить</a>
+      </div>
+      <form id="filters" method="get" action="/catalog#articles" role="search" aria-label="Фильтры каталога">
+        <div><label for="search">Поиск</label>
+          <input type="search" name="q" id="search" value="{{.Values.Get "q"}}" placeholder="Название или автор" spellcheck="false" autocapitalize="none" autocorrect="off">
+        </div>
+        {{range .Fields}}
+          <div><label for="{{.Key}}">{{.Label}}</label>
+            <select id="{{.Key}}" name="{{.Key}}" data-live>
+              <option value="">Все</option>
+              {{$current := .Current}}
+              {{range .Options}}<option value="{{.Value}}" {{if eq .Value $current}}selected{{end}}>{{.Label}}</option>{{end}}
+            </select>
+          </div>
+        {{end}}
+        <div><label for="status">Статус</label>
+          <select id="status" name="status">
+            {{range .Statuses}}<option value="{{.}}" {{if eq $.Data.Status .}}selected{{end}}>{{index $.Data.Labels .}}</option>{{end}}
+          </select>
+        </div>
+        <div><label for="sort">Сортировка</label>
+          <select id="sort" name="sort">
+            <option value="added" {{if eq .Sort "added"}}selected{{end}}>По добавлению</option>
+            <option value="published" {{if eq .Sort "published"}}selected{{end}}>По публикации</option>
+            <option value="title" {{if eq .Sort "title"}}selected{{end}}>По названию</option>
+          </select>
+        </div>
+        <div><label for="size">На странице</label>
+          <select id="size" name="size">
+            {{range .Sizes}}<option value="{{.}}" {{if eq $.Data.Size .}}selected{{end}}>{{.}}</option>{{end}}
+          </select>
+        </div>
+        <div class="row">
+          {{range .Flags}}<label for="{{.}}"><input type="checkbox" id="{{.}}" name="{{.}}" value="1" {{if $.Data.Values.Has .}}checked{{end}}> {{index $.Data.Labels .}}</label>{{end}}
+          <button type="submit">{{template "icon" "M3 5h18l-7 8v5l-4 2v-7z"}} Применить</button>
+        </div>
+      </form>
+    </div>
+    <div id="collection" data-live>
+      {{if .Items}}
+        <p class="range hint" data-announce>Показано {{.Start}}–{{.End}} из {{.Total}}</p>
+        {{template "pager" (.Pager "top")}}
+        <table class="catalog" aria-label="Статьи в каталоге">
+          <thead><tr><th scope="col">Статья</th><th scope="col">Автор</th><th scope="col">Публикация</th><th scope="col">Источник</th><th scope="col">Статус</th></tr></thead>
+          <tbody>
+            {{range .Items}}
+              <tr>
+                <td>
+                  <a id="article-{{.ID}}" href="{{withReturn (articleURL .ID) $.Return}}">{{.Name}}</a>
+                  <small>{{if .Title}}№{{.Seq}} · {{end}}{{with .Types}}{{join . " · "}} · {{end}}Сложность: {{complexity .Complexity}}</small>
+                </td>
+                <td>{{or .Author "—"}}</td><td>{{or .Date "—"}}</td>
+                <td>{{.Adapter}}<small>{{if eq .Origin "inbox"}}Выбрано из входящих{{else}}Вручную{{end}}</small>
+                  {{range .Subscriptions}}<small>{{.Name}} · №{{.ID}}</small>{{end}}
+                </td>
+                <td>
+                  {{with .Active}}<span class="badge {{.}}">{{index $.Data.States .}}</span>{{end}}
+                  {{if or (not .Active) (ne .Status "waiting")}}<span class="badge {{.Status}}">{{index $.Data.States .Status}}</span>{{end}}
+                  {{if .Manual}}<span class="badge manual">Из браузера</span>{{end}}
+                  {{if .HasError}}<span class="badge failed">{{if and .Unavailable (not .Manual)}}Оригинал недоступен{{else}}Ошибка{{end}}</span>{{end}}
+                  {{if .Readable}}<a class="button secondary read-link" id="read-{{.ID}}" href="{{withReturn (printf "%s/read" (articleURL .ID)) $.Return}}" aria-label="Читать: {{.Name}}">{{template "icon" "M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z"}} Читать</a>{{end}}
+                  {{template "icon" "m9 6 6 6-6 6"}}
+                </td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+        {{template "pager" (.Pager "bottom")}}
+      {{else if .Filtered}}
+        <div class="empty">
+          <h3 data-announce>{{if and (eq (len .Applied) 1) (ne .Status "total")}}Нет статей с таким статусом{{else}}Нет статей по заданным условиям{{end}}</h3>
+          <a class="button secondary" href="/catalog?size={{.Size}}#articles">Показать все статьи</a>
+        </div>
+      {{else}}
+        <div class="empty"><h3 data-announce>В каталоге пока нет статей.</h3>
+          <p>Раскройте «Добавить статью» выше или выберите ссылку в разделе <a href="/inbox">Найдено</a>.</p>
+        </div>
+      {{end}}
+    </div>
+  </section>
+{{end}}
+{{end}}

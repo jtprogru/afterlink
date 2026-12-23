@@ -1,0 +1,14 @@
+{{define "content"}}
+  <h1 class="heading">Подборка</h1>
+  <section id="collection" class="panel">
+    {{if .Data}}<a class="button secondary" href="/collection">Перемешать</a>{{end}}
+    {{range .Data}}
+      <p class="row">
+        <a href="{{withReturn (articleURL .ID) $.Return}}">{{.Name}}</a>
+        <a class="button" href="{{withReturn (printf "%s/read" (articleURL .ID)) $.Return}}" aria-label="Читать: {{.Name}}">{{template "icon" "M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z"}} Читать</a>
+      </p>
+    {{else}}
+      <p>Пока нет готовых статей.</p><a href="/processing">К обработке →</a>
+    {{end}}
+  </section>
+{{end}}

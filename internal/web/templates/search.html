@@ -1,0 +1,82 @@
+{{define "content"}}
+{{with .Data}}
+  <div class="heading">
+    <h1 id="search-title">По тексту</h1>
+    <a href="/catalog">По названию и автору</a>
+  </div>
+  <p>Поиск только по текущим локальным копиям с Markdown. Ссылки из каталога и находки без текста сюда не попадают.</p>
+  {{if .Completed}}<p class="hint">Последний полный проход: {{date .Completed}} · Проверено {{.Verified}} из {{.Total}} · Сейчас в индексе: {{.Documents}}</p>{{end}}
+  <search class="panel">
+    {{if .Invalid}}<p role="alert" tabindex="-1" autofocus>Проверьте запрос и фильтры. Укажите до 16 слов или фраз и до 512 символов. Закройте кавычки и проверьте порядок дат.</p>{{end}}
+    <p id="search-help">Все слова должны встретиться в одной статье. Для точной фразы используйте прямые кавычки: <samp>"свежесть данных"</samp>.</p>
+    <form method="get" action="/search" id="filters" aria-labelledby="search-title">
+      <div class="row">
+        <label for="q">Слова или фраза</label>
+        <input type="search" id="q" name="q" value="{{.Query.Get "q"}}" placeholder='"свежесть данных"' aria-describedby="search-help search-history" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search">
+      </div>
+      <div>
+        <label for="site">Сайт</label>
+        <select id="site" name="site">
+          <option value="">Все сайты</option>
+          {{range .Sites}}<option {{if eq . ($.Data.Query.Get "site")}}selected{{end}}>{{.}}</option>{{end}}
+        </select>
+      </div>
+      <div><label for="author">Автор</label> <input id="author" name="author" value="{{.Query.Get "author"}}"></div>
+      <div><label for="published_from">Опубликовано с</label> <input type="date" id="published_from" name="published_from" value="{{.Query.Get "published_from"}}"></div>
+      <div><label for="published_to">По день включительно</label> <input type="date" id="published_to" name="published_to" value="{{.Query.Get "published_to"}}"></div>
+      <div>
+        <label for="subscription_id">Подписка</label>
+        <select id="subscription_id" name="subscription_id">
+          <option value="">Все подписки и ручные добавления</option>
+          {{range .Subscriptions}}<option value="{{.ID}}" {{if eq (print .ID) ($.Data.Query.Get "subscription_id")}}selected{{end}}>{{.Name}} · №{{.ID}}</option>{{end}}
+        </select>
+      </div>
+      <div>
+        <label for="size">На странице</label>
+        <select id="size" name="size">
+          <option {{if eq .Size 10}}selected{{end}}>10</option>
+          <option {{if eq .Size 25}}selected{{end}}>25</option>
+          <option {{if eq .Size 50}}selected{{end}}>50</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="hint" id="search-history">Запрос и фильтры могут остаться в истории браузера.</span>
+        <a href="/search">Сбросить</a>
+        <button type="submit">Найти</button>
+      </div>
+    </form>
+  </search>
+  {{if .Problem}}
+    <p>Поиск: {{.Problem}}. Проверьте состояние: <code>afterlink search status --data-dir DIR</code>. Для сборки: <code>afterlink search rebuild --data-dir DIR</code>.</p>
+  {{else if not .Invalid}}
+    {{if .Partial}}<p role="alert">Часть текстов пропущена: не удалось подтвердить актуальность или целостность. Повторите проверку: <code>afterlink search update --data-dir DIR</code>.</p>{{end}}
+    {{if .Incomplete}}<p role="alert">Проверка не завершена. Уточните запрос, чтобы сократить число совпадений.</p>{{end}}
+    {{if .Changed}}<p>Индекс или условия изменились. Повторите поиск с первой страницы.</p>
+    {{else if and (not .Documents) (not .Incomplete)}}<p>В индексе пока нет пригодных текстов. Сохраните локальную копию статьи и выполните <code>afterlink search update --data-dir DIR</code>.</p>
+    {{else if .Empty}}<p>Введите слова или фразу для поиска.</p>
+    {{else if and (not .Hits) (not .Incomplete) (not .Partial)}}<p>Подтверждённых совпадений на этой странице нет.</p>{{end}}
+    {{range .Hits}}
+      <article class="panel" aria-labelledby="hit-{{.ID}}">
+        <h2 id="hit-{{.ID}}">{{or .Title "Без названия"}}</h2>
+        <p class="metadata">{{with .Author}}{{.}} · {{end}}{{.Site}} · Опубликовано: {{or .PublishedAt "неизвестно"}} · Версия {{.SnapshotID}}</p>
+        {{with .Origins}}<p class="hint">Подписки: {{.}}</p>{{end}}
+        {{if .BlockNo}}
+          {{with .Section}}<h3>{{.}}</h3>{{end}}
+          <p>{{range .Excerpt}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</p>
+        {{else}}<p>Совпадение только в названии</p>{{end}}
+        <div class="row">
+          {{if .BlockNo}}<a href="{{withReturn (printf "/search/%s/%d/blocks/%d?version=%s" .ID .SnapshotID .BlockNo $.Data.Version) $.Return}}">Проверить фрагмент</a>{{end}}
+          <a href="{{withReturn (printf "/articles/%s/read?snapshot_id=%d" .ID .SnapshotID) $.Return}}">Читать локально</a>
+          <a href="{{withReturn (printf "/articles/%s?snapshot_id=%d" .ID .SnapshotID) $.Return}}">Карточка</a>
+          <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">Оригинал ↗</a>
+        </div>
+      </article>
+    {{end}}
+    {{if or .Previous .Next}}<nav aria-label="Страницы результатов">
+      {{with .Previous}}<a rel="prev" href="{{.}}">Назад</a>{{end}}
+      <span>Страница {{.Page}}</span>
+      {{with .Next}}<a rel="next" href="{{.}}">Далее</a>{{end}}
+    </nav>{{end}}
+  {{end}}
+{{end}}
+{{end}}

@@ -1,0 +1,30 @@
+{{define "downloadIcon"}}{{template "icon" "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"}}{{end}}
+{{define "content"}}
+{{with .Data}}
+  <div class="heading">
+    <a id="back" href="{{.CardURL}}">← К карточке статьи</a>
+    <a href="{{.CardURL}}#history">К истории версий</a>
+  </div>
+  <article>
+    <h1>{{$.Title}}</h1>
+    <div class="metadata row">
+      <span class="badge saved">Локальная копия</span>
+      <span>Версия №{{.ID}} · {{date .CreatedAt}}</span>
+      {{with .Meta.Author}}<span>{{.}}</span>{{end}}
+      {{with .Meta.PublishedAt}}<time datetime="{{.}}">{{.}}</time>{{end}}
+      {{with .Meta.Hubs}}<span>{{join . " · "}}</span>{{end}}
+      <span>Сложность: {{complexity .Meta.Complexity}}</span>
+      {{with .Meta.Labels}}<span>{{join . " · "}}</span>{{end}}
+    </div>
+    <div class="panel reader">
+      <div class="prose">{{.Content}}</div>
+      <footer class="row">
+        <a class="button secondary" href="{{.Prefix}}/files/html" download>{{template "downloadIcon"}} Скачать HTML</a>
+        {{if .MD.ID}}<a class="button secondary" href="{{.Prefix}}/files/md" download>{{template "downloadIcon"}} Скачать Markdown</a>{{end}}
+        <a href="{{.Original}}" target="_blank" rel="noopener noreferrer">Оригинал ↗</a>
+        <small>Вне Afterlink скачанные файлы могут обращаться в сеть.</small>
+      </footer>
+    </div>
+  </article>
+{{end}}
+{{end}}

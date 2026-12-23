@@ -1,0 +1,131 @@
+{{define "downloadIcon"}}{{template "icon" "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"}}{{end}}
+{{define "origin"}}{{if eq . "manual"}}Из браузера{{else if eq . "auto"}}С сайта{{else}}Происхождение неизвестно{{end}}{{end}}
+{{define "articleFields"}}
+  {{template "csrf" .}}{{template "return" .}}
+  {{with .Data.Expected}}<input type="hidden" name="snapshot_id" value="{{.}}">{{end}}
+{{end}}
+{{define "content"}}
+{{with .Data}}
+  <p><a id="back" href="{{or $.Back "/catalog"}}">← {{.BackLabel}}</a></p>
+  <div id="article" data-live>
+    <h1>{{$.Title}}</h1>
+    {{if .Changed}}<p role="alert">Редакция изменилась. Ниже показана текущая версия. <a href="{{withReturn (printf "%s?snapshot_id=%d" $.Path .Current.ID) $.Back}}">Открыть текущую карточку</a> или <a href="#history">историю версий</a>.</p>{{end}}
+    <div class="metadata row">
+      <span class="badge {{.Status}}">{{.StatusLabel}}{{if .Current.ID}} · {{template "origin" .Current.HTML.HTMLOrigin}}{{end}}</span>
+      {{if and .Current.ID (not .BadHTML)}}<a class="button" id="read" href="{{withReturn .ReadURL $.Back}}">{{template "icon" "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"}} {{if .Changed}}Читать текущую версию{{else}}Читать{{end}}</a>{{end}}
+      <a id="original" href="{{.Address.URL}}" target="_blank" rel="noopener noreferrer">Оригинал ↗</a>
+    </div>
+    {{if .CheckError}}
+      <p {{if not .ManualPair}}role="alert"{{end}}>
+        {{if .ManualPair}}Не удалось обновить с сайта: {{.CheckError}}. Сохранённая копия доступна.
+        {{else if .UnavailableSince}}<strong>Оригинал недоступен.</strong> {{.CheckError}}. {{if not .Changed}}<a href="#upload-html">Загрузить сохранённый HTML</a>.{{end}}
+        {{else}}Не удалось проверить оригинал: {{.CheckError}}.{{end}}
+        {{with .UnavailableSince}}Недоступен обработчику с {{date .}}.{{end}}
+        {{with .CheckedAt}}Последняя проверка: {{date .}}.{{end}}
+      </p>
+    {{end}}
+    <div class="columns">
+      <section class="panel job {{.State}}">
+        <div class="row"><h2 id="processing-title">{{template "icon" "M2 12h5l3-9 4 18 3-9h5"}} Обработка</h2>
+          {{if .Latest.ID}}<span class="badge {{.State}}" data-announce>{{.StateLabel}}</span>{{end}}
+        </div>
+        {{$job := .Latest}}
+        {{if $job.ID}}
+          <p><a id="job-link" href="/processing#job-{{$job.ID}}">Задание №{{$job.ID}}</a> · {{date $job.UpdatedAt}} · <a id="batch-link" href="/processing#batch-{{$job.BatchID}}">К запуску</a></p>
+          <p>{{.Operation}} · Этап: {{.Stage}} · Попыток HTTP: {{$job.Attempts}} (HTML)</p>
+          {{if and (eq $job.State "retry_wait") (not .Paused)}}<p>Следующая попытка: {{date $job.NextAt}}</p>{{end}}
+          {{if and $job.HTMLID (ne $job.HTMLID .Current.HTML.ID)}}<p>Сохранён промежуточный HTML для обработки.</p>{{end}}
+          {{with $job.Warning}}<p class="hint">{{.}}</p>{{end}}
+          {{if and $job.Error (not .SourceOnly) (or .ManualPair (ne $job.Error .CheckError))}}<p role="alert">{{$job.Error}}</p>{{end}}
+        {{else}}<p class="hint">Обработчик скачает статью и создаст локальные копии в HTML и Markdown.</p>{{end}}
+        {{if and .Error (ne .Error $job.Error) (ne .Error .CheckError)}}<p role="alert">{{.Error}}</p>{{end}}
+        {{if and .RetryError (ne .RetryID $job.ID) (ne .RetryError .Error)}}<p role="alert">Задание №{{.RetryID}}: {{.RetryError}}</p>{{end}}
+        {{if not (or .Busy .Changed)}}
+          {{if .RetryID}}
+            <form method="post" action="{{$.Path}}/jobs" aria-label="Повтор задания">
+              {{template "articleFields" $}}
+              <input type="hidden" name="failed_job_id" value="{{.RetryID}}">
+              <button type="submit" id="retry" name="mode" value="retry">Повторить задание №{{.RetryID}} · {{.RetryStageLabel}}</button>
+            </form>
+          {{end}}
+          <form method="post" action="{{$.Path}}/jobs" aria-labelledby="processing-title">
+            {{template "articleFields" $}}
+            {{if and (not .RetryID) (not .Current.MD.ID) (ne .Status "check")}}<button type="submit" id="process" name="mode" value="process">Обработать</button>{{end}}
+            {{if and .Current.ID (not .BadHTML)}}
+              <button type="submit" id="images" name="mode" value="images" class="secondary">Скачать изображения</button>
+              <button type="submit" id="rebuild" name="mode" value="rebuild" class="secondary">Пересобрать Markdown</button>
+            {{end}}
+            {{if or .Current.ID (eq .Status "check") (eq $job.State "failed")}}<button type="submit" id="reload" name="mode" value="refresh" class="secondary">Обновить с сайта</button>{{end}}
+          </form>
+        {{end}}
+        {{if not .WorkerRecent}}<p class="hint">Нет сигнала от обработчика. Для выполнения заданий запустите <code>serve --worker</code> или <code>work-once</code>. {{with .Heartbeat}}Последний сигнал: {{date .}}.{{end}}</p>{{end}}
+        <h3>Локальные файлы</h3>
+        <div class="file row">
+          {{if .BadHTML}}HTML · Файл отсутствует или повреждён
+          {{else if .Current.ID}}<a id="html" class="button secondary" href="{{.FilePrefix}}/files/html" download>{{template "downloadIcon"}} Скачать HTML</a><small>{{.Current.HTML.Size}} байт</small>
+          {{else}}HTML <small>Нет файла</small>{{end}}
+        </div>
+        <div class="file row">
+          {{if .BadMD}}Markdown · Файл отсутствует или повреждён
+          {{else if .Current.MD.ID}}<a id="md" class="button secondary" href="{{.FilePrefix}}/files/md" download>{{template "downloadIcon"}} Скачать Markdown</a><small>{{.Current.MD.Size}} байт</small>
+          {{else}}Markdown <small>Нет файла</small>{{end}}
+        </div>
+        {{if .Current.ID}}<p class="hint">Вне Afterlink скачанные файлы могут обращаться в сеть.</p>{{end}}
+      </section>
+      <section class="panel">
+        <h2>О статье</h2>
+        <dl class="facts">
+          <dt>ID</dt><dd>{{.ID}}</dd>
+          <dt>Автор</dt><dd>{{or .Meta.Author "—"}}</dd>
+          <dt>Публикация</dt><dd>{{or .Meta.PublishedAt "—"}}</dd>
+          <dt>Изменена на сайте</dt><dd>{{or .ModifiedAt "Нет данных"}}</dd>
+          <dt>Сложность</dt><dd>{{complexity .Meta.Complexity}}</dd>
+          <dt>Метки</dt><dd>{{or (join .Meta.Labels " · ") "Нет меток"}}</dd>
+          {{with .Meta.Hubs}}<dt>Темы</dt><dd>{{join . ", "}}</dd>{{end}}
+          <dt>Источник</dt><dd>{{.Address.Adapter}}</dd>
+          <dt>Способ добавления</dt><dd>{{if eq .Origin "manual"}}Вручную{{else}}Из найденных{{end}}</dd>
+          {{with .Subscriptions}}<dt>Подписки</dt><dd>{{range .}}<div><a href="/catalog?subscription_id={{.ID}}">{{.Name}} · №{{.ID}}</a></div>{{end}}</dd>{{end}}
+          <dt>Добавлена</dt><dd>{{date .CreatedAt}}</dd>
+          <dt>Запись обновлена</dt><dd>{{date .UpdatedAt}}</dd>
+          <dt>Оригинал</dt><dd>{{if not .CheckedAt}}Нет данных о проверке{{else if .UnavailableSince}}Недоступен{{else if .CheckError}}Не удалось проверить{{else}}Доступен при проверке{{end}}
+            {{with .CheckedAt}}<br><small>{{date .}}</small>{{end}}</dd>
+        </dl>
+      </section>
+    </div>
+    {{if .History}}
+      <section id="history" class="panel">
+        <h2>История версий</h2>
+        <ol>
+          {{$current := .Current.ID}}
+          {{range .History}}
+            {{$prefix := printf "%s/snapshots/%d" $.Path .ID}}
+            <li class="file" id="snapshot-{{.ID}}">
+              <h3>Версия №{{.ID}} · {{date .CreatedAt}}{{if eq .ID $current}} · Текущая{{end}}</h3>
+              <p>{{.Meta.Title}} · {{template "origin" .HTML.HTMLOrigin}} · {{if .MD.ID}}HTML и Markdown{{else}}Только HTML{{end}}</p>
+              <div class="row">
+                <a id="read-{{.ID}}" href="{{withReturn (printf "%s/read" $prefix) $.Back}}" aria-label="Читать версию №{{.ID}}">Читать</a>
+                <a id="html-{{.ID}}" href="{{$prefix}}/files/html" download aria-label="Скачать HTML версии №{{.ID}}">Скачать HTML</a>
+                {{if .MD.ID}}<a id="md-{{.ID}}" href="{{$prefix}}/files/md" download aria-label="Скачать Markdown версии №{{.ID}}">Скачать Markdown</a>{{end}}
+              </div>
+            </li>
+          {{end}}
+        </ol>
+      </section>
+    {{end}}
+  </div>
+  <div id="article-upload" data-live>
+    {{if not .Changed}}
+    <details id="upload-html" class="panel">
+      <summary id="upload-title">Загрузить HTML из браузера</summary>
+      <p id="upload-help">Сохраните доступную вам страницу как «Только HTML» (UTF-8, до 20 МиБ). Она сохранится локально целиком и может содержать личные данные. Обработчик может запросить изображения с сайта.</p>
+      <form method="post" action="{{$.Path}}/html" enctype="multipart/form-data" class="upload" aria-labelledby="upload-title">
+        {{template "articleFields" $}}
+        <label for="html-file">HTML этой статьи (обязательно)</label>
+        <input type="file" id="html-file" aria-describedby="upload-help" name="file" accept=".html,.htm,text/html" required>
+        <button type="submit">Обновить из файла</button>
+      </form>
+    </details>
+    {{end}}
+  </div>
+{{end}}
+{{end}}

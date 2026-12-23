@@ -1,0 +1,22 @@
+{{define "content"}}
+  <div class="heading">
+    <h1>Проверка фрагмента</h1>
+    <a href="{{or .Back "/search"}}">К результатам</a>
+  </div>
+  {{with .Data}}
+    <article class="panel reader">
+      <h2>{{or .Title "Без названия"}}</h2>
+      <p class="metadata">Версия {{.SnapshotID}} · Исходный текст Markdown{{with .Section}} · {{.}}{{end}}</p>
+      <div class="prose">
+        {{with .Before}}<p class="hint">Перед фрагментом</p><pre tabindex="0">{{.}}</pre>{{end}}
+        <h3>Фрагмент</h3>
+        <pre tabindex="0">{{.Text}}</pre>
+        {{with .After}}<p class="hint">После фрагмента</p><pre tabindex="0">{{.}}</pre>{{end}}
+      </div>
+      <footer class="row">
+        <a href="{{withReturn (printf "/articles/%s/read?snapshot_id=%d" .ID .SnapshotID) $.Back}}">Читать локально</a>
+        <a href="{{withReturn (printf "/articles/%s?snapshot_id=%d" .ID .SnapshotID) $.Back}}">Карточка</a>
+      </footer>
+    </article>
+  {{end}}
+{{end}}

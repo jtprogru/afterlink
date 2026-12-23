@@ -1,0 +1,74 @@
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+{{define "return"}}{{if .Back}}<input type="hidden" name="return" value="{{.Back}}">{{end}}{{end}}
+{{define "icon"}}<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{.}}"/></svg>{{end -}}
+<!doctype html>
+<html lang="ru" data-theme="{{.Theme}}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="color-scheme" content="{{if eq .Theme "auto"}}light dark{{else}}{{.Theme}}{{end}}">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{.Title}} · Afterlink</title>
+    <link rel="icon" href="/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+    <link rel="stylesheet" href="/static/style.css">
+    {{if .Live}}<script defer src="/static/live.js"></script>{{end}}
+  </head>
+  <body>
+    <a class="skip" href="#main">К содержимому</a>
+    <header class="top">
+      <div class="wrap">
+        <a class="brand" href="/">
+          <svg width="30" height="34" viewBox="0 0 30 34" aria-hidden="true">
+            <path fill="#ff672e" d="M2 5Q2 1 6 1H24Q28 1 28 5V31Q28 34 25 32L15 25 5 32Q2 34 2 31Z"/>
+            <path fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 20L15 7L21 20M11 16H19"/>
+          </svg>Afterlink
+        </a>
+        <nav aria-label="Разделы">
+          <a href="/" {{if eq .Section "/"}}aria-current="page"{{end}}>{{template "icon" "M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z"}} Обзор</a>
+          <a href="/catalog" {{if eq .Section "/catalog"}}aria-current="page"{{end}}>{{template "icon" "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z"}} Каталог</a>
+          <a href="/sources" {{if eq .Section "/sources"}}aria-current="page"{{end}}>{{template "icon" "M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10M6 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4"}} Источники</a>
+          <a href="/processing" {{if eq .Section "/processing"}}aria-current="page"{{end}}>{{template "icon" "M2 12h5l3-9 4 18 3-9h5"}} Обработка</a>
+        </nav>
+        {{if .Return}}
+        <div class="utilities">
+          <form id="theme" method="post" action="/theme" aria-label="Тема оформления">
+            {{template "csrf" .}}
+            <input type="hidden" name="return" value="{{.Return}}">
+            {{$auto := "Тема: системная. Переключить на светлую"}}
+            {{$light := "Тема: светлая. Переключить на тёмную"}}
+            {{$dark := "Тема: тёмная. Переключить на системную"}}
+            {{$next := "light"}}{{$label := $auto}}
+            {{if eq .Theme "light"}}{{$next = "dark"}}{{$label = $light}}{{else if eq .Theme "dark"}}{{$next = "auto"}}{{$label = $dark}}{{end}}
+            <button type="submit" name="theme" value="{{$next}}" title="{{$label}}" aria-label="{{$label}}">
+              <span data-mode="auto" data-next="light" data-label="{{$auto}}" {{if ne .Theme "auto"}}hidden{{end}}>{{template "icon" "M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2Z M12 17v4 M8 21h8"}}</span>
+              <span data-mode="light" data-next="dark" data-label="{{$light}}" {{if ne .Theme "light"}}hidden{{end}}>{{template "icon" "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M19 19l-1.4-1.4M5 19l1.4-1.4M19 5l-1.4 1.4"}}</span>
+              <span data-mode="dark" data-next="auto" data-label="{{$dark}}" {{if ne .Theme "dark"}}hidden{{end}}>{{template "icon" "M21 13A9 9 0 1 1 11 3a9 9 0 0 0 10 10Z"}}</span>
+            </button>
+          </form>
+        </div>
+        {{end}}
+      </div>
+    </header>
+    <main class="wrap" id="main">
+      {{if .Live}}
+        <div class="refresh" hidden>
+          <label for="interval">Автообновление</label>
+          <select id="interval">
+            <option value="5">5 с</option><option value="15">15 с</option>
+            <option value="30">30 с</option><option value="60">1 мин</option>
+            <option value="0">Выкл.</option>
+          </select>
+          <button type="button" class="secondary" id="sync" aria-label="Обновить сейчас" title="Обновить сейчас">{{template "icon" "M20 5v5h-5m5 0a8.3 8.3 0 0 0-15-3M4 19v-5h5m-5 0a8.3 8.3 0 0 0 15 3"}}<span>Обновить</span></button>
+        </div>
+        <noscript><a class="button secondary" href="{{.Return}}">Обновить сейчас</a></noscript>
+        <div id="notice" role="status" class="sr"></div>
+      {{end}}
+      {{with .Flash}}<p class="panel" role="status">{{.}}</p>{{end}}
+      {{block "content" .}}
+        <h1 class="heading">{{.Title}}</h1>
+        <p role="alert">{{.Data}}</p>
+        <a href="/catalog">В каталог</a>
+      {{end}}
+    </main>
+  </body>
+</html>

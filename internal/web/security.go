@@ -1,0 +1,211 @@
+package web
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"path"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jtprogru/afterlink/internal/source"
+	"github.com/jtprogru/afterlink/internal/store"
+)
+
+const sessionCookie = "afterlink_session"
+
+type sessionKey struct{}
+type session struct {
+	id    string
+	fresh bool
+}
+
+func (s *Server) sign(r *http.Request, payload string) string {
+	mac := hmac.New(sha256.New, s.secret[:])
+	mac.Write([]byte(r.Context().Value(sessionKey{}).(session).id))
+	if payload != "" {
+		mac.Write([]byte("\x00" + payload))
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	script := "'self'"
+	if strings.HasPrefix(r.URL.Path, "/articles/") && strings.HasSuffix(r.URL.Path, "/read") {
+		script = "'none'"
+		w.Header().Set("X-DNS-Prefetch-Control", "off")
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; script-src "+script+"; connect-src "+script+"; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	// net/http otherwise logs panic values and a stack trace.
+	defer func() {
+		if recover() != nil {
+			http.Error(w, "Внутренняя ошибка", 500)
+		}
+	}()
+	if r.Host != s.host || r.URL.Host != "" && r.URL.Host != s.host {
+		http.Error(w, "Неверный адрес сервера", 400)
+		return
+	}
+	if remote, err := netip.ParseAddrPort(r.RemoteAddr); err != nil || !remote.Addr().IsLoopback() {
+		http.Error(w, "Только локальные подключения", http.StatusForbidden)
+		return
+	}
+	origin, site := r.Header.Values("Origin"), r.Header.Values("Sec-Fetch-Site")
+	// Chromium sends Origin: null on native POSTs under Referrer-Policy: no-referrer.
+	nativeForm := r.Method == http.MethodPost && len(site) == 1 && site[0] == "same-origin" && len(origin) == 1 && origin[0] == "null"
+	if s.protection.Check(r) != nil || len(site) > 1 || len(origin) > 1 || len(origin) == 1 && origin[0] != "http://"+s.host && !nativeForm {
+		http.Error(w, "Недопустимый источник запроса", http.StatusForbidden)
+		return
+	}
+	if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path || strings.ContainsRune(r.URL.Path, '\\') {
+		http.NotFound(w, r)
+		return
+	}
+	var sess session
+	if cookies := r.CookiesNamed(sessionCookie); len(cookies) == 1 && len(cookies[0].Value) == 64 {
+		if _, err := hex.DecodeString(cookies[0].Value); err == nil && strings.ToLower(cookies[0].Value) == cookies[0].Value {
+			sess.id = cookies[0].Value
+		}
+	}
+	if sess.id == "" {
+		if r.Method == http.MethodPost {
+			http.Error(w, "Обновите страницу и повторите отправку формы.", http.StatusForbidden)
+			return
+		}
+		var id [32]byte
+		rand.Read(id[:])
+		sess = session{hex.EncodeToString(id[:]), true}
+	}
+	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess))
+	if len(r.URL.RawQuery) > 64<<10 {
+		s.fail(w, r, store.ErrInvalid)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !validFields(query) {
+		s.fail(w, r, store.ErrInvalid)
+		return
+	}
+	if r.Method == http.MethodPost {
+		defer func() {
+			if r.MultipartForm != nil && r.MultipartForm.RemoveAll() != nil {
+				slog.Warn("Не удалось удалить временные файлы загрузки")
+			}
+		}()
+		if !s.parsePost(w, r) {
+			return
+		}
+	}
+	if !validContext(r, query) {
+		s.fail(w, r, store.ErrInvalid)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func validFields(values url.Values) bool {
+	for key, fields := range values {
+		if key == "" || len(key) > 64 || strings.ContainsAny(key, "\x00\r\n") || !utf8.ValidString(key) {
+			return false
+		}
+		for _, v := range fields {
+			if len(v) > 64<<10 || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *Server) parsePost(w http.ResponseWriter, r *http.Request) bool {
+	upload := strings.HasPrefix(r.URL.Path, "/articles/") && strings.HasSuffix(r.URL.Path, "/html")
+	var limit int64 = 1 << 20
+	if upload {
+		limit = 21 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	switch {
+	case r.ContentLength > limit:
+		err = &http.MaxBytesError{Limit: limit}
+	case r.Header.Get("Content-Type") == "":
+		err = nil // No form, hence no CSRF token.
+	case err != nil || len(r.Header.Values("Content-Type")) != 1:
+		err = store.ErrInvalid
+	case upload && kind == "multipart/form-data":
+		// The whole stream fits the memory budget. Include bytes after the final boundary.
+		err = r.ParseMultipartForm(limit)
+		if err == nil {
+			_, err = io.Copy(io.Discard, r.Body)
+		}
+	case !upload && kind == "application/x-www-form-urlencoded":
+		err = r.ParseForm()
+	default:
+		err = store.ErrInvalid
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
+		s.problem(w, r, 413, "Слишком большая форма или файл. Уменьшите объём и повторите отправку.")
+		return false
+	}
+	if err != nil {
+		s.fail(w, r, store.ErrInvalid)
+		return false
+	}
+	if len(r.PostForm["csrf"]) != 1 || !hmac.Equal([]byte(r.PostForm.Get("csrf")), []byte(s.sign(r, ""))) {
+		s.problem(w, r, 403, "Обновите страницу и повторите отправку формы.")
+		return false
+	}
+	if !validFields(r.PostForm) {
+		s.fail(w, r, store.ErrInvalid)
+		return false
+	}
+	if upload {
+		files := r.MultipartForm.File
+		if len(files) != 1 || len(files["file"]) != 1 || !onlyFields(r.PostForm, "csrf", "return", "snapshot_id") {
+			s.fail(w, r, store.ErrInvalid)
+			return false
+		}
+		if files["file"][0].Size > 20<<20 {
+			s.problem(w, r, 413, "Размер HTML не должен превышать 20 МиБ.")
+			return false
+		}
+	}
+	return true
+}
+
+func back(r *http.Request) string {
+	if r.PostForm.Has("return") {
+		return r.PostForm.Get("return")
+	}
+	return r.URL.Query().Get("return")
+}
+
+func validContext(r *http.Request, q url.Values) bool {
+	if q.Has("back") || q.Has("csrf") || r.PostForm.Has("back") || r.PostForm.Has("collection") || r.PostForm.Has("first") {
+		return false
+	}
+	if r.Method == http.MethodPost && !onlyFields(q, "return") {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/articles/") && !onlyFields(q, "snapshot_id", "return") {
+		return false
+	}
+	count := len(q["return"]) + len(r.PostForm["return"])
+	return count == 0 || count == 1 && validTarget(back(r), r.URL.Path == "/theme")
+}
+
+func validArticleID(id string) bool { _, err := source.ParseArticleID(id); return err == nil }
