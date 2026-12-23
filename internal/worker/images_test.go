@@ -1,0 +1,173 @@
+package worker
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jtprogru/afterlink/internal/article"
+	"github.com/jtprogru/afterlink/internal/store"
+)
+
+const imageURL = "https://habrastorage.org/a.png"
+const png = "\x89PNG\r\n\x1a\nimage"
+
+func illustrated(urls ...string) string {
+	var tags strings.Builder
+	for _, u := range urls {
+		fmt.Fprintf(&tags, `<img src="%s" alt="Схема">`, u)
+	}
+	return strings.Replace(page, "</div>", tags.String()+"</div>", 1)
+}
+
+func TestImages(t *testing.T) {
+	f := setup(t)
+	id := f.enqueue("process")
+	f.send = func(r *http.Request) (*http.Response, error) {
+		f.ms += 4200
+		switch r.URL.String() {
+		case original:
+			return reply(200, "text/html", illustrated(imageURL, "https://example.org/a", imageURL)), nil
+		case imageURL:
+			return reply(200, "image/png", png), nil
+		default:
+			t.Fatal("недопустимый хост")
+			return nil, nil
+		}
+	}
+	f.once()
+	f.job(id, "succeeded", 1)
+	if len(f.calls) != 2 || f.number(`SELECT count(*) FROM images`) != 1 {
+		t.Fatal("неверный план изображений")
+	}
+	a := f.current()
+	j := store.Job{ArticleID: f.id, HTMLID: a.HTML.ID}
+	img, mime, err := store.JobImage(t.Context(), f.DB, j, article.ImageHash(imageURL))
+	f.check(err)
+	if mime != "image/png" {
+		t.Fatal(mime)
+	}
+	send := f.send
+	f.send = nil
+	id = f.enqueue("images")
+	f.once()
+	f.job(id, "succeeded", 0)
+	if f.current().ID != a.ID {
+		t.Fatal("дозагрузка изменила текст")
+	}
+	f.check(os.WriteFile(filepath.Join(f.dir, img.Key), []byte("!"), 0600))
+	id = f.enqueue("rebuild")
+	f.once()
+	f.job(id, "succeeded", 0)
+	b := f.current()
+	if a.HTML != b.HTML || a.MD == b.MD {
+		t.Fatal("пересборка не переиспользовала HTML")
+	}
+	f.send = send
+	id = f.enqueue("images")
+	f.once()
+	f.job(id, "succeeded", 0)
+	fixed, _, err := store.JobImage(t.Context(), f.DB, j, article.ImageHash(imageURL))
+	f.check(err)
+	if fixed.ID == img.ID || f.current().ID != b.ID || len(f.calls) != 3 {
+		t.Fatal("не починено новым файлом")
+	}
+	f.send = func(*http.Request) (*http.Response, error) { return reply(404, "", ""), nil }
+	f.browser(illustrated(imageURL))
+	f.once()
+	if len(f.calls) != 4 || f.number(`SELECT count(*) FROM images WHERE html_id=(SELECT html_id FROM library)`) != 0 {
+		t.Fatal("иллюстрация от старой версии")
+	}
+}
+
+func TestImages429(t *testing.T) {
+	f := setup(t)
+	id := f.browser(illustrated(imageURL, imageURL+"2"))
+	f.send = func(*http.Request) (*http.Response, error) {
+		r := reply(429, "", "")
+		r.Header.Set("Retry-After", "60")
+		return r, nil
+	}
+	f.once()
+	f.job(id, "succeeded", 0)
+	if len(f.calls) != 1 || f.number(`SELECT warning IS NOT NULL AND source_failure=0 FROM jobs`) != 1 || f.number(`SELECT until FROM http_limits`) != 160000 || f.number(`SELECT status='saved' AND checked_at IS NULL FROM library`) != 1 {
+		t.Fatal("429 потерял статью или ограничение")
+	}
+	f.send = nil
+	id = f.enqueue("images")
+	f.once()
+	f.job(id, "succeeded", 0)
+}
+
+func TestImagesLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t)
+		f.client.Now = time.Now
+		urls := []string{"https://habrastorage.org.evil.test/invalid", "https://habrastorage.org:888/a"}
+		for n := range 101 {
+			urls = append(urls, fmt.Sprintf("%s%d", imageURL, n))
+		}
+		id := f.browser(illustrated(urls...))
+		f.send = func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != fmt.Sprintf("%s%d", imageURL, len(f.calls)-1) {
+				t.Fatal("неверный порядок")
+			}
+			return reply(404, "", ""), nil
+		}
+		f.once()
+		f.job(id, "succeeded", 0)
+		if len(f.calls) != 100 {
+			t.Fatalf("изображений: %d", len(f.calls))
+		}
+	})
+}
+
+func TestImagesWriteFailure(t *testing.T) {
+	f := setup(t)
+	id := f.browser(illustrated(imageURL))
+	_, err := f.Writer.Exec(`CREATE TEMP TRIGGER fail_binding BEFORE INSERT ON images BEGIN SELECT RAISE(ABORT,'сбой записи'); END`)
+	f.check(err)
+	f.send = func(*http.Request) (*http.Response, error) { return reply(200, "image/png", png), nil }
+	if _, err = New(f.Store, f.client).Once(t.Context()); err == nil {
+		t.Fatal("ошибка записи скрыта предупреждением")
+	}
+	f.job(id, "running", 0)
+	if f.current().MD.ID != 0 || f.number(`SELECT count(*) FROM artifacts WHERE kind='img'`) != 0 {
+		t.Fatal("частичная запись")
+	}
+}
+
+func TestImagesLog(t *testing.T) {
+	f := setup(t)
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	id := f.browser(illustrated(imageURL, imageURL, "http://example.org/private", imageURL+"?v=secret"))
+	f.send = func(r *http.Request) (*http.Response, error) {
+		f.ms += 4200
+		if len(f.calls) == 1 {
+			return reply(200, "image/png", png), nil
+		}
+		return reply(404, "", ""), nil
+	}
+	f.once()
+	f.job(id, "succeeded", 0)
+	text := logs.String()
+	for _, key := range []string{"найдено=4", "повторов=1", "пропущено=1", "скачано=1", "ошибок=1", "осталось=0"} {
+		if !strings.Contains(text, key) {
+			t.Error("нет счётчика", key)
+		}
+	}
+	for _, private := range []string{"https://", "secret", "Заголовок", "token=", f.dir} {
+		if strings.Contains(text, private) {
+			t.Error("раскрыты личные данные")
+		}
+	}
+}
