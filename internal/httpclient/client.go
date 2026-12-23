@@ -1,0 +1,195 @@
+package httpclient
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"database/sql"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jtprogru/afterlink/internal/source"
+	"github.com/jtprogru/afterlink/internal/store"
+)
+
+var (
+	ErrUnsafe    = errors.New("запрещённый адрес или небезопасное соединение")
+	ErrResponse  = errors.New("недопустимый ответ сайта")
+	ErrTransport = errors.New("ошибка сети при загрузке")
+)
+
+type Client struct {
+	Store     *store.Store
+	Policy    Policy
+	Transport http.RoundTripper
+	Now       func() time.Time
+	Random    func(min, max int64) int64
+}
+
+type Request struct {
+	Kind      string
+	URL       string
+	Address   source.Address
+	Groups    []string
+	Headers   http.Header
+	Attempt   int
+	Authorize func(context.Context, *sql.Tx, int64) error
+}
+
+type Response struct {
+	Status         int
+	Body           []byte
+	Headers        http.Header
+	MIME           string
+	Until, RetryAt int64
+	Temporary      bool
+	Sent           bool
+}
+
+func (c *Client) now() int64 {
+	if c.Now != nil {
+		return c.Now().UnixMilli()
+	}
+	return time.Now().UnixMilli()
+}
+
+func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
+	groups := []string{r.Address.Adapter}
+	raw := r.URL
+	switch r.Kind {
+	case "html":
+		addr, err := source.Resolve(raw)
+		if err != nil || addr.Adapter != r.Address.Adapter || addr.ExternalKey != r.Address.ExternalKey {
+			return nil, nil, ErrUnsafe
+		}
+		raw = addr.URL
+	case "img":
+		if utf8.RuneCountInString(raw) > 4096 {
+			return nil, nil, ErrUnsafe
+		}
+	case "feed":
+		groups = r.Groups
+	default:
+		return nil, nil, ErrUnsafe
+	}
+	u, err := ValidateURL(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if r.Kind == "img" && !slices.Contains(source.ImageHosts(r.Address.Adapter), u.Host) {
+		return nil, nil, ErrUnsafe
+	}
+	if r.Kind == "feed" {
+		delivery := u.Host
+		for _, domain := range source.Domains() {
+			if strings.HasSuffix(delivery, "."+domain) {
+				delivery = domain
+				break
+			}
+		}
+		if !slices.Contains(groups, delivery) {
+			return nil, nil, ErrUnsafe
+		}
+		for _, key := range groups {
+			if !publicName(key) {
+				return nil, nil, ErrUnsafe
+			}
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, nil, ErrUnsafe
+	}
+	req.Header.Set("User-Agent", "Afterlink")
+	req.Header.Set("Accept", strings.Join(mediaTypes[r.Kind], ", "))
+	req.Header.Set("Accept-Encoding", "identity")
+	if r.Kind == "feed" {
+		copyValidators(req.Header, r.Headers, "If-None-Match", "If-Modified-Since")
+	}
+	return req, groups, nil
+}
+
+// Get reserves before one GET. A positive Until with no status means no attempt was spent.
+func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
+	var out Response
+	if r.Authorize == nil || r.Attempt < 1 || r.Attempt > c.Policy.MaxAttempts {
+		return out, store.ErrInvalid
+	}
+	req, groups, err := r.prepare(ctx)
+	if err != nil {
+		return out, err
+	}
+	err = c.Store.Write(ctx, func(tx *sql.Tx) error {
+		now := c.now()
+		until, err := store.ReserveHTTPTx(ctx, tx, groups, now, now+c.spacing())
+		if err != nil {
+			return err
+		}
+		if until > 0 {
+			out.Until = until
+			return nil
+		}
+		return r.Authorize(ctx, tx, now)
+	})
+	if err != nil || out.Until > 0 {
+		return out, err
+	}
+	timeout, idle := c.Policy.Timeout, time.Duration(0)
+	if r.Kind == "img" {
+		timeout, idle = 30*time.Second, 15*time.Second
+	}
+	deadline, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	transport := c.Transport
+	if transport == nil {
+		transport = newTransport(deadline, idle)
+	}
+	out.Sent = true
+	resp, err := transport.RoundTrip(req.WithContext(deadline))
+	if err == nil {
+		out.Status = resp.StatusCode
+		switch {
+		case out.Status == 408 || out.Status == 429 || out.Status >= 500 && out.Status < 600:
+			out.Temporary = true
+			out.RetryAt = c.retryAt(c.now(), r.Attempt, resp.Header.Get("Retry-After"))
+		case out.Status == 200 || r.Kind == "feed" && out.Status == 304:
+			err = out.read(r.Kind, req.Header, resp)
+		case r.Kind == "html" && out.Status >= 300 && out.Status < 400:
+			if locations := resp.Header.Values("Location"); len(locations) == 1 {
+				out.Headers = http.Header{"Location": locations}
+			}
+		}
+	}
+	if resp != nil && resp.Body != nil {
+		// Only a 200 uses the body; closing a discarded body must not mask the status.
+		if closeErr := resp.Body.Close(); err == nil && out.Status == 200 {
+			err = closeErr
+		}
+	}
+	if out.Status == 429 {
+		// The limit belongs to the site, even when the owner of the response has gone away.
+		save := context.WithoutCancel(ctx)
+		if err := c.Store.Write(save, func(tx *sql.Tx) error { return store.ExtendHTTPTx(save, tx, groups, out.RetryAt) }); err != nil {
+			return Response{Sent: true}, err
+		}
+	}
+	if ctx.Err() != nil {
+		return Response{Sent: true}, ctx.Err()
+	}
+	if err == nil && (deadline.Err() == nil || out.Status != 200) {
+		return out, nil
+	}
+	if errors.Is(err, ErrResponse) {
+		return Response{Sent: true}, ErrResponse
+	}
+	if errors.Is(err, ErrUnsafe) || errors.As(err, new(*tls.CertificateVerificationError)) ||
+		errors.As(err, new(x509.UnknownAuthorityError)) || errors.As(err, new(x509.HostnameError)) ||
+		errors.As(err, new(x509.CertificateInvalidError)) {
+		return Response{Sent: true}, ErrUnsafe
+	}
+	return Response{Sent: true, Temporary: true, RetryAt: c.retryAt(c.now(), r.Attempt, "")}, ErrTransport
+}
