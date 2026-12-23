@@ -1,0 +1,479 @@
+package feeds
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/source"
+	"github.com/jtprogru/afterlink/internal/store"
+)
+
+type fakeFeed struct {
+	now      int64
+	requests []*http.Request
+	headers  http.Header
+	status   int
+	body     string
+	before   func()
+}
+
+func (f *fakeFeed) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.requests = append(f.requests, r)
+	if f.before != nil {
+		f.before()
+	}
+	h := f.headers.Clone()
+	h.Set("Content-Type", "application/xml")
+	return &http.Response{StatusCode: f.status, Header: h, ContentLength: -1, Body: io.NopCloser(strings.NewReader(f.body))}, nil
+}
+
+func (f *fakeFeed) client(s *store.Store) *httpclient.Client {
+	return &httpclient.Client{Store: s, Transport: f, Policy: httpclient.DefaultPolicy(), Now: func() time.Time { return time.UnixMilli(f.now) }, Random: func(a, b int64) int64 { return a }}
+}
+
+func enable(t *testing.T, s *store.Store, in store.SourceInput, now int64) {
+	t.Helper()
+	_, err := CreateSource(t.Context(), s, in, now)
+	must(t, err)
+	must(t, s.ChangeSubscription(t.Context(), number(t, s, `select max(subscription_id) from subscriptions`), number(t, s, `select revision from feeds join subscriptions using(feed_id) order by subscription_id desc limit 1`), "enable", now))
+}
+
+func setup(t *testing.T) (*store.Store, *fakeFeed) {
+	t.Helper()
+	s := fresh(t)
+	a := rule()
+	a.Host = "habr.com"
+	a.PathPrefix = "/ru/"
+	enable(t, s, a, 100000)
+	return s, &fakeFeed{now: 100000, status: 200, body: rssHead + rssTail, headers: http.Header{}}
+}
+
+func (f *fakeFeed) poll(t *testing.T, s *store.Store) string {
+	t.Helper()
+	var out bytes.Buffer
+	must(t, PollDue(t.Context(), s, f.client(s), &out))
+	return out.String()
+}
+
+func rss(links ...string) string {
+	var b strings.Builder
+	b.WriteString(rssHead)
+	for _, link := range links {
+		b.WriteString(`<item><title>X</title><link>` + link + `</link></item>`)
+	}
+	return b.String() + rssTail
+}
+
+const habr = "https://habr.com/ru/articles/"
+
+func TestPrimeThenDiscover(t *testing.T) {
+	ctx := t.Context()
+	s, f := setup(t)
+	a, err := source.Resolve(habr + "41/")
+	must(t, err)
+	_, _, err = s.AddArticle(ctx, a, 0)
+	must(t, err)
+	f.body = rss(habr + "40/")
+	f.poll(t, s)
+	if number(t, s, "select count(*) from discoveries") != 0 {
+		t.Fatal("backfill")
+	}
+	f.now += 1800000
+	f.body = rss(habr+"41/", habr+"42/", habr+"42/?v=2", "https://blog.example/team/x")
+	out := f.poll(t, s)
+	if number(t, s, "select count(*) from discoveries") != 2 || number(t, s, "select count(*) from discoveries where article_id is not null") != 1 || number(t, s, `select count(*) from articles where title=''`) != 1 {
+		t.Fatal(out)
+	}
+	id := number(t, s, "select discovery_id from discoveries where article_id is null")
+	must(t, s.DecideDiscovery(ctx, id, "new", "skip", f.now))
+	f.now += 1800000
+	f.body = rss(habr+"40/", habr+"42/")
+	f.poll(t, s)
+	if number(t, s, `select count(*) from discoveries where decision='skipped'`) != 1 || number(t, s, `select count(*) from discoveries`) != 2 {
+		t.Fatal("redelivery")
+	}
+	if !errors.Is(s.DecideDiscovery(ctx, id, "new", "save", f.now), store.ErrConflict) {
+		t.Fatal("stale decision")
+	}
+	must(t, s.DecideDiscovery(ctx, id, "skipped", "restore", f.now))
+	for range 2 {
+		must(t, s.DecideDiscovery(ctx, id, "new", "save", f.now))
+	}
+	if number(t, s, `select seq from articles where origin='inbox' and status='waiting'`) != 2 || number(t, s, `select count(*) from jobs`) != 0 {
+		t.Fatal("wrong save")
+	}
+}
+
+func TestSaveDiscoveryAtomic(t *testing.T) {
+	s, f := setup(t)
+	ctx := t.Context()
+	f.poll(t, s)
+	f.now += 1800000
+	f.body = rss(habr + "42/")
+	f.poll(t, s)
+	_, err := s.Writer.Exec(`create trigger deny_save before update of decision on discoveries begin select raise(abort,'stop');end`)
+	must(t, err)
+	if s.DecideDiscovery(ctx, 1, "new", "save", f.now) == nil || number(t, s, `select count(*) from articles`) != 0 {
+		t.Fatal("partial save")
+	}
+	_, err = s.Writer.Exec(`drop trigger deny_save`)
+	must(t, err)
+	other := openStore(t, s.Dir)
+	done := make(chan error, 1)
+	go func() { done <- other.DecideDiscovery(ctx, 1, "new", "save", f.now) }()
+	a, err := source.Resolve(habr + "42/")
+	must(t, err)
+	_, _, err = s.AddArticle(ctx, a, f.now)
+	must(t, err)
+	must(t, <-done)
+	if number(t, s, `select count(*) from articles`) != 1 || number(t, s, `select count(*) from discoveries where article_id is not null`) != 1 {
+		t.Fatal("race")
+	}
+}
+
+func TestInboxDoesNotAdvanceBatch(t *testing.T) {
+	s, f := setup(t)
+	ctx := t.Context()
+	must(t, s.EnableSchedule(ctx, store.Schedule{Period: 1, Zone: "UTC", Cap: 1}, f.now))
+	f.poll(t, s)
+	f.now += 1800000
+	f.body = rss(habr+"42/", habr+"43/")
+	f.poll(t, s)
+	_, err := s.Tick(ctx, f.now)
+	must(t, err)
+	if number(t, s, "select count(*) from jobs") != 0 {
+		t.Fatal("implicit job")
+	}
+	for _, id := range []int64{1, 2} {
+		must(t, s.DecideDiscovery(ctx, id, "new", "save", f.now))
+	}
+	_, err = s.Tick(ctx, f.now+60000)
+	must(t, err)
+	if number(t, s, "select count(*) from jobs") != 1 {
+		t.Fatal("schedule cap")
+	}
+}
+
+func TestPollDueOnly(t *testing.T) {
+	s, f := setup(t)
+	enable(t, s, rule(), f.now)
+	a := rule()
+	a.FeedURL += "&later=1"
+	enable(t, s, a, f.now+10000000)
+	a.FeedURL += "&paused=1"
+	_, err := CreateSource(t.Context(), s, a, f.now)
+	must(t, err)
+	f.headers.Set("ETag", `"1"`)
+	f.headers.Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
+	f.poll(t, s)
+	f.now += 10000
+	f.poll(t, s)
+	if len(f.requests) != 1 {
+		t.Fatal(len(f.requests))
+	}
+	s = openStore(t, s.Dir)
+	f.headers = http.Header{}
+	f.status = 304
+	f.now += 1800000
+	f.poll(t, s)
+	if len(f.requests) != 2 || f.requests[1].Header.Get("If-None-Match") == "" || f.requests[1].Header.Get("If-Modified-Since") == "" {
+		t.Fatal(f.requests)
+	}
+	f.status = 200
+	f.now += 1800000
+	f.poll(t, s)
+	f.now += 1800000
+	f.poll(t, s)
+	if len(f.requests) != 4 || f.requests[3].Header.Get("If-None-Match") != "" {
+		t.Fatal(f.requests)
+	}
+}
+
+func TestNewSubscriberForces200(t *testing.T) {
+	s, f := setup(t)
+	f.headers.Set("ETag", `"1"`)
+	f.poll(t, s)
+	f.now += 7000
+	a := rule()
+	a.Host = "habr.com"
+	a.PathPrefix = "/ru/"
+	enable(t, s, a, f.now)
+	f.body = rss(habr + "42/")
+	f.poll(t, s)
+	if len(f.requests) != 2 || f.requests[1].Header.Get("If-None-Match") != "" || number(t, s, "select count(*) from discovery_origins") != 1 {
+		t.Fatal("missing first-only delivery")
+	}
+}
+
+func TestPollLeaseFence(t *testing.T) {
+	s, f := setup(t)
+	other := openStore(t, s.Dir)
+	f.headers.Set("ETag", `"old"`)
+	f.before = func() {
+		g := &fakeFeed{status: 200, now: f.now, headers: http.Header{}, body: rssHead + rssTail}
+		g.poll(t, other)
+		if len(g.requests) != 0 {
+			t.Fatal("lease bypass")
+		}
+		g.now += 1800000
+		g.headers.Set("ETag", `"new"`)
+		g.poll(t, other)
+	}
+	_ = PollDue(t.Context(), s, f.client(s), io.Discard)
+	if number(t, s, `select count(*) from feeds where etag='"new"'`) != 1 {
+		t.Fatal("stale commit")
+	}
+}
+
+func TestFeedSharesHTTPBudget(t *testing.T) {
+	s, f := setup(t)
+	f.status = 429
+	f.headers.Set("Retry-After", "60")
+	if PollDue(t.Context(), s, f.client(s), io.Discard) == nil {
+		t.Fatal("429 accepted")
+	}
+	if number(t, s, `select count(*) from http_limits where reason='rate_limit' and until=160000`) != 2 {
+		t.Fatal("limits")
+	}
+	f.now = 159000
+	f.poll(t, s)
+	f.now = 160000
+	f.status = 200
+	f.poll(t, s)
+	if len(f.requests) != 2 || number(t, s, "select attempts from feeds") != 0 {
+		t.Fatal("failed retry")
+	}
+}
+
+func TestFeedErrorsArePrivate(t *testing.T) {
+	s, f := setup(t)
+	f.body = rssHead + `<item><title>secret</title></item>` + rssTail
+	var out bytes.Buffer
+	err := PollDue(t.Context(), s, f.client(s), &out)
+	if err == nil || strings.Contains(out.String()+err.Error(), "secret") || strings.Contains(out.String(), "example") {
+		t.Fatal(err, out.String())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if PollDue(ctx, s, f.client(s), io.Discard) == nil {
+		t.Fatal("cancelled")
+	}
+}
+
+func TestFeedBoundary(t *testing.T) {
+	base, err := httpclient.ValidateURL("https://blog.example/team/atom")
+	must(t, err)
+	for _, raw := range []string{"../outside", "a%2fb", "я%2fb", "a%252fb", "./a", "//user@blog.example/team/a", "https://blog.example:443/a", "#x", "http://example.org/a", "a%5cb", "a%0db", "a\\b", "hello world", "https://blog.example/../x", "https://blog.example/%2E%2e/x"} {
+		if u, err := resolveLink(base, raw); err == nil {
+			t.Errorf("unsafe ref %q: %v", raw, u)
+		}
+	}
+	scope := store.FeedScope{Host: "blog.example", PathPrefix: "/team/"}
+	for _, raw := range []string{"/team-two/x", "/Team/a", "https://www.blog.example/team/x"} {
+		u, err := resolveLink(base, raw)
+		must(t, err)
+		if matches(scope, u) {
+			t.Error(raw)
+		}
+	}
+	u, err := resolveLink(base, "x?q=a%2Fb#one")
+	must(t, err)
+	if u.String() != "https://blog.example/team/x?q=a%2Fb" || !matches(scope, u) {
+		t.Fatal(u)
+	}
+}
+
+func TestAtomOriginsAndNoBackfill(t *testing.T) {
+	s, f := setup(t)
+	ctx := t.Context()
+	a := rule()
+	a.Host = "habr.com"
+	a.PathPrefix = "/ru/companies/company/"
+	a.Name = "Блог"
+	enable(t, s, a, f.now)
+	enable(t, s, rule(), f.now)
+	f.body = atomHead + `<entry><link href="https://blog.example/team/0"/><id>z</id></entry></feed>`
+	f.poll(t, s)
+	f.now += 1800000
+	f.body = atomHead + `<entry><id>new-z</id><link href="https://blog.example/team/0"/></entry>
+ <entry><link href="https://habr.com/ru/companies/company/articles/42/"/><title>Пример</title></entry>
+ <entry><id>old</id><link href="https://blog.example/team/old"/><published>1969-01-01T00:00:00Z</published></entry>
+ <entry><link href="https://blog.example/team/?x=1"/><title>Пример</title></entry>
+ <entry><link href="https://blog.example/team/?x=2"/><title>Пример</title></entry></feed>`
+	f.poll(t, s)
+	if number(t, s, "select count(*) from discoveries") != 3 || number(t, s, "select count(*) from discovery_origins") != 4 {
+		t.Fatal("wrong identities")
+	}
+	page, err := s.Inbox(ctx, store.InboxFilter{State: "new", Query: "прИмер", SubscriptionID: 2, Sort: "source", Page: 1})
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Origins != "Блог, Инфраструктура" || !page.Items[0].Supported {
+		t.Fatal(page)
+	}
+	if !errors.Is(s.DecideDiscovery(ctx, 2, "new", "save", f.now), store.ErrInvalid) {
+		t.Fatal("unsupported site saved")
+	}
+	f.now += 1800000
+	f.body = rss("https://blog.example/team/old", habr+"42/")
+	f.poll(t, s)
+	if number(t, s, "select count(*) from discoveries") != 3 {
+		t.Fatal("old redelivered")
+	}
+}
+
+func TestFeedConflictRollsBack(t *testing.T) {
+	s, f := setup(t)
+	ctx := t.Context()
+	f.headers.Set("ETag", `"first"`)
+	f.body = rssHead + `<item><link>` + habr + `41/</link><guid>fixed</guid></item>` + rssTail
+	f.poll(t, s)
+	f.headers.Set("ETag", `"bad"`)
+	f.now += 1800000
+	f.body = rssHead + `<item><link>` + habr + `42/</link></item><item><link>` + habr + `43/</link><guid>fixed</guid></item>` + rssTail
+	if !errors.Is(PollDue(ctx, s, f.client(s), io.Discard), ErrPollFailed) {
+		t.Fatal("accepted conflict")
+	}
+	if number(t, s, `select count(*) from feeds where blocked_reason is not null and etag='"first"' and last_success_at=100000`) != 1 || number(t, s, `select count(*) from feed_keys`) != 1 || number(t, s, `select count(*) from discoveries`) != 0 {
+		t.Fatal("partial commit")
+	}
+	f.now += 1800000
+	f.poll(t, s)
+	if len(f.requests) != 2 {
+		t.Fatal("blocked poll")
+	}
+	must(t, s.UnblockFeed(ctx, 1, number(t, s, "select revision from feeds")))
+	f.body = rss(habr + "42/")
+	f.poll(t, s)
+	if number(t, s, "select count(*) from discoveries") != 1 {
+		t.Fatal("lost after rollback")
+	}
+}
+
+func TestFeedRetriesAndThrottle(t *testing.T) {
+	ctx := t.Context()
+	s, f := setup(t)
+	c := f.client(s)
+	c.Policy.MaxAttempts = 2
+	_, err := s.Writer.Exec(`insert into http_limits values('habr.com',110000,'spacing')`)
+	must(t, err)
+	f.poll(t, s)
+	if len(f.requests) != 0 || number(t, s, `select count(*) from feeds where attempts=0 and last_attempt_at is null and lease_token is null`) != 1 || number(t, s, `select count(*) from http_limits`) != 1 {
+		t.Fatal("partial reservation")
+	}
+	f.now = 110000
+	f.status = 503
+	f.headers.Set("Retry-After", "60")
+	if !errors.Is(PollDue(ctx, s, c, io.Discard), ErrPollFailed) {
+		t.Fatal("503")
+	}
+	if number(t, s, `select count(*) from http_limits where until>=170000`) != 0 {
+		t.Fatal("503 paused group")
+	}
+	revision := number(t, s, "select revision from feeds")
+	f.now = 169999
+	_, err = PollOne(ctx, s, c, 1, revision)
+	must(t, err)
+	if len(f.requests) != 1 {
+		t.Fatal("early retry")
+	}
+	f.now = 170000
+	f.status = 429
+	if !errors.Is(PollDue(ctx, s, c, io.Discard), ErrPollFailed) {
+		t.Fatal("429")
+	}
+	if number(t, s, "select retry_at from feeds") != 1970000 || number(t, s, "select count(*) from http_limits where until=230000 and reason='rate_limit'") != 2 {
+		t.Fatal("final 429")
+	}
+	must(t, s.SetFeedInterval(ctx, 1, revision, 5))
+	f.now = 480000
+	_, err = PollOne(ctx, s, c, 1, revision+1)
+	must(t, err)
+	if len(f.requests) != 2 {
+		t.Fatal("exhaustion bypass")
+	}
+}
+
+func TestFeedStaleOrFailedWrite(t *testing.T) {
+	for _, mode := range []string{"pause", "write", "cancel", "expire", "malformed", "unconditional304"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f := setup(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.headers.Set("ETag", `"rejected"`)
+			f.body = rss(habr + "42/")
+			switch mode {
+			case "pause":
+				f.before = func() { must(t, s.ChangeSubscription(ctx, 1, 2, "pause", f.now)) }
+			case "write":
+				_, err := s.Writer.Exec(`create trigger deny_seen before insert on subscription_seen begin select raise(abort,'stop');end`)
+				must(t, err)
+			case "cancel":
+				f.before = cancel
+			case "expire":
+				f.before = func() { f.now += 600000 }
+			case "malformed":
+				f.body += "<x>"
+			case "unconditional304":
+				f.status = 304
+			}
+			if _, err := PollOne(ctx, s, f.client(s), 1, 2); err == nil {
+				t.Fatal("late response accepted")
+			}
+			if mode == "write" && number(t, s, "select error_count from feeds") != 1 {
+				t.Fatal("missing failure report")
+			}
+			if len(f.requests) != 1 || number(t, s, "select count(*) from feeds where last_success_at is null and etag is null") != 1 || number(t, s, "select count(*) from feed_keys") != 0 || number(t, s, "select count(*) from subscriptions where baseline_at is not null") != 0 {
+				t.Fatal("partial response")
+			}
+		})
+	}
+}
+
+func TestLastAttemptCancellationKeepsOriginalInterval(t *testing.T) {
+	s, f := setup(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := f.client(s)
+	c.Policy.MaxAttempts = 1
+	f.before = cancel
+	if err := PollDue(ctx, s, c, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	f.before = nil
+	s = openStore(t, s.Dir)
+	c = f.client(s)
+	c.Policy.MaxAttempts = 1
+	must(t, s.SetFeedInterval(t.Context(), 1, 2, 5))
+	f.now += 5 * 60000
+	_, err := PollOne(t.Context(), s, c, 1, 3)
+	must(t, err)
+	if len(f.requests) != 1 || number(t, s, `select retry_at from feeds`) != 1900000 {
+		t.Fatal("shortened interval bypassed last-attempt floor")
+	}
+	f.now = 1900000
+	must(t, PollDue(t.Context(), s, c, io.Discard))
+	if len(f.requests) != 2 {
+		t.Fatal("new cycle did not start")
+	}
+}
+
+func TestOldDuplicateEligibilityIndependentOfOrder(t *testing.T) {
+	undated := `<item><link>` + habr + `42/?query=1</link><guid>new</guid></item>`
+	old := `<item><link>` + habr + `42/</link><guid>earlier</guid><pubDate>Wed, 31 Dec 1969 00:00:00 +0000</pubDate></item>`
+	for _, body := range []string{undated + old, old + undated} {
+		s, f := setup(t)
+		f.poll(t, s)
+		f.now += 1800000
+		f.body = rssHead + body + rssTail
+		f.poll(t, s)
+		if number(t, s, "select count(*) from discoveries") != 0 || number(t, s, "select count(*) from feed_keys") != 2 || number(t, s, "select count(*) from subscription_seen") != 1 {
+			t.Errorf("old item leaked for %s", body)
+		}
+	}
+}
