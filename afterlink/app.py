@@ -257,6 +257,7 @@ def catalog_page(
         catalog_total=len(library.articles),
         total=total,
         articles=articles,
+        errors=library.errors,
         active=jobs.active_states([item.record.id for item in articles]),
         last_seen=jobs.last_seen(),
         page=page,
@@ -304,6 +305,7 @@ def article(
     if bad:
         item = find(catalog, article_id)
     job = jobs.latest(article_id)
+    active = job is not None and job.state in ("running", "queued", "retry_wait")
     paused = (
         job is not None
         and job.batch_id is not None
@@ -318,7 +320,10 @@ def article(
         duplicate=duplicate,
         bad=bad,
         job=job,
+        active=active,
         paused=paused,
+        source_only=item.manual_saved and job is not None and job.source_only,
+        retry=jobs.retry_candidate(article_id) if job and not active else None,
         last_seen=jobs.last_seen(),
     )
 

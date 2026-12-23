@@ -99,6 +99,9 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
         assert (current.checked_at, current.unavailable_since) == (now, 200)
         assert (current.html, current.md, current.record) == (first.html, first.md, first.record)
         assert read(client).h1.text == "Первая версия"
+        card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+        assert "С сайта" in card.text and "Из браузера" not in card.text
+        assert card.select_one(".job.failed #retry") and card.select_one("[role=alert]")
     state.jobs.enqueue(17, "rebuild")
     run(client, monkeypatch, lambda _: pytest.fail("local rebuild"), 400)
     card = client.get("/articles/17").text
@@ -121,6 +124,108 @@ def test_refresh_tracks_original_separately_from_local_copy(client, monkeypatch)
     for path in ("/catalog", "/articles/17", "/articles/17/read"):
         page = client.get(path).text
         assert "Простой (по умолчанию)" in page and "Оригинал недоступен" not in page
+
+
+def test_manual_checkpoint_is_not_a_saved_pair(client):
+    state = client.app.state
+    html = state.files.put(17, "browser", "html", PAGE)
+    state.jobs.enqueue(17, "refresh", html=html)
+    job = state.jobs.claim("test", 10, 30)
+    job = state.jobs.checkpoint(job, "convert", 11, html=html, html_origin="manual")
+    state.jobs.fail(job, "Сбой Pandoc", 12)
+    card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    assert "Из браузера" in card.text and card.select_one(".badge.html")
+    assert "Сбой Pandoc" in card.select_one("[role=alert]").text and card.select_one("#retry")
+    assert 'id="article-17"' in client.get("/catalog?status=errors").text
+
+
+@pytest.fixture
+def browser_copy(client, monkeypatch):
+    state = client.app.state
+    raw = PAGE.split(b"<figure>")[0] + b"</div></article>"
+    html = state.files.put(17, "browser", "html", raw)
+    state.jobs.enqueue(17, "refresh", html=html)
+    assert run(client, monkeypatch, lambda _: pytest.fail("local HTML")).state == "succeeded"
+    return state.catalog.get(17)
+
+
+@pytest.mark.parametrize(
+    "stage, error, label",
+    [
+        ("images", "Сбой изображений", "Загрузка изображений"),
+        ("convert", "Сбой Pandoc", "Markdown"),
+    ],
+)
+def test_retry_other_job_after_source_failure(
+    client, monkeypatch, browser_copy, stage, error, label
+):
+    state = client.app.state
+    jobs = state.jobs
+    jobs.enqueue(17, "images" if stage == "images" else "refresh")
+    failed = jobs.claim("test", 200, 30)
+    if stage == "convert":
+        new = state.files.put(17, "new", "html", PAGE)
+        failed = jobs.checkpoint(failed, stage, 201, html=new, html_origin="auto")
+    jobs.fail(failed, error, 202)
+    jobs.enqueue(17, "refresh")
+    latest = run(client, monkeypatch, lambda _: httpx.Response(403), 300)
+    card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    assert f"Задание №{latest.id}" in card.text and not card.select(".job.failed")
+    assert "Не удалось обновить с сайта: HTTP 403. Сохранённая копия доступна" in card.text
+    assert "Последняя проверка: 01.01.1970 00:05 UTC" in card.text
+    alerts = card.select("[role=alert]")
+    assert len(alerts) == 1 and error in alerts[0].text
+    retry = card.select_one("#retry")
+    assert f"задание №{failed.id}" in retry.text and label in retry.text
+    assert card.select_one("#reload") and read(client).h1.text == "Заголовок"
+    row = BeautifulSoup(client.get("/catalog?attention=1").text, "html.parser").select_one("tbody")
+    assert row.select_one(".badge.failed").text == "Ошибка" and "Из браузера" in row.text
+    form = retry.find_parent("form")
+    data = {"mode": retry["value"], "csrf": form.select_one("[name=csrf]")["value"]}
+    active = BeautifulSoup(client.post(form["action"], data=data).text, "html.parser")
+    assert active.select_one(".job.queued") and not active.select_one("#retry")
+    assert jobs.latest(17).html == failed.html and state.catalog.get(17).html == browser_copy.html
+
+
+def test_image_warning_does_not_turn_source_notice_into_alert(client, monkeypatch, browser_copy):
+    jobs = client.app.state.jobs
+    jobs.enqueue(17, "refresh")
+    run(client, monkeypatch, lambda _: httpx.Response(403), 200)
+    jobs.enqueue(17, "images")
+    jobs.finish_images(jobs.claim("test", 300, 30), 301, "Не все изображения скачаны")
+    card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    assert "Не удалось обновить с сайта: HTTP 403" in card.text
+    assert "Не все изображения скачаны" in card.text
+    assert not card.select("[role=alert], #retry, .failed")
+
+
+def test_manual_copy_unexpected_response_and_replacement(client, monkeypatch, browser_copy):
+    state = client.app.state
+    state.jobs.enqueue(17, "refresh")
+    run(client, monkeypatch, lambda _: httpx.Response(405), 200)
+    card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    assert "HTTP 405" in card.select_one("[role=alert]").text
+    assert card.select_one(".job.failed #retry")
+    assert "Из браузера" in card.text and card.select_one("#read")
+    state.jobs.enqueue(17, "refresh")
+    raw = state.files.open(browser_copy.html.key)
+    response = httpx.Response(200, headers={"Content-Type": "text/html"}, content=raw)
+    assert run(client, monkeypatch, lambda _: response, 300).state == "succeeded"
+    card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    assert "С сайта" in card.text and "Из браузера" not in card.text
+    assert not card.select("#retry, [role=alert]")
+
+
+def test_damaged_browser_copy_is_not_ready(client, monkeypatch, tmp_path, browser_copy):
+    state = client.app.state
+    state.jobs.enqueue(17, "refresh")
+    run(client, monkeypatch, lambda _: httpx.Response(403), 200)
+    (tmp_path / "target" / browser_copy.html.key).unlink()
+    card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
+    assert card.select_one(".badge.check") and "Из браузера" in card.text
+    assert "Сохранённая копия доступна" not in card.text and not card.select_one("#read")
+    assert "Файл отсутствует или повреждён" in card.text
+    assert 'id="article-17"' in client.get("/catalog?attention=1").text
 
 
 def test_read_html_only_and_no_untrusted_markup(client, tmp_path):

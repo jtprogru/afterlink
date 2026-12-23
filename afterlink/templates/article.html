@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% set record = article.record %}
-{% set state = 'paused' if paused else job.state if job else '' %}
+{% set state = 'paused' if paused else 'source-only' if source_only else job.state if job else '' %}
+{% set job_error = job.error if job and not source_only else none %}
+{% set check_alert = article.check_error if not article.manual_saved else none %}
 {% set page_title = record.title or 'Статья №' ~ record.id %}
 {% if 'collection' in request.query_params %}
   {% set back_url = '/collection' ~ catalog_query %}
@@ -18,7 +20,12 @@
       {% if article.html and 'html' not in bad %}<a class="button" id="read" href="/articles/{{ record.id }}/read{{ catalog_query }}">{{ icon('book') }} Читать</a>{% endif %}
       {{ original() }}
     </div>
-    {% if article.check_error %}
+    {% if source_only or (article.manual_saved and article.check_error and article.check_error not in (job_error, article.error)) %}
+      <p>Не удалось обновить с сайта: {{ job.error if source_only else article.check_error }}. Сохранённая копия доступна.
+        {% if article.unavailable_since is not none %}Недоступен обработчику с {{ article.unavailable_since|timestamp }}.{% endif %}
+        {% if article.checked_at is not none %}Последняя проверка: {{ article.checked_at|timestamp }}.{% endif %}
+      </p>
+    {% elif check_alert %}
       <p role="alert">
         {% if article.unavailable_since is not none %}
           <strong>Оригинал недоступен.</strong> Впервые замечено: {{ article.unavailable_since|timestamp }}.
@@ -35,20 +42,27 @@
         <div class="row"><h2>{{ icon('pulse') }} Обработка</h2>
           {% if job %}<span class="badge {{ state }}" data-announce>{{ job_states[state] }}</span>{% endif %}
         </div>
-        {% if article.error and article.error not in (job.error, article.check_error) %}<p role="alert">{{ article.error }}</p>{% endif %}
+        {% if article.error and article.error not in (job_error, check_alert) %}<p role="alert">{{ article.error }}</p>{% endif %}
         {% if job %}
           <p>Задание №{{ job.id }} · {{ job.updated_at|timestamp }}{% if job.batch_id %} · <a id="batch-link" href="/processing#batch-{{ job.batch_id }}">Партия №{{ job.batch_id }}</a>{% endif %}</p>
           <p>Этап: {{ job_stages.get(job.stage, job.stage) }} · Попыток HTTP: {{ job.attempts }} (HTML)</p>
           {% if job.next_at and not paused %}<p>Следующая попытка: {{ job.next_at|timestamp }}</p>{% endif %}
-          {% if job.error and job.error != article.check_error %}<p role="alert">{{ job.error }}</p>{% endif %}
+          {% if job_error and job_error != check_alert %}
+            {% if article.manual_saved and state == 'succeeded' %}<p class="hint">{{ job_error }}</p>
+            {% else %}<p role="alert">{{ job_error }}</p>{% endif %}
+          {% endif %}
           {% if job.html and job.html != article.html %}<p>Сохранён промежуточный HTML для повторной обработки.</p>{% endif %}
         {% else %}
           <p class="hint">Обработчик скачает статью и создаст локальные копии в HTML и Markdown.</p>
         {% endif %}
-        {% if not job or job.state not in ('running', 'queued', 'retry_wait') %}
+        {% if retry and retry.id != job.id and retry.error and retry.error != article.error %}
+          <p role="alert">Задание №{{ retry.id }}: {{ retry.error }}</p>
+        {% endif %}
+        {% if not active %}
           <form method="post" action="/articles/{{ record.id }}/jobs{{ catalog_query }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            {% if job and job.state == 'failed' %}<button id="retry" name="mode" value="retry">{{ icon('sync') }} Повторить</button>
+            {% if retry %}
+              <button id="retry" name="mode" value="retry">{{ icon('sync') }} Повторить{% if retry.id != job.id %} задание №{{ retry.id }} · {{ job_stages.get(retry.stage, retry.stage) }}{% endif %}</button>
             {% elif not article.md and article.status != 'check' %}<button id="process" name="mode" value="process">{{ icon('play') }} Обработать</button>{% endif %}
             {% if article.html and 'html' not in bad %}
               <button id="images" name="mode" value="images" class="secondary">{{ icon('image') }} Скачать изображения</button>
@@ -81,6 +95,7 @@
           {% if record.hubs %}<dt>Хабы</dt><dd>{{ record.hubs|join(', ') }}</dd>{% endif %}
           <dt>Источник</dt><dd>{{ record.domain }}</dd>
           <dt>Способ добавления</dt><dd>{{ sources.get(article.source, article.source) }}</dd>
+          {% if article.html %}<dt>Происхождение HTML</dt><dd>{{ html_origins.get(article.html_origin, 'Неизвестно') }}</dd>{% endif %}
           <dt>Добавлена</dt><dd>{{ article.created_at|timestamp }}</dd>
           <dt>Запись обновлена</dt><dd>{{ article.updated_at|timestamp }}</dd>
           <dt>Оригинал</dt>

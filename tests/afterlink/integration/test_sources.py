@@ -225,6 +225,9 @@ def test_browser_html_after_403(tmp_path):
         assert (current.html, current.md) == (saved.html, saved.md)
         assert "First paragraph" in client.get(path + "/read").text
         check_lists(0, False)
+        card = BeautifulSoup(client.get(path).text, "html.parser")
+        assert "Из браузера" in card.text and "HTTP 403" in card.text
+        assert card.select_one("#reload") and not card.select_one('[value="retry"], [role="alert"]')
         assert client.post(path + "/jobs", data={**csrf, "mode": "retry"}).status_code == 409
         with pytest.raises(Conflict):
             batches.start(retry=(record.id,))
@@ -285,6 +288,8 @@ def test_retry_behind_source_failure(tmp_path, monkeypatch, failure, action):
         assert current.error == (failed.error if failure == "convert" else None)
         assert "First paragraph" in client.get(path + "/read").text
         card = BeautifulSoup(client.get(path).text, "html.parser")
+        assert "HTTP 403" in card.text and failed.error in card.text
+        assert f"№{failed.id}" in card.select_one("#retry").text
         assert catalog.library().errors == {record.id}
         assert catalog.summary()["errors"] == 1
         assert catalog.list_page(1, status="errors") == [current]

@@ -203,7 +203,7 @@ button:active, .button:active { transform: translateY(1px); }
 .stats dd { font-size: 1.75rem; font-weight: 700; letter-spacing: -.035em; font-variant-numeric: tabular-nums; margin-top: .2rem; line-height: 1.2; }
 .saved, .succeeded { --tone: var(--green); }
 .waiting, .queued, .paused { --tone: var(--gold); }
-.html, .running, .active { --tone: var(--blue); }
+.html, .manual, .source-only, .running, .active { --tone: var(--blue); }
 .check, .retry_wait { --tone: var(--purple); }
 .errors, .failed { --tone: var(--danger); }
 .cancelled, .stopped { --tone: var(--muted); }
