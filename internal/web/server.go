@@ -45,6 +45,7 @@ func New(db *store.Store, client *httpclient.Client, host string) (http.Handler,
 	}
 	rand.Read(s.secret[:])
 	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("POST "+articlesAPIPath, s.addArticlesAPI)
 	mux.HandleFunc("POST /theme", s.theme)
 	for path, mime := range map[string]string{
 		"/static/style.css":                 "text/css; charset=utf-8",

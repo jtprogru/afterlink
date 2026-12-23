@@ -49,29 +49,51 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
+	api := r.URL.Path == articlesAPIPath
+	reject := func(message string, status int) {
+		if api {
+			apiError(w, status, message)
+			return
+		}
+		http.Error(w, message, status)
+	}
 	// net/http otherwise logs panic values and a stack trace.
 	defer func() {
 		if recover() != nil {
-			http.Error(w, "Внутренняя ошибка", 500)
+			reject("Внутренняя ошибка", 500)
 		}
 	}()
 	if r.Host != s.host || r.URL.Host != "" && r.URL.Host != s.host {
-		http.Error(w, "Неверный адрес сервера", 400)
+		reject("Неверный адрес сервера", 400)
 		return
 	}
 	if remote, err := netip.ParseAddrPort(r.RemoteAddr); err != nil || !remote.Addr().IsLoopback() {
-		http.Error(w, "Только локальные подключения", http.StatusForbidden)
+		reject("Только локальные подключения", http.StatusForbidden)
 		return
 	}
 	origin, site := r.Header.Values("Origin"), r.Header.Values("Sec-Fetch-Site")
 	// Chromium sends Origin: null on native POSTs under Referrer-Policy: no-referrer.
 	nativeForm := r.Method == http.MethodPost && len(site) == 1 && site[0] == "same-origin" && len(origin) == 1 && origin[0] == "null"
 	if s.protection.Check(r) != nil || len(site) > 1 || len(origin) > 1 || len(origin) == 1 && origin[0] != "http://"+s.host && !nativeForm {
-		http.Error(w, "Недопустимый источник запроса", http.StatusForbidden)
+		reject("Недопустимый источник запроса", http.StatusForbidden)
 		return
 	}
 	if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path || strings.ContainsRune(r.URL.Path, '\\') {
 		http.NotFound(w, r)
+		return
+	}
+	// Only the local, non-browser API uses a body other than a CSRF-protected form.
+	if api {
+		if len(origin) != 0 || len(site) != 0 {
+			reject("API не принимает запросы из браузера", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			reject("Используйте POST", http.StatusMethodNotAllowed)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
 		return
 	}
 	var sess session
