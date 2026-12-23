@@ -164,7 +164,9 @@ class Worker:
             )
 
         try:
-            html = job.html or (article.html if job.mode != "refresh" else None)
+            html, html_origin = job.html, job.html_origin
+            if not html and job.mode != "refresh":
+                html, html_origin = article.html, article.html_origin
             if html:
                 if not images_only:
                     job = self.jobs.checkpoint(job, "verify", self.clock())
@@ -196,10 +198,18 @@ class Worker:
             if not html:
                 self.jobs.record_check(job, self.clock())
                 html = self.files.put(job.article_id, version, "html", raw)
+                html_origin = "auto"
                 if self.files.inspect(html.key) != html:
                     raise StorageError("Ошибка проверки HTML")
             if not images_only:
-                job = self.jobs.checkpoint(job, "convert", self.clock(), html=html, details=details)
+                job = self.jobs.checkpoint(
+                    job,
+                    "convert",
+                    self.clock(),
+                    html=html,
+                    html_origin=html_origin,
+                    details=details,
+                )
                 log.info("%s Конвертация HTML в Markdown через Pandoc", context)
                 markdown = convert(markdown_source(details, body))
             warning = None

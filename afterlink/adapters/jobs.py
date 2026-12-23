@@ -6,7 +6,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..catalog import merge_record
-from ..ports import Artifact, Conflict, Job, Record, StorageError
+from ..ports import Artifact, Conflict, HTMLOrigin, Job, Record, StorageError
 from .catalog import read_article, save_publication
 from .db import connect
 
@@ -124,6 +124,7 @@ class Jobs:
             if article is None:
                 raise Conflict("Статья не найдена")
             stage = "queued"
+            origin: HTMLOrigin | None = "manual" if html else None
             if mode == "images":
                 if not article["html"]:
                     raise Conflict("Сначала загрузите HTML статьи")
@@ -132,15 +133,15 @@ class Jobs:
             if mode == "retry":
                 if latest is None or latest.state != "failed":
                     raise Conflict("Нет неудачного задания для повтора")
-                mode, html = latest.mode, latest.html
+                mode, html, origin = latest.mode, latest.html, latest.html_origin
                 if latest.stage == "images":
                     stage = "images"
             if mode == "rebuild" and not (article["html"] or html):
                 raise Conflict("Сначала загрузите HTML статьи")
             row = db.execute(
-                """INSERT INTO jobs(article_id,mode,stage,html,updated_at)
-                VALUES(?,?,?,?,?) RETURNING *""",
-                (article_id, mode, stage, _dump(html), time.time()),
+                """INSERT INTO jobs(article_id,mode,stage,html,html_origin,updated_at)
+                VALUES(?,?,?,?,?,?) RETURNING *""",
+                (article_id, mode, stage, _dump(html), origin, time.time()),
             ).fetchone()
             return _job(row)
 
@@ -214,25 +215,31 @@ class Jobs:
         now: float,
         *,
         html: Artifact | None = None,
+        html_origin: HTMLOrigin | None = None,
         details: Record | None = None,
         attempt: bool = False,
     ) -> Job:
+        if html is not None and html == job.html and html_origin is None:
+            html_origin = job.html_origin
         with connect(self.root, write=True) as db:
             data = _dump(html)
             saved = _update(
                 db,
                 job,
                 now,
-                "stage=?,attempts=attempts+?,html=coalesce(?,html)",
+                """stage=?, attempts=attempts+?, html=coalesce(?,html),
+                html_origin=CASE WHEN ? IS NULL THEN html_origin ELSE ? END""",
                 stage,
                 attempt,
                 data,
+                data,
+                html_origin,
             )
             if html:
                 inserted = db.execute(
-                    """UPDATE articles SET html=?,status='html',updated_at=?
+                    """UPDATE articles SET html=?,html_origin=?,status='html',updated_at=?
                     WHERE id=? AND html IS NULL AND md IS NULL""",
-                    (data, now, job.article_id),
+                    (data, html_origin, now, job.article_id),
                 )
                 if inserted.rowcount and details is not None:
                     if details.id != job.article_id:
@@ -264,14 +271,16 @@ class Jobs:
             raise Conflict("Статья не соответствует заданию")
         data = _dump(html)
         with connect(self.root, write=True) as db:
-            _update(
+            published = _update(
                 db,
                 job,
                 now,
                 """state='succeeded', stage='done',html=?,error=?,
+                html_origin=CASE WHEN html=? THEN html_origin END,
                 token=NULL,owner=NULL,lease_until=0""",
                 data,
                 warning,
+                data,
             )
             row = db.execute("SELECT * FROM articles WHERE id=?", (job.article_id,)).fetchone()
             previous = read_article(row)
@@ -284,15 +293,17 @@ class Jobs:
             if previous.md or previous.error or (previous.html and previous.html != html):
                 db.execute(
                     """INSERT INTO archive_versions
-                    (replaced_by,article_id,html,md,status,error,updated_at)
-                    SELECT ?,id,html,md,status,error,updated_at FROM articles WHERE id=?""",
+                    (replaced_by,article_id,html,html_origin,md,status,error,updated_at)
+                    SELECT ?,id,html,html_origin,md,status,error,updated_at
+                    FROM articles WHERE id=?""",
                     (job.id, job.article_id),
                 )
             db.execute(
-                """UPDATE articles SET html=?,md=?,status='saved',error=NULL,updated_at=?,
-                title=?,author=?,published_at=?,hubs=?,page=? WHERE id=?""",
+                """UPDATE articles SET html=?,html_origin=?,md=?,status='saved',error=NULL,
+                updated_at=?,title=?,author=?,published_at=?,hubs=?,page=? WHERE id=?""",
                 (
                     data,
+                    published.html_origin,
                     _dump(md),
                     now,
                     merged.title,

@@ -126,7 +126,7 @@ class Run:
 def _candidates(conn: sqlite3.Connection, after: int = 0) -> list[sqlite3.Row]:
     return conn.execute(
         """
-        SELECT a.id, a.seq, a.html IS NULL AS needs_http, j.mode, j.stage, j.html,
+        SELECT a.id, a.seq, a.html IS NULL AS needs_http, j.mode, j.stage, j.html, j.html_origin,
             CASE WHEN j.state IN ('queued','running','retry_wait') THEN 'busy'
                  WHEN a.status='check' THEN 'check'
                  WHEN j.state='failed' OR a.error IS NOT NULL THEN 'failed'
@@ -155,7 +155,8 @@ def _create(conn: sqlite3.Connection, rows: list[sqlite3.Row], kind: str, now: f
         "INSERT INTO batches(kind,created_at) VALUES (?,?) RETURNING id", (kind, now)
     ).fetchone()[0]
     conn.executemany(
-        "INSERT INTO jobs(article_id,mode,batch_id,updated_at,html,stage) VALUES (?,?,?,?,?,?)",
+        """INSERT INTO jobs(article_id,mode,batch_id,updated_at,html,html_origin,stage)
+        VALUES (?,?,?,?,?,?,?)""",
         [
             (
                 r["id"],
@@ -163,6 +164,7 @@ def _create(conn: sqlite3.Connection, rows: list[sqlite3.Row], kind: str, now: f
                 batch,
                 now,
                 r["html"] if kind == "retry" else None,
+                r["html_origin"] if kind == "retry" else None,
                 "images" if kind == "retry" and r["stage"] == "images" else "queued",
             )
             for r in rows

@@ -152,6 +152,7 @@ class JobStore(Protocol):
         now: float,
         *,
         html: Artifact | None = None,
+        html_origin: HTMLOrigin | None = None,
         details: Record | None = None,
         attempt: bool = False,
     ) -> Job: ...

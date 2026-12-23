@@ -159,12 +159,26 @@ def test_p02_publish(tmp_path, queue):
     assert job.state == "succeeded" and job.attempts == 1
     article = Catalog(tmp_path).get(42)
     assert article.status == "saved" and article.record.title == "Title"
+    assert job.html_origin == article.html_origin == "auto"
     assert Files(tmp_path).open(article.html.key) == PAGE
     assert b"# Title" in Files(tmp_path).open(article.md.key)
 
 
 def offline(request):
     pytest.fail("Unexpected HTTP")
+
+
+def publish_manual(root, record, raw):
+    db.initialize(root)
+    Catalog(root).merge_batch([record], "test")
+    jobs = Jobs(root)
+    html = Files(root).put(record.id, "browser", "html", raw)
+    jobs.enqueue(record.id, "refresh", html=html)
+    assert execute(root, jobs, offline)
+    article = Catalog(root).get(record.id)
+    assert article.status == "saved" and article.html_origin == "manual"
+    assert article.html == html and article.md
+    return jobs, article
 
 
 def test_p06_retry_conversion(tmp_path, queue, monkeypatch):
@@ -176,11 +190,13 @@ def test_p06_retry_conversion(tmp_path, queue, monkeypatch):
         assert execute(tmp_path, queue)
     failed = queue.latest(42)
     assert failed.state == "failed" and failed.stage == "convert" and "Pandoc" in failed.error
+    assert failed.html_origin == "auto"
     assert Files(tmp_path).open(failed.html.key) == PAGE
     queue.enqueue(42, "retry")
     assert execute(tmp_path, queue, offline, now=200)
     assert queue.latest(42).state == "succeeded"
-    assert Catalog(tmp_path).get(42).html == failed.html
+    article = Catalog(tmp_path).get(42)
+    assert article.html == failed.html and article.html_origin == "auto"
 
 
 @pytest.mark.parametrize("mode", ["process", "rebuild"])
@@ -192,6 +208,20 @@ def test_p06_reuse(tmp_path, queue, mode):
     after = Catalog(tmp_path).get(42)
     assert before.html == after.html and before.md != after.md
     assert queue.latest(42).attempts == 0
+
+
+def test_manual_rebuild_then_network_refresh(tmp_path):
+    jobs, before = publish_manual(tmp_path, Record(42, URL), PAGE)
+    jobs.enqueue(42, "rebuild")
+    assert execute(tmp_path, jobs, offline, now=200)
+    rebuilt = Catalog(tmp_path).get(42)
+    assert rebuilt.html == before.html and rebuilt.md != before.md
+    assert jobs.latest(42).html_origin == rebuilt.html_origin == "manual"
+    jobs.enqueue(42, "refresh")
+    assert execute(tmp_path, jobs, now=300)
+    current = Catalog(tmp_path).get(42)
+    assert current.html != before.html and current.html.sha256 == before.html.sha256
+    assert jobs.latest(42).html_origin == current.html_origin == "auto"
 
 
 def test_p06_failed_refresh(tmp_path, queue):
@@ -338,6 +368,7 @@ def test_p07_publication_rollback(tmp_path, queue):
         execute(tmp_path, queue)
     partial = Catalog(tmp_path).get(42)
     assert partial.status == "html" and partial.md is None
+    assert queue.latest(42).html_origin == partial.html_origin == "auto"
     assert Files(tmp_path).open(partial.html.key) == PAGE
     assert queue.latest(42).state == "running"
     with db.connect(tmp_path, write=True) as conn:
@@ -345,7 +376,8 @@ def test_p07_publication_rollback(tmp_path, queue):
     assert execute(tmp_path, queue, offline, now=200)
     assert queue.latest(42).state == "succeeded"
     assert not execute(tmp_path, queue, offline, now=300)
-    assert Catalog(tmp_path).get(42).html == partial.html
+    published = Catalog(tmp_path).get(42)
+    assert published.html == partial.html and published.html_origin == "auto"
 
 
 def test_p07_storage_failure_stops_worker(tmp_path, queue):

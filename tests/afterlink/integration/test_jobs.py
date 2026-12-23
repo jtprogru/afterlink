@@ -163,6 +163,34 @@ def test_html_checkpoint_on_reclaim(jobs: Jobs) -> None:
     assert article and article.html == HTML and not article.md and article.status == "html"
 
 
+def test_first_manual_checkpoint_and_retry(jobs: Jobs) -> None:
+    jobs.enqueue(1, "refresh", html=HTML)
+    job = jobs.claim("first", 10, 10)
+    assert job and job.html_origin == "manual"
+    job = jobs.checkpoint(job, "convert", 11, html=HTML)
+    jobs.fail(job, "Pandoc", 12)
+    article = Catalog(jobs.root).get(1)
+    assert article and article.status == "html" and not article.manual_saved
+    assert article.html_origin == "manual" and article.error == "Pandoc"
+    assert Batches(jobs.root).preview().failed == (1,)
+    retry = running(jobs, "retry")
+    assert retry.html_origin == "manual" and retry.html == HTML
+    jobs.complete(retry, ARTICLE, HTML, MD, 15)
+    assert Catalog(jobs.root).get(1).manual_saved
+
+
+def test_unknown_replacement_does_not_inherit_manual_origin(jobs: Jobs) -> None:
+    catalog = Catalog(jobs.root)
+    jobs.enqueue(1, "refresh", html=HTML)
+    job = jobs.claim("first", 10, 10)
+    jobs.complete(job, ARTICLE, HTML, MD, 11)
+    assert catalog.get(1).manual_saved
+    job = running(jobs, "refresh")
+    jobs.checkpoint(job, "convert", 11, html=NEW_HTML)
+    jobs.complete(job, ARTICLE, NEW_HTML, NEW_MD, 12)
+    assert catalog.get(1).html_origin is None
+
+
 def test_retry_reuses_refresh_checkpoint(jobs: Jobs) -> None:
     refresh = jobs.checkpoint(running(jobs, "refresh"), "http", 11, attempt=True)
     job = jobs.checkpoint(refresh, "convert", 12, html=HTML)
@@ -236,7 +264,7 @@ def test_rollback_publication(jobs: Jobs) -> None:
     jobs.enqueue(1, "refresh")
     claimed = jobs.claim("b", 12, 10)
     assert claimed
-    job = jobs.checkpoint(claimed, "convert", 13, html=NEW_HTML)
+    job = jobs.checkpoint(claimed, "convert", 13, html=NEW_HTML, html_origin="auto")
     with connect(jobs.root, write=True) as db:
         db.execute("""CREATE TRIGGER stop_publish BEFORE UPDATE OF md ON articles
             BEGIN SELECT RAISE(ABORT,'stop'); END""")
@@ -248,12 +276,13 @@ def test_rollback_publication(jobs: Jobs) -> None:
         db.execute("DROP TRIGGER stop_publish")
         assert db.execute("SELECT count(*) FROM archive_versions").fetchone()[0] == 0
     resumed = Jobs(jobs.root).claim("c", 22, 10)
-    assert resumed and resumed.html == NEW_HTML
+    assert resumed and resumed.html == NEW_HTML and resumed.html_origin == "auto"
     jobs.complete(resumed, ARTICLE, NEW_HTML, NEW_MD, 23)
     with pytest.raises(Conflict):
         jobs.complete(resumed, ARTICLE, NEW_HTML, NEW_MD, 24)
     current = catalog.get(1)
     assert current and current.md == NEW_MD and current.html == NEW_HTML
+    assert current.html_origin == "auto"
 
 
 def test_paused_batch_loses_lease(jobs: Jobs) -> None:
