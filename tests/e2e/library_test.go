@@ -155,7 +155,7 @@ func articleHTML(n int) string {
 	extra := ""
 	if n == 1 {
 		extra = `<p>CI/CD error_budget</p><pre><code>` + strings.Repeat("print(42)", 45) + `</code></pre>
-<table><tr>` + strings.Repeat(`<td>1234567890</td>`, 24) + `</tr></table>
+<table><tr>` + strings.Repeat(`<td>1234567890</td>`, 48) + `</tr></table>
 <img src="` + imageURL + `" alt="Схема" srcset="https://outside.invalid/x">
 <iframe src="https://outside.invalid/"></iframe><script>fetch('https://outside.invalid/')</script>`
 	} else {
