@@ -144,6 +144,30 @@ def test_versions_survive_merge(store):
     assert actual.html == article.html and actual.md == article.md
 
 
+def test_manual_copy_survives_merge_and_verification(store):
+    store.merge_batch([record(7)], "json")
+    store.import_snapshot(
+        [
+            replace(
+                store.get(7),
+                status="saved",
+                html=Artifact("7/v.html", 5, "x"),
+                md=Artifact("7/v.md", 3, "y"),
+                html_origin="manual",
+            )
+        ]
+    )
+    store.merge_batch([record(7, title="Updated")], "manual")
+    item = store.get(7)
+    assert item.manual_saved and item.source == "json"
+    assert store.library().select({"manual_html": "1"}) == [item]
+    store.record_verification(7, "check")
+    assert store.get(7).html_origin == "manual"
+    assert not store.library().select({"manual_html": "1"})
+    assert store.library().select({"attention": "1"}) == [store.get(7)]
+    assert store.summary() == store.library().summary()
+
+
 def test_snapshot_rollback(store):
     store.merge_batch([record(7)], "legacy")
     original = store.get(7)
@@ -222,6 +246,7 @@ class MemoryCatalog:
                 previous,
                 status=item.status,
                 html=item.html,
+                html_origin=item.html_origin,
                 md=item.md,
                 error=item.error,
                 updated_at=time.time(),

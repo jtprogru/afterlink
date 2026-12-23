@@ -66,9 +66,12 @@
           <h2>Состояние архива</h2>
           <p><a href="/catalog?readable=1">Локально: {{ readable }} из {{ summary.total }} ({{ (100 * readable / summary.total)|round|int }}%)</a></p>
           <div class="row">
-            {% for key, label in [('saved','Сохранены'), ('html','Только HTML'), ('check','Проверить')] %}
-              <a href="/catalog?status={{ key }}">{{ label }}: {{ summary[key] }}</a>
-            {% endfor %}
+            <div>
+              <a href="/catalog?status=saved">Сохранены: {{ summary.saved }}</a><br>
+              <a href="/catalog?manual_html=1">Из браузера: {{ manual_html }}</a>
+            </div>
+            <a href="/catalog?status=html">Только HTML: {{ summary.html }}</a>
+            <a href="/catalog?status=check">Проверить: {{ summary.check }}</a>
             <a href="/catalog?unavailable=1">Оригинал недоступен: {{ unavailable }}</a>
             <a href="/catalog?status=errors">Ошибки: {{ summary.errors }}</a>
           </div>

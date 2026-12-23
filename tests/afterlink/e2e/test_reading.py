@@ -11,6 +11,78 @@ from afterlink.images import image_id
 from afterlink.ports import Record
 
 
+@pytest.mark.parametrize("javascript,theme", [(False, "light"), (True, "dark")])
+def test_browser_upload_after_403(server, tmp_path, javascript, theme):
+    with server() as client, sync_playwright() as pw:
+        record = Record(17, "https://habr.com/ru/articles/17/", "Пример")
+        Catalog(tmp_path).merge_batch([record], "manual")
+        jobs = Jobs(tmp_path)
+
+        def deny(now):
+            job = jobs.claim("test", now, 30)
+            jobs.record_check(job, now + 1, "HTTP 403", unavailable=True)
+            jobs.fail(job, "HTTP 403", now + 2, source_failure=True)
+
+        jobs.enqueue(17)
+        deny(10)
+        page = pw.chromium.launch().new_page(
+            base_url=str(client.base_url),
+            java_script_enabled=javascript,
+            color_scheme=theme,
+            viewport={"width": 320, "height": 800},
+        )
+        if javascript:
+            page.clock.install()
+
+        def refresh():
+            if javascript:
+                page.clock.fast_forward(5100)
+            else:
+                page.get_by_role("link", name="Обновить статус").click()
+
+        page.goto("/articles/17")
+        expect(page.get_by_role("alert")).to_contain_text("HTTP 403")
+        expect(page.locator("#retry")).to_be_visible()
+        page.locator("summary", has_text="Загрузить HTML").click()
+        raw = (
+            b'<article data-article-id="17"><h1>Title</h1>'
+            b'<div id="post-content-body">Local</div></article>'
+        )
+        page.locator("#html-file").set_input_files(
+            {"name": "17.html", "mimeType": "text/html", "buffer": raw}
+        )
+        page.get_by_role("button", name="Обновить из файла").click()
+        expect(page.locator(".job.queued")).to_be_visible()
+        expect(page.locator("#retry")).to_have_count(0)
+        job = jobs.claim("test", 20, 30)
+        md = Files(tmp_path).put(17, "browser", "md", b"Local")
+        jobs.complete(job, record, job.html, md, 21)
+        refresh()
+        expect(page.locator(".job.succeeded")).to_be_visible()
+        expect(page.locator("#article")).to_contain_text("Сохранённая копия доступна")
+        expect(page.locator("[role=alert], #retry")).to_have_count(0)
+        page.locator("#reload").click()
+        expect(page.locator(".job.queued")).to_be_visible()
+        deny(30)
+        refresh()
+        expect(page.locator(".job")).to_contain_text(f"Задание №{jobs.latest(17).id}")
+        expect(page.locator("#article")).to_contain_text("Не удалось обновить с сайта: HTTP 403")
+        expect(page.locator("[role=alert], #retry, .failed")).to_have_count(0)
+        expect(page.locator("#reload")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.goto("/processing")
+        expect(page.locator("#count-failed")).to_have_text("2")
+        expect(page.locator("#retry-17")).to_have_count(0)
+        page.goto("/")
+        page.get_by_role("link", name="Из браузера: 1").click()
+        page.locator("#read-17").click()
+        expect(page.locator(".prose")).to_contain_text("Local")
+        page.get_by_role("link", name="К карточке статьи").click()
+        page.get_by_role("link", name="В каталог").click()
+        expect(page.locator("#manual_html")).to_be_checked()
+        expect(page.locator("#article-17")).to_be_visible()
+
+
 @pytest.mark.parametrize("javascript,width", [(False, 320), (True, 1280)])
 def test_local_reader(server, tmp_path, javascript, width):
     with server() as client, sync_playwright() as playwright:

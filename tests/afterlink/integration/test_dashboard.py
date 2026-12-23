@@ -161,9 +161,26 @@ def test_archive_breakdown(tmp_path, library):
         archive = BeautifulSoup(client.get("/").text, "html.parser").select_one("#archive")
         assert archive and "3 из 6 (50%)" in archive.text
         links = archive.select('a[href^="/catalog"]')
-        for link, group in zip(links, [[a, c, d], [a, c], [d], [e], [c], [c, e, f]], strict=True):
+        groups = [[a, c, d], [a, c], [], [d], [e], [c], [c, e, f]]
+        for link, group in zip(links, groups, strict=True):
             assert str(len(group)) in link.text
             assert ids(client.get(link["href"])) == group
+
+
+def test_manual_html_counts_as_saved_despite_unavailable_source(tmp_path, library):
+    _, _, c, _, e, f = library
+    with TestClient(create_app(tmp_path)) as client:
+        state = client.app.state
+        old = state.catalog.get(c)
+        html = state.files.put(c, "browser", "html", state.files.open(old.html.key))
+        state.jobs.enqueue(c, "refresh", html=html)
+        state.jobs.complete(state.jobs.claim("test", 20, 30), old.record, html, old.md, 21)
+        doc = BeautifulSoup(client.get("/").text, "html.parser")
+        link = doc.select_one('#archive a[href="/catalog?manual_html=1"]')
+        assert link.text == "Из браузера: 1" and ids(client.get(link["href"])) == [c]
+        assert "Сохранены: 2" in doc.text and "Оригинал недоступен: 1" in doc.text
+        assert doc.select_one(".errors dd").text == "2"
+        assert ids(client.get("/catalog?status=errors")) == [e, f]
 
 
 def test_attention_union(tmp_path, library):

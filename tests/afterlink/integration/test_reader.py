@@ -136,6 +136,7 @@ def test_manual_checkpoint_is_not_a_saved_pair(client):
     card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
     assert "Из браузера" in card.text and card.select_one(".badge.html")
     assert "Сбой Pandoc" in card.select_one("[role=alert]").text and card.select_one("#retry")
+    assert 'id="article-17"' not in client.get("/catalog?manual_html=1").text
     assert 'id="article-17"' in client.get("/catalog?status=errors").text
 
 
@@ -214,6 +215,7 @@ def test_manual_copy_unexpected_response_and_replacement(client, monkeypatch, br
     card = BeautifulSoup(client.get("/articles/17").text, "html.parser")
     assert "С сайта" in card.text and "Из браузера" not in card.text
     assert not card.select("#retry, [role=alert]")
+    assert 'id="article-17"' not in client.get("/catalog?manual_html=1").text
 
 
 def test_damaged_browser_copy_is_not_ready(client, monkeypatch, tmp_path, browser_copy):
@@ -225,6 +227,7 @@ def test_damaged_browser_copy_is_not_ready(client, monkeypatch, tmp_path, browse
     assert card.select_one(".badge.check") and "Из браузера" in card.text
     assert "Сохранённая копия доступна" not in card.text and not card.select_one("#read")
     assert "Файл отсутствует или повреждён" in card.text
+    assert 'id="article-17"' not in client.get("/catalog?manual_html=1").text
     assert 'id="article-17"' in client.get("/catalog?attention=1").text
 
 

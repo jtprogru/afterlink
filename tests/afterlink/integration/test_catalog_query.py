@@ -81,13 +81,42 @@ def test_combined_filters(tmp_path):
         assert "page=2" in link["href"]
 
 
+def test_manual_html_combines_with_catalog_filters(tmp_path, library):
+    a, _, _, d, *_ = library
+    with TestClient(create_app(tmp_path)) as client:
+        state = client.app.state
+        for i in (a, d):
+            item = state.catalog.get(i)
+            html = state.files.put(i, "browser", "html", state.files.open(item.html.key))
+            state.jobs.enqueue(i, "refresh", html=html)
+            job = state.jobs.claim("test", 20, 30)
+            md = state.files.put(i, "browser", "md", b"Local")
+            state.jobs.complete(job, item.record, html, md, 21)
+        state.jobs.enqueue(a, "refresh")
+        job = state.jobs.claim("test", 30, 30)
+        state.jobs.record_check(job, 31, "HTTP 403", unavailable=True)
+        state.jobs.fail(job, "HTTP 403", 32, source_failure=True)
+        path = "/catalog?manual_html=1&status=saved"
+        assert ids(client.get(path)) == [a, d]
+        assert ids(client.get(path + "&site=medium.com")) == [d]
+        assert ids(client.get(path + "&q=delta&unavailable=1")) == []
+        result = client.get(path + "&q=alpha&unavailable=1&site=habr.com")
+        assert ids(result) == [a]
+        doc = BeautifulSoup(result.text, "html.parser")
+        assert [badge.text for badge in doc.select("tbody .badge")] == ["Сохранена", "Из браузера"]
+        assert doc.select_one("#manual_html[checked]") and "Сохранены из браузера" in doc.text
+        state.catalog.record_verification(a, "check")
+        assert ids(client.get("/catalog?manual_html=1")) == [d]
+        assert a in ids(client.get("/catalog?attention=1"))
+
+
 def test_invalid_query(tmp_path, library):
     with TestClient(create_app(tmp_path)) as client:
         for year in ("202x", "202", "0000", "20201", "２０２０"):
             assert client.get("/catalog", params={"year": year}).status_code == 422
         assert ids(client.get("/catalog?year=")) == list(library)
         assert ids(client.get("/catalog?year=0001")) == []
-        for flag in ("readable", "attention", "unavailable", "known"):
+        for flag in ("readable", "manual_html", "attention", "unavailable", "known"):
             for value in ("", "0", "yes", "2"):
                 assert client.get("/catalog", params={flag: value}).status_code == 422
         for query in ("sort=unknown", "sort=", "size=3", "status=unknown"):

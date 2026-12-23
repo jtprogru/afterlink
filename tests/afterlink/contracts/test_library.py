@@ -24,6 +24,19 @@ def test_archive_discovery(tmp_path, library):
     assert [item.record.id for item in catalog.library().older(today)] == [9, a, c, e]
 
 
+def test_manual_filter_requires_complete_pair(tmp_path, library):
+    items = Catalog(tmp_path).library()
+    saved = replace(items.articles[0], html_origin="manual", unavailable_since=20)
+    items.articles = [
+        saved,
+        replace(saved, html=None),
+        replace(saved, md=None),
+        replace(saved, html_origin=None),
+        replace(saved, status="check"),
+    ]
+    assert items.select({"manual_html": "1", "unavailable": "1"}) == [saved]
+
+
 def test_publication_years(tmp_path, library):
     catalog = Catalog(tmp_path)
     catalog.merge_batch(

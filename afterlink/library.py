@@ -97,6 +97,8 @@ class Library:
             items = [a for a in items if a.status == status]
         if params.get("readable") == "1":
             items = [a for a in items if a.readable]
+        if params.get("manual_html") == "1":
+            items = [a for a in items if a.manual_saved]
         if params.get("attention") == "1":
             items = [a for a in items if a.status == "check" or a.record.id in self.errors]
         if params.get("unavailable") == "1":

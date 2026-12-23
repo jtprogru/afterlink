@@ -48,6 +48,7 @@ PAGE_SIZES = (10, 25, 50, 100, 500)
 SORTS = {"added": "По добавлению", "published": "По публикации", "title": "По названию"}
 FLAGS = {
     "readable": "Можно читать локально",
+    "manual_html": "Сохранены из браузера",
     "attention": "Нужны действия",
     "unavailable": "Недоступен оригинал",
     "known": "Указана сложность",
@@ -144,6 +145,7 @@ def dashboard(
         older=older[:3],
         next_old=older[3].record.id if len(older) > 3 else None,
         summary=library.summary(),
+        manual_html=len(library.select({"manual_html": "1"})),
         unavailable=len(library.select({"unavailable": "1"})),
         attention=len(library.select({"attention": "1"})),
         readable=len(library.select({"readable": "1"})),

@@ -198,7 +198,8 @@ def test_remove_catalog_filters(server, library):
 
 
 @pytest.mark.parametrize("javascript", [False, True])
-def test_preserve_catalog_context(server, tmp_path, javascript):
+@pytest.mark.parametrize("manual", [False, True])
+def test_preserve_catalog_context(server, tmp_path, javascript, manual):
     state = create_app(tmp_path).state
     records = [
         Record(
@@ -223,7 +224,11 @@ def test_preserve_catalog_context(server, tmp_path, javascript):
 
     for i in range(1, 22):
         ref = state.files.put(i, "v1", "html", body(i))
-        state.catalog.import_snapshot([replace(state.catalog.get(i), status="html", html=ref)])
+        item = replace(state.catalog.get(i), status="html", html=ref)
+        if manual:
+            md = state.files.put(i, "v1", "md", b"Local")
+            item = replace(item, status="saved", md=md, html_origin="manual")
+        state.catalog.import_snapshot([item])
     params = dict(
         q="C++ & Go",
         topic="C++ & Go",
@@ -238,6 +243,8 @@ def test_preserve_catalog_context(server, tmp_path, javascript):
         sort="title",
         size="10",
     )
+    if manual:
+        params.update(status="saved", manual_html="1")
     with server() as client, sync_playwright() as pw:
         page = pw.chromium.launch().new_page(
             base_url=str(client.base_url), java_script_enabled=javascript
@@ -250,6 +257,9 @@ def test_preserve_catalog_context(server, tmp_path, javascript):
             expect(page.locator("tbody tr").first).to_contain_text(
                 f"C++ & Go {(number - 1) * 10 + 1:02}"
             )
+            if manual:
+                expect(page.get_by_label("Сохранены из браузера", exact=True)).to_be_checked()
+                expect(page.locator("tbody tr").first).to_contain_text("Из браузера")
             if javascript:
                 expect(page.locator("#compact")).to_be_checked()
 

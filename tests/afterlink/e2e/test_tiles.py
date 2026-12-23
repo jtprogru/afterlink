@@ -39,7 +39,7 @@ def test_sparse_metadata(server, tmp_path):
 
 def test_archive_breakdown(overview, library):
     a, _, c, d, e, f = library
-    for index, expected in enumerate([(a, c, d), (a, c), (d,), (e,), (c,), (c, e, f)]):
+    for index, expected in enumerate([(a, c, d), (a, c), (), (d,), (e,), (c,), (c, e, f)]):
         links = overview.locator("#archive a[href^='/catalog']")
         links.nth(index).click()
         check_rows(overview, *expected)
