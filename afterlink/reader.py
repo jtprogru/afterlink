@@ -66,4 +66,5 @@ def reader_html(body: Tag, record: Record, images: dict[str, str]) -> str:
         attribute_filter=filter_attribute,
         id_prefix="section-",
         tag_attribute_values={"a": {"target": {"_blank"}}, "img": {"loading": {"lazy"}}},
+        set_tag_attribute_values={"pre": {"tabindex": "0"}, "table": {"tabindex": "0"}},
     )
