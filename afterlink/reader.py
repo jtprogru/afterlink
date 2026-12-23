@@ -14,7 +14,7 @@ TAGS = set(
 
 def reader_html(body: Tag, record: Record, images: dict[str, str]) -> str:
     hosts = for_record(record).source.image_hosts
-    local = set()
+    local: set[str] = set()
     for link in body.select("a[href]"):
         href = str(link["href"])
         if href.startswith(record.url + "#"):
@@ -30,9 +30,14 @@ def reader_html(body: Tag, record: Record, images: dict[str, str]) -> str:
         alt = str(tag.get("alt", "")).strip()
         if key in images:
             src = f"/articles/{record.id}/assets/{key}.{images[key]}"
+            # Keep the first local illustration eager, regardless of the source's hints.
+            if local:
+                tag["loading"] = "lazy"
+            else:
+                tag.attrs.pop("loading", None)
             local.add(src)
             tag["src"] = src
-            tag["alt"] = alt or "Изображение недоступно локально"
+            tag["alt"] = alt
         else:
             tag.name = "span"
             tag.attrs.clear()
@@ -60,5 +65,5 @@ def reader_html(body: Tag, record: Record, images: dict[str, str]) -> str:
         url_schemes={"https", "http", "mailto"},
         attribute_filter=filter_attribute,
         id_prefix="section-",
-        tag_attribute_values={"a": {"target": {"_blank"}}},
+        tag_attribute_values={"a": {"target": {"_blank"}}, "img": {"loading": {"lazy"}}},
     )

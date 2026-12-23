@@ -289,7 +289,10 @@ def test_worker_downloads_once_and_rebuild_is_local(client, monkeypatch, tmp_pat
             link = view.select_one(f'a.button[download][href="/articles/17/files/{fmt}"]')
             assert link.get_text(strip=True) == f"Скачать {label}"
             assert link.select_one('svg[aria-hidden="true"] path')["d"]
-    src = page.select_one(".prose img")["src"]
+    first, second = page.select(".prose img")
+    assert first["alt"] == "Схема" and "loading" not in first.attrs
+    assert second["alt"] == "" and second["loading"] == "lazy"
+    src = first["src"]
     assert src.startswith("/articles/17/assets/")
     image = client.get(src)
     assert image.content == PNG and image.headers["content-type"] == "image/png"
