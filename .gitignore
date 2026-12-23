@@ -30,6 +30,7 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 data/
+/.afterlink-local/
 test-results/
 node_modules/
 playwright-report/

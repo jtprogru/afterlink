@@ -3,7 +3,7 @@
 BIN := $(CURDIR)/dist/afterlink
 VERSION := $(shell git describe --always --dirty --abbrev=12 2>/dev/null || echo dev)
 
-.PHONY: setup build test smoke e2e check
+.PHONY: setup build run test smoke e2e check
 setup: ## Подготовить модули Go и Chromium при доступной сети
 	go mod download all
 	npm --prefix tests/e2e ci
@@ -12,6 +12,13 @@ setup: ## Подготовить модули Go и Chromium при доступ
 build: ## Собрать автономный dist/afterlink
 	mkdir -p dist
 	CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags '-X main.version=$(VERSION)' -o "$(BIN)" ./cmd/afterlink
+
+run: export DATA_DIR := $(CURDIR)/.afterlink-local
+run: export PORT := 8000
+run: WORKER := 0
+run: build ## Запустить локально (PORT=8000, WORKER=1 для обработки очереди)
+	@if [ ! -e "$$DATA_DIR" ]; then "$(BIN)" init --data-dir "$$DATA_DIR"; fi
+	exec "$(BIN)" serve --data-dir "$$DATA_DIR" --port "$$PORT" $(if $(filter 1,$(WORKER)),--worker)
 
 test: ## Запустить тесты Go, в том числе с детектором гонок
 	go test -count=1 ./...
