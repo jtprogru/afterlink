@@ -7,6 +7,8 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
 from afterlink import processing, sources, worker
+from afterlink.adapters import db
+from afterlink.adapters.batches import Batches
 from afterlink.app import create_app
 from afterlink.catalog import parse_url, plan_merge
 from afterlink.imports import parse_snapshot
@@ -161,9 +163,25 @@ def test_browser_html_after_403(tmp_path):
         state = client.app.state
         record = Record(*parse_url(MEDIUM))
         state.catalog.merge_batch([record], "manual")
+        batches = Batches(tmp_path)
+
+        def check_lists(errors, retry):
+            library = state.catalog.library()
+            assert (
+                state.catalog.summary()["errors"],
+                len(library.select({"attention": "1"})),
+                record.id in batches.preview().failed,
+            ) == (errors, errors, retry)
+            for params in ("status=errors", "attention=1"):
+                assert (
+                    f'id="article-{record.id}"' in client.get("/catalog?" + params).text
+                ) == bool(errors)
+
         state.jobs.enqueue(record.id)
-        runner = worker.Worker(state.catalog, state.files, state.jobs, http)
+        now = 100.0
+        runner = worker.Worker(state.catalog, state.files, state.jobs, http, lambda: now)
         assert runner.run_once() and state.jobs.latest(record.id).state == "failed"
+        check_lists(1, True)
         path = f"/articles/{record.id}"
         card = BeautifulSoup(client.get(path).text, "html.parser")
         form = card.select_one("#html-file").find_parent("form")
@@ -184,10 +202,122 @@ def test_browser_html_after_403(tmp_path):
         files = {"file": ("page.html", raw, "text/html")}
         assert client.post(form["action"], files=files, data=csrf).status_code == 303
         assert client.post(form["action"], files=files, data=csrf).status_code == 409
+        check_lists(1, False)
+        assert state.catalog.get(record.id).html_origin is None
+        assert state.jobs.latest(record.id).html_origin == "manual"
         assert runner.run_once() and state.jobs.latest(record.id).attempts == 0
         assert client.get(path + "/files/html").content == raw
         assert "First paragraph" in client.get(path + "/read").text
         assert state.catalog.get(record.id).check_error == "HTTP 403"
+        check_lists(0, False)
+        saved = state.catalog.get(record.id)
+        state.jobs.enqueue(record.id, "images")
+        assert runner.run_once() and state.jobs.latest(record.id).state == "succeeded"
+        check_lists(0, False)
+        now = state.jobs.request_after() + 1
+        state.jobs.enqueue(record.id, "refresh")
+        assert runner.run_once()
+        failed = state.jobs.latest(record.id)
+        assert failed.state == "failed" and failed.error == "HTTP 403"
+        assert state.jobs.summary()["failed"] == state.jobs.summary()["succeeded"] == 2
+        current = state.catalog.get(record.id)
+        assert current.error is None and current.check_error == "HTTP 403"
+        assert (current.html, current.md) == (saved.html, saved.md)
+        assert "First paragraph" in client.get(path + "/read").text
+        check_lists(0, False)
+        assert client.post(path + "/jobs", data={**csrf, "mode": "retry"}).status_code == 409
+        with pytest.raises(Conflict):
+            batches.start(retry=(record.id,))
+
+
+@pytest.mark.parametrize("failure", ["convert", "images"])
+@pytest.mark.parametrize("action", ["single", "batch", "replace"])
+def test_retry_behind_source_failure(tmp_path, monkeypatch, failure, action):
+    record = Record(*parse_url(MEDIUM))
+    raw = MEDIUM_HTML.split(b"<figure>")[0] + b"</section></article>"
+    updated = raw.replace(b"First paragraph", b"Second version")
+    responses = [httpx.Response(403)]
+    if failure == "convert":
+        responses.insert(
+            0, httpx.Response(200, headers={"content-type": "text/html"}, content=updated)
+        )
+
+    def reply(request):
+        assert str(request.url) == MEDIUM
+        return responses.pop(0)
+
+    def fail(*args):
+        raise processing.ProcessingError("Pandoc" if failure == "convert" else "Broken images")
+
+    with (
+        TestClient(create_app(tmp_path), follow_redirects=False) as client,
+        httpx.Client(transport=httpx.MockTransport(reply)) as http,
+    ):
+        state = client.app.state
+        jobs, catalog = state.jobs, state.catalog
+        batches = Batches(tmp_path)
+        batches.enable(1, "UTC", 10, 0)
+        catalog.merge_batch([record], "json")
+        path = f"/articles/{record.id}"
+        html = state.files.put(record.id, "browser", "html", raw)
+        jobs.enqueue(record.id, "refresh", html=html)
+        runner = worker.Worker(catalog, state.files, jobs, http, count(100, 2).__next__)
+        assert runner.run_once()
+        original = catalog.get(record.id)
+        assert original.manual_saved and original.source == "json"
+        jobs.enqueue(record.id, "refresh" if failure == "convert" else "images")
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "convert" if failure == "convert" else "save_images", fail)
+            assert runner.run_once()
+        failed = jobs.latest(record.id)
+        assert failed.state == "failed" and failed.stage == failure and not failed.source_failure
+        if failure == "convert":
+            assert failed.html != html and failed.html_origin == "auto"
+        else:
+            assert failed.html is None and catalog.get(record.id).error is None
+            jobs.enqueue(record.id, "rebuild")
+            assert runner.run_once() and catalog.get(record.id).manual_saved
+        jobs.enqueue(record.id, "refresh")
+        assert runner.run_once() and jobs.latest(record.id).source_only
+        assert not responses
+        current = catalog.get(record.id)
+        assert current.manual_saved and current.html == html and current.check_error == "HTTP 403"
+        assert current.error == (failed.error if failure == "convert" else None)
+        assert "First paragraph" in client.get(path + "/read").text
+        card = BeautifulSoup(client.get(path).text, "html.parser")
+        assert catalog.library().errors == {record.id}
+        assert catalog.summary()["errors"] == 1
+        assert catalog.list_page(1, status="errors") == [current]
+        assert batches.tick(160).reason == "empty"
+        assert batches.preview().failed == (record.id,)
+        if action == "replace":
+            replacement = state.files.put(record.id, "another", "html", raw)
+            jobs.enqueue(record.id, "refresh", html=replacement)
+        elif action == "batch":
+            batches.start(retry=(record.id,))
+        else:
+            csrf = card.select_one("[name=csrf]")["value"]
+            result = client.post(path + "/jobs", data={"mode": "retry", "csrf": csrf})
+            assert result.status_code == 303
+        if action != "replace":
+            retry = jobs.latest(record.id)
+            assert (retry.html, retry.html_origin) == (failed.html, failed.html_origin)
+            assert not retry.source_failure and retry.attempts == 0
+            assert retry.stage == ("images" if failure == "images" else "queued")
+        assert runner.run_once() and jobs.latest(record.id).state == "succeeded"
+        saved = catalog.get(record.id)
+        assert saved.error is None and not batches.preview().failed
+        assert jobs.retry_candidate(record.id) is None
+        if action != "replace" and failure == "convert":
+            assert saved.html == failed.html and saved.html_origin == "auto"
+            assert "Second version" in client.get(path + "/read").text
+            # The last site check still failed, and this is no longer a manual pair.
+            assert catalog.library().errors == {record.id}
+        else:
+            assert saved.manual_saved and not catalog.library().errors
+        with db.connect(tmp_path) as conn:
+            origins = conn.execute("SELECT DISTINCT html_origin FROM archive_versions")
+            assert [row[0] for row in origins] == ["manual"]
 
 
 def test_fourth_source_only_needs_registration(tmp_path, monkeypatch):

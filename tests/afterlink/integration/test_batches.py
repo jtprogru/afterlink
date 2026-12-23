@@ -96,6 +96,34 @@ def test_retry_selected(queue, tmp_path):
     assert queue.preview().failed == (19,)
 
 
+def test_manual_error_without_retry_candidate(tmp_path):
+    db.initialize(tmp_path)
+    add(tmp_path, 1)
+    catalog, jobs, batches = Catalog(tmp_path), Jobs(tmp_path), Batches(tmp_path)
+    files = Files(tmp_path)
+    catalog.import_snapshot(
+        [
+            replace(
+                catalog.get(1),
+                status="saved",
+                html_origin="manual",
+                error="unknown",
+                html=files.put(1, "browser", "html", b"html"),
+                md=files.put(1, "browser", "md", b"md"),
+            )
+        ]
+    )
+    jobs.enqueue(1, "refresh")
+    jobs.fail(jobs.claim("worker", 10, 30), "HTTP 403", 11, source_failure=True)
+    assert catalog.get(1).error == "unknown" and catalog.library().errors == {1}
+    assert jobs.retry_candidate(1) is None
+    assert batches.preview().failed == batches.preview().ids == ()
+    with pytest.raises(Conflict):
+        batches.start(retry=(1,))
+    with pytest.raises(Conflict):
+        jobs.enqueue(1, "retry")
+
+
 def test_pause_resume(tmp_path):
     db.initialize(tmp_path)
     add(tmp_path, 22, 23)

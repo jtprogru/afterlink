@@ -13,9 +13,28 @@ from .db import connect
 MANUAL_SAVED = """(articles.status='saved' AND articles.html_origin IS 'manual'
     AND articles.html IS NOT NULL AND articles.md IS NOT NULL)"""
 
-HAS_ERROR = """error IS NOT NULL OR unavailable_since IS NOT NULL OR (
-    SELECT state FROM jobs WHERE article_id=articles.id ORDER BY id DESC LIMIT 1
-)='failed'"""
+# Publishing a pair resolves conversion failures. Images belong to the HTML, not the pair:
+# a rebuild with the same file does not resolve them, but finish_images (no HTML) does.
+MANUAL_RETRY = """(
+    SELECT f.id FROM jobs f
+    WHERE f.article_id=articles.id AND f.state='failed'
+      AND NOT (f.mode='refresh' AND f.source_failure AND f.html IS NULL)
+      AND NOT EXISTS (
+          SELECT 1 FROM jobs s LEFT JOIN archive_versions v ON v.replaced_by=s.id
+          WHERE s.article_id=f.article_id AND s.id>f.id AND s.state='succeeded'
+            AND CASE WHEN f.stage='images' THEN s.html IS NULL OR (
+                    v.html IS NOT NULL AND
+                    json_extract(v.html,'$.key') IS NOT json_extract(s.html,'$.key'))
+                ELSE s.html IS NOT NULL END
+      )
+    ORDER BY f.id DESC LIMIT 1
+)"""
+
+HAS_ERROR = f"""articles.error IS NOT NULL OR CASE WHEN {MANUAL_SAVED}
+    THEN {MANUAL_RETRY} IS NOT NULL
+    ELSE articles.unavailable_since IS NOT NULL OR (
+        SELECT state FROM jobs WHERE article_id=articles.id ORDER BY id DESC LIMIT 1
+    ) IS 'failed' END"""
 
 
 def read_article(row: sqlite3.Row) -> Article:

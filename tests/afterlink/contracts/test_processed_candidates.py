@@ -10,6 +10,8 @@ def test_processed_candidates(tmp_path, library):
     a, _, c, *_ = library
     articles = Catalog(tmp_path).library().articles
     assert list(processed_candidates(articles)) == [a, c]
+    manual = replace(articles[0], html_origin="manual", unavailable_since=20)
+    assert processed_candidates([manual]) == {a: manual.record}
 
 
 @pytest.mark.parametrize("missing", ["html", "md"])

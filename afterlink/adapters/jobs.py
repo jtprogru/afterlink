@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..catalog import merge_record
 from ..ports import Artifact, Conflict, HTMLOrigin, Job, Record, StorageError
-from .catalog import MANUAL_SAVED, read_article, save_publication
+from .catalog import MANUAL_RETRY, MANUAL_SAVED, read_article, save_publication
 from .db import connect
 
 SCHEMA = """
@@ -73,6 +73,17 @@ def _latest(db: sqlite3.Connection, article_id: int) -> Job | None:
     return _job(row) if row else None
 
 
+def _retry_candidate(db: sqlite3.Connection, article_id: int) -> Job | None:
+    row = db.execute(
+        f"""SELECT j.* FROM articles JOIN jobs j ON j.id=CASE
+            WHEN {MANUAL_SAVED} THEN {MANUAL_RETRY}
+            ELSE (SELECT max(id) FROM jobs WHERE article_id=articles.id) END
+        WHERE articles.id=? AND j.state='failed'""",
+        (article_id,),
+    ).fetchone()
+    return _job(row) if row else None
+
+
 def _update(db: sqlite3.Connection, job: Job, now: float, changes: str, *args: object) -> Job:
     row = db.execute(
         f"""UPDATE jobs SET {changes}, updated_at=?
@@ -131,10 +142,11 @@ class Jobs:
                 # Resume directly at the optional image stage, without HTML or Markdown work.
                 mode, stage = "process", "images"
             if mode == "retry":
-                if latest is None or latest.state != "failed":
+                retry = _retry_candidate(db, article_id)
+                if retry is None:
                     raise Conflict("Нет неудачного задания для повтора")
-                mode, html, origin = latest.mode, latest.html, latest.html_origin
-                if latest.stage == "images":
+                mode, html, origin = retry.mode, retry.html, retry.html_origin
+                if retry.stage == "images":
                     stage = "images"
             if mode == "rebuild" and not (article["html"] or html):
                 raise Conflict("Сначала загрузите HTML статьи")
@@ -148,6 +160,10 @@ class Jobs:
     def latest(self, article_id: int) -> Job | None:
         with connect(self.root) as db:
             return _latest(db, article_id)
+
+    def retry_candidate(self, article_id: int) -> Job | None:
+        with connect(self.root) as db:
+            return _retry_candidate(db, article_id)
 
     def active_states(self, article_ids: list[int]) -> dict[int, str]:
         if not article_ids:

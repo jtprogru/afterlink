@@ -7,6 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..ports import Conflict
+from .catalog import MANUAL_RETRY, MANUAL_SAVED
 from .db import connect
 
 SCHEMA = """
@@ -125,18 +126,22 @@ class Run:
 
 def _candidates(conn: sqlite3.Connection, after: int = 0) -> list[sqlite3.Row]:
     return conn.execute(
-        """
-        SELECT a.id, a.seq, a.html IS NULL AS needs_http, j.mode, j.stage, j.html, j.html_origin,
+        f"""
+        SELECT articles.id, articles.seq, articles.html IS NULL AS needs_http,
+            retry.mode, retry.stage, retry.html, retry.html_origin,
             CASE WHEN j.state IN ('queued','running','retry_wait') THEN 'busy'
-                 WHEN a.status='check' THEN 'check'
-                 WHEN j.state='failed' OR a.error IS NOT NULL THEN 'failed'
-                 WHEN a.status='saved' THEN 'saved'
+                 WHEN articles.status='check' THEN 'check'
+                 WHEN retry.state='failed' THEN 'failed'
+                 WHEN {MANUAL_SAVED} THEN 'saved'
+                 WHEN articles.error IS NOT NULL THEN 'failed'
+                 WHEN articles.status='saved' THEN 'saved'
                  ELSE 'waiting' END AS category
-        FROM articles a LEFT JOIN jobs j ON j.id=(
-            SELECT id FROM jobs WHERE article_id=a.id AND state!='cancelled'
+        FROM articles LEFT JOIN jobs j ON j.id=(
+            SELECT id FROM jobs WHERE article_id=articles.id AND state!='cancelled'
             ORDER BY id DESC LIMIT 1
         )
-        WHERE a.seq>? ORDER BY a.seq
+        LEFT JOIN jobs retry ON retry.id=CASE WHEN {MANUAL_SAVED} THEN {MANUAL_RETRY} ELSE j.id END
+        WHERE articles.seq>? ORDER BY articles.seq
     """,
         (after,),
     ).fetchall()
