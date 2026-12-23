@@ -150,10 +150,14 @@ class Jobs:
                     stage = "images"
             if mode == "rebuild" and not (article["html"] or html):
                 raise Conflict("Сначала загрузите HTML статьи")
+            now = time.time()
+            batch_id = db.execute(
+                "INSERT INTO batches(kind,created_at) VALUES ('single',?)", (now,)
+            ).lastrowid
             row = db.execute(
-                """INSERT INTO jobs(article_id,mode,stage,html,html_origin,updated_at)
-                VALUES(?,?,?,?,?,?) RETURNING *""",
-                (article_id, mode, stage, _dump(html), origin, time.time()),
+                """INSERT INTO jobs(article_id,mode,stage,html,html_origin,updated_at,batch_id)
+                VALUES(?,?,?,?,?,?,?) RETURNING *""",
+                (article_id, mode, stage, _dump(html), origin, now, batch_id),
             ).fetchone()
             return _job(row)
 
@@ -193,15 +197,16 @@ class Jobs:
                 """UPDATE jobs SET state='running',owner=?,token=?,lease_until=?,
                     updated_at=?,next_at=0
                 WHERE id=(
-                    SELECT id FROM jobs WHERE state IN ('queued','running','retry_wait')
+                    SELECT j.id FROM jobs j LEFT JOIN batches b ON b.id=j.batch_id
+                    WHERE j.state IN ('queued','running','retry_wait')
                     AND next_at<=? AND lease_until<=?
-                    AND (batch_id IS NULL OR (SELECT next_request_at FROM worker_status)<=?
+                    AND (j.batch_id IS NULL OR b.state='active')
+                    AND (j.batch_id IS NULL OR b.kind='single'
+                         OR (SELECT next_request_at FROM worker_status)<=?
                          OR html IS NOT NULL OR (mode!='refresh' AND EXISTS (
-                             SELECT 1 FROM articles WHERE id=jobs.article_id AND html IS NOT NULL
+                             SELECT 1 FROM articles WHERE id=j.article_id AND html IS NOT NULL
                          )))
-                    AND (batch_id IS NULL OR batch_id IN (
-                        SELECT id FROM batches WHERE state='active'
-                    )) ORDER BY id LIMIT 1
+                    ORDER BY j.id LIMIT 1
                 ) RETURNING *""",
                 (owner, secrets.token_hex(16), now + ttl, now, now, now, now),
             ).fetchone()

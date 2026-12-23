@@ -66,7 +66,8 @@ def test_no_batch_churn_during_http_pause(tmp_path):
 def test_first_two_waiting(queue, tmp_path):
     batch = queue.start(limit=2)
     add(tmp_path, 19)
-    (report,) = queue.history()
+    report, *previous = queue.history()
+    assert [b.kind for b in previous] == ["single"] * 3
     assert report.id == batch
     assert [j.article_id for j in report.jobs] == [15, 11]
 
@@ -324,10 +325,74 @@ def test_processing_title_before_conversion_finishes(tmp_path):
         page = BeautifulSoup(changed.text, "html.parser")
         assert page.select_one("#running-22").text == title
         assert page.select_one("#batches #job-1").text == title
+        assert "Конвертация в Markdown" in page.select_one("#batches").text
         jobs.fail(job, "Pandoc", 102)
         page = BeautifulSoup(client.get("/processing").text, "html.parser")
         assert title in page.select_one("#retries label").text
         assert page.select_one("#job-1").text == title
+
+
+def test_individual_jobs_in_processing(queue, tmp_path):
+    queue.start(1)
+    jobs = Jobs(tmp_path)
+    jobs.enqueue(11)
+    with TestClient(create_app(tmp_path)) as client:
+        page = BeautifulSoup(client.get("/processing").text, "html.parser")
+        assert not page.select("#individual")
+        cards = page.select("#batches > .batch")
+        assert [c.select_one("a")["href"] for c in cards] == [
+            "/articles/11",
+            "/articles/15",
+            "/articles/17",
+            "/articles/14",
+            "/articles/16",
+        ]
+        assert all(c.select_one("progress")["max"] == "1" for c in cards)
+        assert [c for c in cards if "Точечная обработка вручную" not in c.text] == [cards[1]]
+        assert "Партия №" in cards[1].text
+        assert "В очереди" in cards[2].select_one("#job-3").parent.text
+        failed = cards[3].select_one("#job-2").parent.text
+        assert "Обновление с сайта" in failed and "Pandoc" in failed
+        assert "Выполнено" in cards[4].select_one("#job-1").parent.text
+        jobs.fail(jobs.claim("worker", 100, 30), "HTTP 503", 101, next_at=160)
+        page = BeautifulSoup(client.get("/processing").text, "html.parser")
+        retry = page.select_one("#batch-3 #job-3").parent.text
+        assert "HTTP 503" in retry and "Повтор: 01.01.1970 00:02 UTC" in retry
+
+
+def test_single_controls_do_not_block_schedule(tmp_path):
+    with TestClient(create_app(tmp_path), follow_redirects=False) as client:
+        add(tmp_path, 1)
+        jobs, batches = Jobs(tmp_path), Batches(tmp_path)
+        single = jobs.enqueue(1)
+        assert jobs.enqueue(1) == single and len(batches.history()) == 1
+        page = BeautifulSoup(client.get("/processing").text, "html.parser")
+        form = page.select_one("#batch-1 form")
+        csrf = {"csrf": form.select_one("[name=csrf]")["value"]}
+        assert client.post(form["action"], data=csrf).status_code == 303
+        assert jobs.claim("worker", 100, 30) is None
+        batches.enable(1, "UTC", 1, 100)
+        add(tmp_path, 2)
+        assert batches.tick(160).reason == "scheduled"
+        assert client.post("/processing/batches/1/resume", data=csrf).status_code == 303
+        assert client.post(form.select_one("#stop-1")["formaction"], data=csrf).status_code == 303
+        assert jobs.latest(1).state == "cancelled"
+        assert jobs.claim("worker", 161, 30).article_id == 2
+
+
+def test_older_unbatched_jobs_keep_their_place(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        add(tmp_path, 1, 2, 3)
+        with db.connect(tmp_path, write=True) as conn:
+            conn.execute("INSERT INTO jobs(article_id,mode,state) VALUES(1,'process','failed')")
+        Batches(tmp_path).start()
+        page = BeautifulSoup(client.get("/processing").text, "html.parser")
+        bulk, older = page.select("#batches > .batch")
+        assert len(bulk.select("li")) == 2 and bulk.select_one("form")
+        assert older.select_one("#job-1") and not older.select_one("form")
+        assert "Точечная обработка вручную" in older.text
+        assert "Завершена с ошибками" in older.text
+        assert bulk["id"] != older["id"]
 
 
 def test_processing_page(tmp_path):
@@ -395,6 +460,7 @@ def test_activity_and_retry(queue, tmp_path):
 
 
 def test_invalid_limits_do_not_start(queue, tmp_path):
+    before = queue.history()
     with pytest.raises(Conflict):
         queue.start(-1)
     client = TestClient(create_app(tmp_path), follow_redirects=False)
@@ -403,4 +469,4 @@ def test_invalid_limits_do_not_start(queue, tmp_path):
     assert client.post("/processing/batches", data={"limit": "0", "csrf": csrf}).status_code == 422
     opts = {"period": "1", "zone": "../UTC", "cap": "2", "csrf": csrf}
     assert client.post("/processing/schedule", data=opts).status_code == 409
-    assert queue.history() == [] and queue.schedule() is None
+    assert queue.history() == before and queue.schedule() is None

@@ -43,6 +43,8 @@ def processing(
     schedule = batches.schedule()
     now = time.time()
     plan = Schedule.plan(period, zone, cap, now) if period is not None and not schedule else None
+    runs = batches.runs()
+    history = batches.history()
     response = render(
         request,
         "processing.html",
@@ -58,8 +60,9 @@ def processing(
         schedule=schedule,
         zones=TIME_ZONES,
         plan=plan,
-        runs=batches.runs(),
-        history={batch.id: batch for batch in batches.history()},
+        runs=runs,
+        history=history,
+        timer_batches={batch.id: batch for batch in history if batch.kind == "timer"},
     )
     # Large batch histories can be several MiB even when nothing has changed.
     etag = '"' + hashlib.sha256(response.body).hexdigest() + '"'

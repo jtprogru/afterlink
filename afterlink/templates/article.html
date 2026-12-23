@@ -44,7 +44,7 @@
         </div>
         {% if article.error and article.error not in (job_error, check_alert) %}<p role="alert">{{ article.error }}</p>{% endif %}
         {% if job %}
-          <p>Задание №{{ job.id }} · {{ job.updated_at|timestamp }}{% if job.batch_id %} · <a id="batch-link" href="/processing#batch-{{ job.batch_id }}">Партия №{{ job.batch_id }}</a>{% endif %}</p>
+          <p><a id="job-link" href="/processing#job-{{ job.id }}">Задание №{{ job.id }}</a> · {{ job.updated_at|timestamp }}{% if job.batch_id %} · <a id="batch-link" href="/processing#batch-{{ job.batch_id }}">К запуску</a>{% endif %}</p>
           <p>Этап: {{ job_stages.get(job.stage, job.stage) }} · Попыток HTTP: {{ job.attempts }} (HTML)</p>
           {% if job.next_at and not paused %}<p>Следующая попытка: {{ job.next_at|timestamp }}</p>{% endif %}
           {% if job_error and job_error != check_alert %}

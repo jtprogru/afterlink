@@ -95,6 +95,39 @@ def test_manual_publication_empties_last_error_page(server, tmp_path):
         expect(page.locator("#read-11")).to_be_visible()
 
 
+def test_individual_history_layout(server, tmp_path):
+    with server() as client, sync_playwright() as pw:
+        titles = ["Первая", "Вторая", "Третья", "Коротко", "Длинное название " * 8 + "x" * 100]
+        Catalog(tmp_path).merge_batch(
+            [Record(i, f"https://habr.com/ru/articles/{i}/", t) for i, t in enumerate(titles, 1)],
+            "manual",
+        )
+        jobs = Jobs(tmp_path)
+        for i in range(1, 6):
+            jobs.enqueue(i)
+        jobs.fail(jobs.claim("test", 100, 30), "HTTP 404", 101)
+        jobs.fail(jobs.claim("test", 102, 30), "HTTP 503", 103, next_at=160)
+        page = pw.chromium.launch().new_page(base_url=str(client.base_url))
+        page.goto("/processing")
+        expect(page.locator("#batches .batch")).to_have_count(5)
+        expect(page.locator("#batch-2 header")).to_contain_text("Точечная обработка вручную")
+        page.locator("#summary-5").click()
+        expect(page.locator("#job-5")).to_be_visible()
+        page.goto("/processing#job-1")
+        expect(page.locator("#job-1")).to_be_in_viewport()
+        for width, theme in [(320, "dark"), (1280, "light")]:
+            page.emulate_media(color_scheme=theme)
+            page.set_viewport_size({"width": width, "height": 800})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            expect(page.locator("#job-5")).to_be_visible()
+        page.locator("#job-1").focus()
+        jobs.claim("test", 104, 30)
+        page.locator("#sync").evaluate("button => button.click()")
+        expect(page.locator("#batch-3 .running")).to_have_text("В работе")
+        expect(page.locator("#job-5")).to_be_visible()
+        expect(page.locator("#job-1")).to_be_focused()
+
+
 def test_batch_progress_preserves_preview_and_edits(server, tmp_path):
     with server() as client, sync_playwright() as playwright:
         catalog = Catalog(tmp_path)
@@ -112,14 +145,27 @@ def test_batch_progress_preserves_preview_and_edits(server, tmp_path):
         zone.select_option("Europe/Moscow")
         expect(page.locator("#recheck")).to_be_visible()
         expect(page.get_by_role("button", name="Включить расписание")).to_be_hidden()
-        catalog.merge_batch([Record(3, "https://habr.com/ru/articles/3/")], "manual")
+        catalog.merge_batch(
+            [Record(i, f"https://habr.com/ru/articles/{i}/") for i in (3, 4)], "manual"
+        )
         jobs = Jobs(tmp_path)
         now = time.time()
         jobs.fail(jobs.claim("test", now, 60), "HTTP 404", now + 1)
-        page.get_by_role("button", name="Обновить сейчас").click()
-        expect(page.get_by_role("progressbar")).to_have_attribute("value", "1")
+        jobs.enqueue(3)
+        refresh = page.get_by_role("button", name="Обновить сейчас")
+        refresh.click()
+        expect(page.locator("#batch-2 h3")).to_have_text("Статья №3")
+        page.locator("#summary-2").click()
+        html = Files(tmp_path).put(3, "test", "html", b"article")
+        details = Record(3, "https://habr.com/ru/articles/3/", "Третья статья")
+        jobs.checkpoint(jobs.claim("test", now, 60), "convert", now + 1, html=html, details=details)
+        refresh.click()
+        expect(page.locator("#batch-2 h3")).to_have_text("Третья статья")
+        expect(page.locator("#batch-2 #job-2")).to_be_visible()
+        expect(page.locator("#batch-1 progress")).to_have_attribute("value", "1")
         expect(page.get_by_text("HTTP 404", exact=False)).to_be_visible()
-        expect(page.get_by_role("button", name="Пауза", exact=True)).to_have_count(0)
+        expect(page.locator("#batch-1 #control-1")).to_have_count(0)
+        expect(page.locator("#batch-2 #control-2")).to_be_visible()
         expect(page.get_by_label("Статья №1")).to_be_visible()
         expect(page.locator("#limit")).to_have_value("4")
         expect(zone).to_have_value("Europe/Moscow")

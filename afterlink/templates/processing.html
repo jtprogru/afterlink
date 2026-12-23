@@ -1,6 +1,25 @@
 {% extends "base.html" %}
 {% macro token() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
 {% macro article_title(id) %}{{ preview.titles.get(id) or 'Статья №' ~ id }}{% endmacro %}
+{% macro job_row(job, single=false) %}
+  <li>
+    <a id="job-{{ job.id }}" href="/articles/{{ job.article_id }}">{{ article_title(job.article_id) }}</a>
+    <small>Задание №{{ job.id }}</small>
+    <span class="badge {{ job.state }}">{{ job_states[job.state] }}</span>
+    {% if single or job.state in ('running', 'failed', 'retry_wait') or job.attempts > 1 %}
+      <div class="job-meta hint">
+        {% if single %}
+          <span>{{ {'process':'Обработка', 'refresh':'Обновление с сайта', 'upload':'HTML из браузера', 'rebuild':'Пересборка Markdown', 'images':'Дозагрузка изображений'}[job.mode] }}</span>
+          <span>{{ job.updated_at|timestamp }}</span>
+        {% endif %}
+        {% if job.state in ('running', 'failed', 'retry_wait') %}<span>{{ job_stages.get(job.stage, job.stage) }}</span>{% endif %}
+        {% if job.attempts and (single or job.attempts > 1) %}<span>Попыток HTTP: {{ job.attempts }}</span>{% endif %}
+        {% if job.state=='retry_wait' %}<span>Повтор: {{ job.next_at|timestamp }}</span>{% endif %}
+      </div>
+    {% endif %}
+    {% if job.error %}<div class="job-note {{ job.state }}">{% if job.state == 'succeeded' %}Предупреждение: {% endif %}{{ job.error }}</div>{% endif %}
+  </li>
+{% endmacro %}
 {% set page_title = 'Обработка' %}
 {% block content %}
   <div id="activity" class="surface" data-live>
@@ -93,36 +112,41 @@
       <p class="hint">Внешний таймер должен вызывать <code>make afterlink-schedule</code>. Команда только ставит задания в очередь.</p>
     </section>
   </div>
-  <h2>Партии</h2>
+  <h2>История обработки</h2>
   <div id="batches" data-live>
-    {% for batch in history.values() %}
+    {% for batch in history %}
+      {% set single = batch.kind == 'single' %}
+      {% set key = batch.id or 'single-' ~ batch.jobs[0].id %}
+      {% set label = 'задания №' ~ batch.jobs[0].id if single else 'партии №' ~ batch.id %}
       {% set totals = batch.counts %}
       {% set finished = totals.succeeded + totals.failed + totals.cancelled %}
       {% set tone = ('failed' if totals.failed else 'succeeded') if batch.state == 'done' else batch.state %}
-      <section class="panel batch {{ tone }}" id="batch-{{ batch.id }}">
-        <div class="row"><h3>Партия №{{ batch.id }}</h3><span class="badge {{ tone }}">{{ batch.result }}</span></div>
-        <p>{{ batch.created_at|timestamp }} · {{ {'manual':'Вручную','retry':'Повтор ошибок','timer':'По расписанию'}[batch.kind] }} · Всего: {{ batch.jobs|length }} · Выполнено: {{ totals.succeeded }} · Ошибок: {{ totals.failed }} · Отменено: {{ totals.cancelled }}</p>
-        <progress value="{{ finished }}" max="{{ batch.jobs|length }}" aria-label="Завершено заданий в партии №{{ batch.id }}"></progress>
-        {% if batch.state in ('active', 'paused') %}
+      <article class="panel batch {{ tone }}" id="batch-{{ key }}">
+        <header class="row">
+          <h3>{{ article_title(batch.jobs[0].article_id) if single else 'Партия №' ~ batch.id }}</h3>
+          <span class="badge {{ tone }}">{{ batch.result }}</span>
+          <small>{{ {'single':'Точечная обработка вручную','manual':'Вручную','retry':'Повтор ошибок','timer':'По расписанию'}[batch.kind] }} · {% if not batch.id %}Обновлено: {% endif %}{{ batch.created_at|timestamp }}</small>
+        </header>
+        <p class="job-meta">
+          <span>Всего: {{ batch.jobs|length }}</span><span>Выполнено: {{ totals.succeeded }}</span>
+          <span>Ошибок: {{ totals.failed }}</span><span>Отменено: {{ totals.cancelled }}</span>
+        </p>
+        <progress value="{{ finished }}" max="{{ batch.jobs|length }}" aria-label="Прогресс {{ label }}"></progress>
+        {% if batch.id and batch.state in ('active', 'paused') %}
           <form method="post" action="/processing/batches/{{ batch.id }}/{{ 'pause' if batch.state=='active' else 'resume' }}">
             {{ token() }}
             <button id="control-{{ batch.id }}">{% if batch.state == 'active' %}{{ icon('pause') }} Пауза{% else %}{{ icon('play') }} Продолжить{% endif %}</button>
             <button class="secondary" id="stop-{{ batch.id }}" formaction="/processing/batches/{{ batch.id }}/stop">{{ icon('stop') }} Остановить</button>
           </form>
         {% endif %}
-        <details id="details-{{ batch.id }}">
-          <summary id="summary-{{ batch.id }}">Состав партии №{{ batch.id }}</summary>
-          <ul>
-            {% for job in batch.jobs %}
-              <li><a id="job-{{ job.id }}" href="/articles/{{ job.article_id }}">{{ article_title(job.article_id) }}</a> · Задание №{{ job.id }} · <span class="badge {{ job.state }}">{{ job_states[job.state] }}</span>
-                {% if job.error %}— {{ job.error }}{% endif %}
-                {% if job.state=='retry_wait' %} · Повтор: {{ job.next_at|timestamp }}{% endif %}
-              </li>
-            {% endfor %}
+        <details id="details-{{ key }}">
+          <summary id="summary-{{ key }}">{{ 'Подробности' if single else 'Состав' }} {{ label }}</summary>
+          <ul class="job-list" role="list">
+            {% for job in batch.jobs %}{{ job_row(job, single) }}{% endfor %}
           </ul>
         </details>
-      </section>
-    {% else %}<p class="panel hint">Партий ещё нет.</p>{% endfor %}
+      </article>
+    {% else %}<p class="panel hint">Запусков ещё нет.</p>{% endfor %}
   </div>
   <div id="runs" data-live>
     {% if runs %}
@@ -131,7 +155,7 @@
         {% for run in runs %}
           <li>{{ run.run_at|timestamp }} (план: {{ run.scheduled_at|timestamp }}) · {{ run.message }}
             {% if run.batch_id %}
-              {% set batch = history[run.batch_id] %}
+              {% set batch = timer_batches[run.batch_id] %}
               {% set totals = batch.counts %}
               · <a id="run-{{ batch.id }}" href="#batch-{{ batch.id }}">Партия №{{ batch.id }}</a>
               · Поступления: {{ batch.jobs[0].seq }}–{{ batch.jobs[-1].seq }}

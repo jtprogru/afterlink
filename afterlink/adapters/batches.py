@@ -57,11 +57,25 @@ class Entry:
     error: str | None
     next_at: float
     seq: int
+    stage: str
+    attempts: int
+    updated_at: float
+    mode: str
+
+
+_ENTRIES = """
+    SELECT j.batch_id,j.id,j.article_id,j.state,j.error,j.next_at,a.seq,
+           j.stage,j.attempts,j.updated_at,
+           CASE WHEN j.stage='images' OR (j.state='succeeded' AND j.html IS NULL) THEN 'images'
+                WHEN j.mode='refresh' AND j.html_origin='manual' THEN 'upload'
+                ELSE j.mode END
+    FROM jobs j JOIN articles a ON a.id=j.article_id
+"""
 
 
 @dataclass(frozen=True)
 class Batch:
-    id: int
+    id: int | None
     state: str
     kind: str
     created_at: float
@@ -190,7 +204,7 @@ class Batches:
                 SELECT avg(seconds) FROM (
                     SELECT (max(j.updated_at)-b.created_at)/count(*) AS seconds
                     FROM batches b JOIN jobs j ON j.batch_id=b.id
-                    WHERE b.state='done' GROUP BY b.id
+                    WHERE b.state='done' AND b.kind!='single' GROUP BY b.id
                 ) WHERE seconds>0
             """).fetchone()[0]
         waiting = _waiting(rows, limit)
@@ -247,17 +261,23 @@ class Batches:
 
     def history(self) -> list[Batch]:
         with connect(self.root) as conn:
-            batches = {
-                r["id"]: Batch(**r, jobs=[])
-                for r in conn.execute("SELECT * FROM batches ORDER BY id DESC")
-            }
-            for row in conn.execute("""
-                SELECT j.batch_id,j.id,j.article_id,j.state,j.error,j.next_at,a.seq
-                FROM jobs j JOIN articles a ON a.id=j.article_id
-                WHERE j.batch_id IS NOT NULL ORDER BY j.id
-            """):
-                batches[row[0]].jobs.append(Entry(*row[1:]))
-            return list(batches.values())
+            batches = {r["id"]: Batch(**r, jobs=[]) for r in conn.execute("SELECT * FROM batches")}
+            history = []
+            for row in conn.execute(_ENTRIES + " ORDER BY j.id"):
+                job = Entry(*row[1:])
+                if row["batch_id"] is None:
+                    # Older single jobs only recorded the last update, not the enqueue time.
+                    state = {"succeeded": "done", "failed": "done", "cancelled": "stopped"}
+                    history.append(
+                        Batch(None, state.get(job.state, "active"), "single", job.updated_at, [job])
+                    )
+                else:
+                    batch = batches[row["batch_id"]]
+                    if not batch.jobs:
+                        history.append(batch)
+                    batch.jobs.append(job)
+            history.reverse()
+            return history
 
     def schedule(self) -> Schedule | None:
         with connect(self.root) as conn:
@@ -284,7 +304,9 @@ class Batches:
                 return Run("early", now)
             cursor = s["cursor"]
             batch = None
-            if conn.execute("SELECT 1 FROM batches WHERE state IN ('active','paused')").fetchone():
+            if conn.execute(
+                "SELECT 1 FROM batches WHERE kind!='single' AND state IN ('active','paused')"
+            ).fetchone():
                 reason = "overlap"
             else:
                 rows = _candidates(conn, cursor)

@@ -372,7 +372,7 @@ def test_image_progress_logs_counts_without_urls(client, monkeypatch, caplog):
         return httpx.Response(404)
 
     run(client, monkeypatch, respond)
-    assert f"job={job.id} article=17 Дозагрузка изображений" in caplog.text
+    assert f"job={job.id} article=17 batch={job.batch_id} Дозагрузка изображений" in caplog.text
     assert "найдено 5, повторов 1, пропущено 1, уже локально 1, к загрузке 2" in caplog.text
     assert "Изображение 2/2: не удалось скачать" in caplog.text
     assert "скачано 1/2, ошибок 1, не завершено 0, всего локально 2" in caplog.text
