@@ -1,7 +1,5 @@
 .DEFAULT_GOAL := help
 
-include make/afterlink.mk
-
 BIN := $(CURDIR)/dist/afterlink
 VERSION := $(shell git describe --always --dirty --abbrev=12 2>/dev/null || echo dev)
 
