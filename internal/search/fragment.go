@@ -77,7 +77,12 @@ func Fragment(ctx context.Context, s *store.Store, id source.ArticleID, snapshot
 	if after[id].SearchDocument != d {
 		return e, ErrChanged
 	}
-	e = Evidence{ID: id, SnapshotID: snapshot, Title: d.Title, Section: b.section, Text: b.raw}
+	return fragmentEvidence(d, blocks, number), nil
+}
+
+func fragmentEvidence(d store.SearchDocument, blocks []block, number int) Evidence {
+	b := blocks[number-1]
+	e := Evidence{ID: d.ID, SnapshotID: d.SnapshotID, Title: d.Title, Section: b.section, Text: b.raw}
 	if number > 1 {
 		prev := blocks[number-2].raw
 		start := max(0, len(prev)-1024)
@@ -89,5 +94,5 @@ func Fragment(ctx context.Context, s *store.Store, id source.ArticleID, snapshot
 	if number < len(blocks) {
 		e.After = clip(blocks[number].raw, 1024)
 	}
-	return e, nil
+	return e
 }

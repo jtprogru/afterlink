@@ -33,18 +33,20 @@ type Hit struct {
 	Section                                        string
 	BlockNo                                        int
 	Excerpt                                        []Segment
+	Subscriptions                                  []store.LibrarySubscription
 }
 
 type Results struct {
 	Coverage
 	Hits                                      []Hit
+	Subscriptions                             []store.LibrarySubscription
 	Page, Size                                int
 	Empty, Skipped, Incomplete, More, Changed bool
 }
 
 type condition struct{ prose, code *regexp.Regexp }
 
-type query struct {
+type Query struct {
 	match, site, author, from, to string
 	subscription                  int64
 	conditions                    []condition
@@ -54,16 +56,16 @@ func literal(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + 
 
 func word(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) }
 
-func fold(s string) string { return cases.Fold().String(strings.TrimSpace(s)) }
+func FoldAuthor(s string) string { return cases.Fold().String(strings.TrimSpace(s)) }
 
 // ValidateQuery applies the same grammar to return URLs without opening the index.
 func ValidateQuery(v url.Values) error {
-	_, err := parse(v, &Results{})
+	_, err := ParseQuery(v, &Results{})
 	return err
 }
 
-func parse(v url.Values, r *Results) (query, error) {
-	q := query{site: v.Get("site"), author: fold(v.Get("author")), from: v.Get("published_from"), to: v.Get("published_to")}
+func ParseQuery(v url.Values, r *Results) (Query, error) {
+	q := Query{site: v.Get("site"), author: FoldAuthor(v.Get("author")), from: v.Get("published_from"), to: v.Get("published_to")}
 	r.Page = 1
 	r.Size = 25
 	for key, vals := range v {
@@ -155,19 +157,20 @@ func parse(v url.Values, r *Results) (query, error) {
 }
 
 // A page link describes both the criteria and the generation that produced it.
-func pageToken(v url.Values, generation string) string {
+func (r *Results) BindGeneration(v url.Values) {
 	filters := url.Values{}
 	for k, x := range v {
 		if k != "page" && k != "generation" {
 			filters[k] = x
 		}
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(generation+"\n"+filters.Encode())))
+	r.Generation = fmt.Sprintf("%x", sha256.Sum256([]byte(r.Generation+"\n"+filters.Encode())))
+	r.Changed = v.Has("generation") && r.Generation != v.Get("generation")
 }
 
 func Find(ctx context.Context, s *store.Store, v url.Values) (Results, error) {
 	var r Results
-	q, err := parse(v, &r)
+	q, err := ParseQuery(v, &r)
 	if err != nil {
 		return r, err
 	}
@@ -179,8 +182,7 @@ func Find(ctx context.Context, s *store.Store, v url.Values) (Results, error) {
 		if err != nil {
 			return err
 		}
-		r.Generation = pageToken(v, r.Generation)
-		r.Changed = v.Has("generation") && r.Generation != v.Get("generation")
+		r.BindGeneration(v)
 		if r.Empty || r.Changed || r.Documents == 0 {
 			return nil
 		}
@@ -201,7 +203,11 @@ const candidatesSQL = `SELECT ` + fields + ` FROM documents_fts JOIN documents d
  AND (?='' OR substr(d.published_at,1,10)>=?) AND (?='' OR (d.published_at!='' AND substr(d.published_at,1,10)<=?))
  ORDER BY bm25(documents_fts,8.0,3.0,1.0),d.seq`
 
-func (q query) collect(ctx context.Context, s *store.Store, tx *sql.Tx, r *Results) error {
+func (q Query) MatchesAuthor(author string) bool {
+	return q.author == "" || FoldAuthor(author) == q.author
+}
+
+func (q Query) collect(ctx context.Context, s *store.Store, tx *sql.Tx, r *Results) error {
 	rows, err := tx.QueryContext(ctx, candidatesSQL, q.match, q.site, q.site, q.from, q.from, q.to, q.to)
 	if err != nil {
 		return err
@@ -218,7 +224,7 @@ func (q query) collect(ctx context.Context, s *store.Store, tx *sql.Tx, r *Resul
 			if err != nil {
 				return err
 			}
-			if q.author != "" && fold(d.Author) != q.author {
+			if !q.MatchesAuthor(d.Author) {
 				continue
 			}
 			docs = append(docs, d)
@@ -299,7 +305,7 @@ type span struct{ start, end int }
 
 // FTS supplies candidates only. Check punctuation, Unicode boundaries and every
 // phrase against one projected block at a time, never across its neighbours.
-func (q query) matches(text string, code bool, found []bool) []span {
+func (q Query) matches(text string, code bool, found []bool) []span {
 	var matches []span
 	for i, c := range q.conditions {
 		re := c.prose
@@ -328,7 +334,7 @@ func (q query) matches(text string, code bool, found []bool) []span {
 	return matches
 }
 
-func (q query) evidence(d store.SearchDocument, blocks []block) (Hit, bool) {
+func (q Query) evidence(d store.SearchDocument, blocks []block) (Hit, bool) {
 	h := Hit{ID: d.ID, Seq: d.Seq, SnapshotID: d.SnapshotID, Title: d.Title, Site: d.Site, Author: d.Author, PublishedAt: d.PublishedAt, URL: d.URL}
 	found := make([]bool, len(q.conditions))
 	q.matches(d.Title, false, found)
