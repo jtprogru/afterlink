@@ -107,6 +107,8 @@
         <ul>{{range .Limits}}
           <li><strong>{{.Key}}</strong> — {{if eq .Reason "rate_limit"}}HTTP 429: сайт ограничил запросы{{else}}интервал между запросами{{end}} до {{date .Until}} (ещё {{.Remaining}} с).</li>
         {{end}}</ul>
+      {{else if or (index $counts "queued") (index $counts "running") (index $counts "retry_wait")}}
+        <div>Ограничений HTTP нет.</div>
       {{end}}
       {{if $.Direct}}
         <div id="worker">{{if $.WorkerEnabled}}Этот сервер запущен с обработчиком.{{else}}{{template "directWorkerHint" $}}{{end}}</div>

@@ -107,6 +107,9 @@ func TestProcessingActivityETagAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := processingGet(t, s, cookie, "/processing", "", 200)
+	if !strings.Contains(w.Body.String(), "Ограничений HTTP нет") {
+		t.Fatal("неясно, есть ли пауза сайта")
+	}
 	tag := w.Header().Get("ETag")
 	if tag == "" || !strings.Contains(w.Body.String(), "Статья №1") || processingGet(t, s, cookie, "/processing", tag, 304).Body.Len() != 0 {
 		t.Fatal("ETag")
@@ -137,7 +140,7 @@ func TestProcessingActivityETagAndRetry(t *testing.T) {
 	}
 	now = 143000
 	w = processingGet(t, s, cookie, "/processing", w.Header().Get("ETag"), 200)
-	if strings.Contains(w.Body.String(), "y.example") {
+	if strings.Contains(w.Body.String(), "y.example") || strings.Contains(w.Body.String(), "Ограничений HTTP нет") {
 		t.Fatal("429 expiry")
 	}
 	v := url.Values{"mode": {"retry"}}

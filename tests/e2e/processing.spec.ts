@@ -17,6 +17,7 @@ test('Расчёт, защита от устаревшей партии, пау�
   await submit(stale.locator(start), 409);
   await stale.close();
   await expect(page.locator('#batches .batch')).toHaveCount(1);
+  await expect(page.locator('#activity')).toContainText('Ограничений HTTP нет');
   for (const view of ['compact', 'grid', 'list']) {
     await page.locator(`.views [value=${view}]`).check();
     await expect(page.locator('#batch-1 > .badge')).toBeVisible();
@@ -28,6 +29,7 @@ test('Расчёт, защита от устаревшей партии, пау�
   await expect(page.locator('#batch-1')).toContainText('Активна');
   await submit(page.locator('#stop-1'));
   await expect(page.locator('#batch-1')).toContainText('Остановлена');
+  await expect(page.locator('#activity')).not.toContainText('Ограничений HTTP нет');
   const filters = page.getByRole('navigation', { name: 'Фильтр по статусу' });
   await filters.getByRole('link', { name: /В очереди/ }).click();
   await expect(page.locator('#batches')).toContainText('Нет заданий с таким статусом');

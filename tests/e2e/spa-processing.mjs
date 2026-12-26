@@ -77,7 +77,10 @@ export async function check(page) {
   await expect(page.locator('#summary-8')).toBeFocused();
   await expect(page.locator('#batches .batch').first()).not.toHaveId('batch-22');
   const activity = page.locator('#activity');
+  const announcement = activity.locator('.sr[role=status]');
   await expect(activity.locator('li').first()).toContainText('HTTP 429');
+  await expect(announcement).toContainText('HTTP 429: habr.com');
+  await expect(announcement).not.toContainText('ещё');
   for (const view of ['compact', 'grid', 'list']) {
     await page.locator(`.views [value=${view}]`).check();
     const badges = page.locator('#batches .batch > .badge');
@@ -104,6 +107,17 @@ export async function check(page) {
   await filters.getByRole('link', { name: /Все статусы/ }).click();
   await expect(page).toHaveURL(/\/processing\?size=10$/);
   await expect(page.locator('#batches .batch')).toHaveCount(10);
+  await page.locator('#interval').selectOption('0');
+  await page.route('**/api/ui/v1/processing*', async route => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const json = await response.json();
+    json.data.Limits = [];
+    json.data.Counts.retry_wait = 1;
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  await page.locator('#sync').click();
+  await expect(activity).toContainText('Ограничений HTTP нет');
+  await expect(announcement).toHaveText('Ограничений HTTP 429 нет.');
   const retries = page.locator('#retry-selection');
   await retries.locator('summary').click();
   await retries.getByRole('checkbox').first().check();

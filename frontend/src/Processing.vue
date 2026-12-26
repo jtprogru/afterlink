@@ -17,6 +17,7 @@ async function retry(event: SubmitEvent) {
   if (error.value) retryOpen.value = true
 }
 
+const limitedSites = computed(() => props.data.Limits.filter(l => l.Reason === 'rate_limit').map(l => l.Key).sort().join(', '))
 const current = computed(() => props.data.History.find(batch => batch.ID === props.data.BatchID))
 const filterLabel = computed(() => props.data.Filters.find(filter => filter.Value === props.data.Status)?.Label)
 const historyURL = computed(() => href({
@@ -53,6 +54,7 @@ const batchURL = (id: string) => href({ batch: id }, historyURL.value)
     <div class="activity hint">
       <div v-for="a in data.Running" :key="a.ArticleID">Активная статья: <a :href="`/articles/${a.ArticleID}`">{{ a.Title }}</a></div>
       <div v-if="data.NextRetry">Ближайшая попытка: {{ time(data.NextRetry) }}.</div>
+      <span class="sr" role="status">{{ limitedSites ? `HTTP 429: ${limitedSites}.` : 'Ограничений HTTP 429 нет.' }}</span>
       <template v-if="data.Limits.length">
         <div>Лимиты запросов:</div>
         <ul>
@@ -62,6 +64,7 @@ const batchURL = (id: string) => href({ batch: id }, historyURL.value)
           </li>
         </ul>
       </template>
+      <div v-else-if="data.Counts.queued || data.Counts.running || data.Counts.retry_wait">Ограничений HTTP нет.</div>
       <div><strong id="worker" role="status">{{ data.Worker }}</strong> <span v-if="data.Heartbeat">Последний сигнал: {{ time(data.Heartbeat) }}.</span></div>
     </div>
   </section>
