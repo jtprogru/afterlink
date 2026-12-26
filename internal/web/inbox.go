@@ -52,7 +52,27 @@ func inboxURL(q url.Values, page int) string {
 
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	var size int
+	if isUI(r) {
+		if q.Has("size") {
+			size, _ = strconv.Atoi(q.Get("size"))
+			if size <= 0 {
+				s.fail(w, r, store.ErrInvalid)
+				return
+			}
+			q.Del("size")
+		}
+		if q.Has("subscriptions") && !positiveID(q.Get("subscriptions")) {
+			s.fail(w, r, store.ErrInvalid)
+			return
+		}
+		// Справочник подписок листается независимо от размера страницы находок.
+		r = r.Clone(r.Context())
+		r.URL.RawQuery = q.Encode()
+		q.Del("subscriptions")
+	}
 	filter, ok := parseInbox(q)
+	filter.Size, filter.WithOrigins = size, isUI(r)
 	if !ok || filter.PageSize() == 0 {
 		s.fail(w, r, store.ErrInvalid)
 		return
@@ -65,6 +85,10 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	rows.Reactions = rows.Reactions && (s.readOnly() || s.reactions != nil)
 	if filter.Reaction != "" && !rows.Reactions {
 		s.fail(w, r, store.ErrInvalid)
+		return
+	}
+	if isUI(r) {
+		s.render(w, r, 200, "inbox", "Найдено", inboxPage{InboxPage: rows, Filter: filter})
 		return
 	}
 	if rows.Page != filter.Page {

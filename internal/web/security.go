@@ -50,7 +50,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
 	api := r.URL.Path == articlesAPIPath
+	ui := strings.HasPrefix(r.URL.Path, uiPrefix+"/")
 	reject := func(message string, status int) {
+		if ui || apiOnly && !api {
+			uiError(w, status, "", message)
+			return
+		}
 		if api {
 			apiError(w, status, message)
 			return
@@ -64,6 +69,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	host := s.host
+	if s.publicHost != "" && !(r.URL.Path == "/healthz" && r.Host == s.host) {
+		host = s.publicHost
+	}
 	if r.Host != host || r.URL.Host != "" && r.URL.Host != host {
 		reject("Неверный адрес сервера", 400)
 		return
@@ -83,7 +91,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject("Страница не найдена.", 404)
 		return
 	}
-	themeChange := r.Method == http.MethodPost && r.URL.Path == "/theme"
+	if ui {
+		if len(site) == 1 && site[0] != "same-origin" && site[0] != "none" || r.Method == "POST" && (len(site) != 1 || site[0] != "same-origin" || len(origin) != 1 || origin[0] != "http://"+r.Host) {
+			reject("Недопустимый источник запроса", 403)
+			return
+		}
+		r = r.Clone(context.WithValue(r.Context(), uiKey{}, true))
+		r.URL.Path = strings.TrimPrefix(r.URL.Path, uiPrefix)
+		if r.URL.Path == "/dashboard" {
+			r.URL.Path = "/"
+		}
+	} else if apiOnly && !api && r.URL.Path != "/healthz" {
+		_, pattern := s.mux.Handler(r)
+		if !strings.HasSuffix(pattern, "/files/{fmt}") && !strings.HasSuffix(pattern, "/assets/{name}") {
+			reject("Страница не найдена.", 404)
+			return
+		}
+	}
+	themeChange := !ui && r.Method == http.MethodPost && r.URL.Path == "/theme"
 	if s.readOnly() && r.Method != http.MethodGet && r.Method != http.MethodHead && !themeChange {
 		reject("Библиотека доступна только для чтения", http.StatusForbidden)
 		return
@@ -127,6 +152,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
+	if ui && !s.uiRequest(w, r, query) {
+		return
+	}
 	if r.Method == http.MethodPost {
 		defer func() {
 			if r.MultipartForm != nil && r.MultipartForm.RemoveAll() != nil {
@@ -137,7 +165,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !validContext(r, query) {
+	if ui && (r.PostForm.Has("csrf") || r.PostForm.Has("return")) || !ui && !validContext(r, query) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
@@ -169,7 +197,7 @@ func (s *Server) parsePost(w http.ResponseWriter, r *http.Request) bool {
 	switch {
 	case r.ContentLength > limit:
 		err = &http.MaxBytesError{Limit: limit}
-	case r.Header.Get("Content-Type") == "":
+	case r.Header.Get("Content-Type") == "" && !isUI(r):
 		err = nil // No form, hence no CSRF token.
 	case err != nil || len(r.Header.Values("Content-Type")) != 1:
 		err = store.ErrInvalid
@@ -193,7 +221,7 @@ func (s *Server) parsePost(w http.ResponseWriter, r *http.Request) bool {
 		s.fail(w, r, store.ErrInvalid)
 		return false
 	}
-	if len(r.PostForm["csrf"]) != 1 || !hmac.Equal([]byte(r.PostForm.Get("csrf")), []byte(s.sign(r, ""))) {
+	if !isUI(r) && (len(r.PostForm["csrf"]) != 1 || !hmac.Equal([]byte(r.PostForm.Get("csrf")), []byte(s.sign(r, "")))) {
 		s.problem(w, r, 403, "Обновите страницу и повторите отправку формы.")
 		return false
 	}

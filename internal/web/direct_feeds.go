@@ -46,6 +46,9 @@ type directFeedsPage struct {
 }
 
 func (s *Server) directFeeds(w http.ResponseWriter, r *http.Request) {
+	if isUI(r) {
+		r = uiExtract(r, "page", "size")
+	}
 	q := r.URL.Query()
 	if !validSourcesQuery(q) {
 		s.fail(w, r, store.ErrInvalid)
@@ -235,6 +238,20 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 	case "poll", "import":
 		poll := feeds.PollOne
 		if action == "import" {
+			if isUI(r) {
+				// В отличие от первой проверки, импорт допустим только после неё.
+				rows, e := s.direct.Feeds(ctx)
+				if e != nil {
+					s.fail(w, r, e)
+					return
+				}
+				if !slices.ContainsFunc(rows, func(f store.DirectFeed) bool {
+					return f.ID == id && f.Revision == revision && f.State == "active" && !f.URLMask && f.BlockedReason == ""
+				}) {
+					s.fail(w, r, store.ErrConflict)
+					return
+				}
+			}
 			poll = feeds.ImportCurrent
 		}
 		message, err = poll(ctx, s.direct, s.client, id, revision)

@@ -65,6 +65,13 @@ func withSnapshot(path string, expected int64) string {
 func expectedSnapshot(r *http.Request) (int64, error) {
 	fields := r.URL.Query()
 	if r.Method == http.MethodPost {
+		if isUI(r) {
+			n, ok := articleNumberOrZero(r.PostForm.Get("snapshot_id"))
+			if !ok || len(r.PostForm["snapshot_id"]) != 1 {
+				return 0, store.ErrInvalid
+			}
+			return n, nil
+		}
 		fields = r.PostForm
 	}
 	values, ok := fields["snapshot_id"]
@@ -98,6 +105,9 @@ func (s *Server) articleSeq(v url.Values) ([]int64, bool) {
 
 func (s *Server) enqueueCard(r *http.Request, id source.ArticleID, mode string, failed, expected int64, upload *store.Artifact) error {
 	enqueue := s.store.EnqueueCard
+	if isUI(r) {
+		enqueue = s.store.EnqueueCheckedCard
+	}
 	return enqueue(r.Context(), id, mode, failed, expected, upload, s.now().UnixMilli())
 }
 
@@ -118,7 +128,7 @@ func (s *Server) articleJob(w http.ResponseWriter, r *http.Request) {
 	var failed int64
 	switch mode {
 	case "retry":
-		if v.Has("failed_job_id") {
+		if isUI(r) || v.Has("failed_job_id") {
 			n, ok := articleNumber(v.Get("failed_job_id"))
 			if !ok {
 				s.fail(w, r, store.ErrInvalid)
@@ -169,6 +179,10 @@ func (s *Server) deleteArticle(w http.ResponseWriter, r *http.Request) {
 	err = s.deleter.DeleteArticle(r.Context(), id, seq, snapshot, lastJob)
 	if errors.Is(err, store.ErrCleanupPending) {
 		const message = "Ссылка удалена, но удаление файлов не подтверждено и будет продолжено при следующем запуске сервера."
+		if isUI(r) {
+			uiError(w, http.StatusServiceUnavailable, "cleanup_pending", message)
+			return
+		}
 		s.problem(w, r, http.StatusServiceUnavailable, message)
 		return
 	}
@@ -201,7 +215,7 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if (expected != 0 || s.actions != nil) && current != expected {
+	if (isUI(r) || expected != 0 || s.actions != nil) && current != expected {
 		s.problem(w, r, 409, "Редакция изменилась, откройте карточку заново.")
 		return
 	}
@@ -223,6 +237,10 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err = source.Extract(ctx, addr, raw); err != nil {
+		if isUI(r) {
+			uiHTMLFailure(w, raw, err)
+			return
+		}
 		s.problem(w, r, 422, "Выберите полный HTML этой статьи в кодировке UTF-8.")
 		return
 	}
@@ -284,6 +302,10 @@ func (s *Server) cardBackLabel(target string) string {
 }
 
 func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
+	if isUI(r) && !onlyFields(r.URL.Query(), "snapshot_id", "page", "size", "snapshot") {
+		s.fail(w, r, store.ErrInvalid)
+		return
+	}
 	id, err := source.ParseArticleID(r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, store.ErrNotFound)
@@ -335,7 +357,7 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 		if c.Status == "check" || !p.BadHTML && !p.BadMD {
 			break
 		}
-		if s.store == nil {
+		if s.store == nil || isUI(r) {
 			p.Status = "check"
 			break
 		}
@@ -371,7 +393,10 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 	}
 	p.ReadURL = withSnapshot(r.URL.Path+"/read", p.Expected)
 	title := p.Meta.Title
-	if title == "" {
+	if isUI(r) && strings.TrimSpace(title) == "" {
+		title = "Статья №" + uiID(p.Seq)
+		p.Meta.Title = title
+	} else if title == "" {
 		title = "Статья · " + p.Address.Adapter + " · " + p.Address.ExternalKey
 	}
 	s.render(w, r, 200, "article", title, p)

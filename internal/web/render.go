@@ -94,6 +94,10 @@ func section(path string) string {
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name, title string, data any) {
+	if isUI(r) {
+		s.uiRender(w, r, status, name, title, data)
+		return
+	}
 	sess := r.Context().Value(sessionKey{}).(session)
 	p := page{
 		CanProcess: s.processing != nil, WorkerEnabled: s.workerEnabled, Installed: s.installed,
@@ -119,9 +123,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		http.Error(w, "Не удалось отобразить страницу.", 500)
 		return
 	}
-	if sess.fresh {
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: sess.id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	}
+	setSession(w, sess)
 	if status == 200 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		tag := fmt.Sprintf(`"%x"`, sha256.Sum256(body.Bytes()))
 		w.Header().Set("ETag", tag)
@@ -163,6 +165,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Server) problem(w http.ResponseWriter, r *http.Request, status int, message string) {
+	if isUI(r) || apiOnly {
+		uiError(w, status, "", message)
+		return
+	}
 	s.render(w, r, status, "base", fmt.Sprintf("Ошибка %d", status), message)
 }
 
@@ -190,6 +196,10 @@ func (s *Server) flash(w http.ResponseWriter, r *http.Request) string {
 func (s *Server) redirect(w http.ResponseWriter, r *http.Request, target, flash string) {
 	if !validTarget(target, true) {
 		s.fail(w, r, store.ErrInvalid)
+		return
+	}
+	if isUI(r) {
+		uiWrite(w, r, 200, map[string]string{"target": target, "message": flash})
 		return
 	}
 	if flash != "" {

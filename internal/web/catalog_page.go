@@ -64,6 +64,11 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	}
 	l := catalog.New(snapshot.Articles, q, postgres)
 	requested := q.Page
+	// После удаления последней строки SPA возвращается на ближайшую страницу.
+	// Для старой ссылки без фильтров автономный интерфейс сохраняет 404.
+	if isUI(r) && !q.Filtered {
+		q.Page = min(q.Page, max(1, (len(l.Articles)+q.Size-1)/q.Size))
+	}
 	result, err := l.Select(q)
 	if err != nil {
 		s.fail(w, r, err)

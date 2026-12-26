@@ -2,22 +2,19 @@ package web
 
 import (
 	"crypto/rand"
-	"embed"
 	"errors"
 	"html/template"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/httpclient"
 	"github.com/jtprogru/afterlink/internal/store"
 )
-
-//go:embed templates static
-var resources embed.FS
 
 type Server struct {
 	reader        Reader
@@ -35,6 +32,7 @@ type Server struct {
 	client        *httpclient.Client
 	now           func() time.Time
 	host          string
+	publicHost    string
 	secret        [32]byte
 	protection    *http.CrossOriginProtection
 	mux           *http.ServeMux
@@ -76,9 +74,17 @@ func newServer(reader Reader, host string) (*Server, error) {
 		return nil, errors.New("неверный локальный адрес")
 	}
 	s := &Server{reader: reader, now: time.Now, host: host, mux: http.NewServeMux(), protection: http.NewCrossOriginProtection()}
-	s.pages, err = parsePages()
-	if err != nil {
-		return nil, err
+	if !apiOnly {
+		s.pages, err = parsePages()
+		if err != nil {
+			return nil, err
+		}
+	} else if port := os.Getenv("AFTERLINK_UI_PORT"); port != "" {
+		s.publicHost = "127.0.0.1:" + port
+		public, err := netip.ParseAddrPort(s.publicHost)
+		if err != nil || public.Port() == 0 || public.String() != s.publicHost || public == addr {
+			return nil, errors.New("неверный порт интерфейса")
+		}
 	}
 	rand.Read(s.secret[:])
 	return s, nil
@@ -87,8 +93,10 @@ func newServer(reader Reader, host string) (*Server, error) {
 func (s *Server) routes() (http.Handler, error) {
 	mux := s.mux
 	mux.HandleFunc("GET /healthz", s.health)
-	if err := s.embeddedRoutes(mux); err != nil {
-		return nil, err
+	if !apiOnly {
+		if err := s.embeddedRoutes(mux); err != nil {
+			return nil, err
+		}
 	}
 	s.catalogRoutes(mux)
 	s.articlesRoutes(mux)

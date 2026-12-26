@@ -39,6 +39,15 @@ func validSourcesQuery(q url.Values) bool {
 }
 
 func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
+	if isUI(r) {
+		keys := []string{"page", "size"}
+		for key, values := range r.URL.Query() {
+			if id, ok := strings.CutPrefix(key, "bindings_"); ok && positiveID(id) && len(values) == 1 && positiveID(values[0]) {
+				keys = append(keys, key)
+			}
+		}
+		r = uiExtract(r, keys...)
+	}
 	q := r.URL.Query()
 	if !validSourcesQuery(q) {
 		s.fail(w, r, store.ErrInvalid)

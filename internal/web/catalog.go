@@ -20,6 +20,10 @@ func (s *Server) addArticle(w http.ResponseWriter, r *http.Request) {
 	raw := r.PostForm.Get("url")
 	addr, err := source.Resolve(raw)
 	if err != nil || !onlyFields(r.PostForm, "url", "csrf") || r.URL.RawQuery != "" {
+		if isUI(r) {
+			uiError(w, 422, "invalid_article_url", "Укажите одну HTTPS-ссылку на статью с поддерживаемого сайта.")
+			return
+		}
 		s.renderDashboard(w, r, 422, raw)
 		return
 	}

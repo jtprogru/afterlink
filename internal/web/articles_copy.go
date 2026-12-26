@@ -14,6 +14,10 @@ import (
 )
 
 func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
+	if isUI(r) && !onlyFields(r.URL.Query(), "snapshot_id") {
+		s.fail(w, r, store.ErrInvalid)
+		return
+	}
 	id, err := source.ParseArticleID(r.PathValue("id"))
 	if err != nil {
 		s.fail(w, r, store.ErrNotFound)
@@ -75,7 +79,7 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, r, err)
 				return
 			}
-			if selected == 0 && s.store != nil {
+			if selected == 0 && s.store != nil && !isUI(r) && !apiOnly {
 				err = s.store.MarkCorrupt(ctx, id, v.ID)
 				if errors.Is(err, store.ErrConflict) {
 					continue
@@ -151,6 +155,10 @@ func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.S
 		return
 	}
 	prefix := strings.TrimSuffix(r.URL.Path, "/read")
+	if isUI(r) {
+		// Изображения и вложения относятся к прочитанной версии даже после публикации новой.
+		prefix = fmt.Sprintf("%s/articles/%s/snapshots/%d", uiPrefix, v.ArticleID, v.ID)
+	}
 	assets := make(map[string]string)
 	for _, url := range article.Images(doc.Body) {
 		hash := article.ImageHash(url)
@@ -175,7 +183,9 @@ func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.S
 			return
 		}
 		card = withSnapshot(card, expected)
-		prefix += fmt.Sprintf("/snapshots/%d", v.ID)
+		if !isUI(r) {
+			prefix += fmt.Sprintf("/snapshots/%d", v.ID)
+		}
 	}
 	if v.Meta.Title == "" {
 		v.Meta.Title = doc.Meta.Title

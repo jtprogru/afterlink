@@ -190,6 +190,9 @@ func (s *Server) enableSchedule(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) processingPage(w http.ResponseWriter, r *http.Request, status int, v url.Values, now int64) {
 	fields := []string{"limit", "period", "zone", "cap", "status"}
+	if isUI(r) {
+		fields = append(fields, "page", "size", "batch", "job", "jobs", "retries", "runs")
+	}
 	if !onlyFields(v, fields...) || !validJobStatus(v.Get("status")) {
 		s.fail(w, r, store.ErrInvalid)
 		return
@@ -271,6 +274,9 @@ func (s *Server) startBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	case "retry":
 		fields := 3 // mode, retry и csrf у встроенной формы
+		if isUI(r) {
+			fields = 2
+		}
 		if len(v) != fields || len(v["mode"]) != 1 || !v.Has("retry") {
 			s.fail(w, r, store.ErrInvalid)
 			return

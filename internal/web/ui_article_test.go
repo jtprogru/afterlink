@@ -1,0 +1,382 @@
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jtprogru/afterlink/internal/archive"
+	"github.com/jtprogru/afterlink/internal/article"
+	"github.com/jtprogru/afterlink/internal/source"
+	"github.com/jtprogru/afterlink/internal/store"
+	"github.com/jtprogru/afterlink/internal/worker"
+)
+
+const articleAPI = "/api/ui/v1"
+
+func articleSession(t *testing.T, s *Server) func(*http.Request, int) *httptest.ResponseRecorder {
+	t.Helper()
+	w := coreResponse(t, s, coreRequest("GET", articleAPI+"/bootstrap", nil), 200)
+	var b struct{ CSRF string }
+	if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	c := w.Result().Cookies()[0]
+	return func(r *http.Request, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r.Header.Del("Cookie")
+		r.AddCookie(c)
+		r.Header.Set("Origin", "http://"+coreHost)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Set("X-CSRF-Token", b.CSRF)
+		if r.Method == "POST" && r.Header.Get("Content-Type") == "" {
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		return coreResponse(t, s, r, status)
+	}
+}
+
+func TestUIArticleHistory(t *testing.T) {
+	s, d, path := deleteFixture(t, true)
+	call := articleSession(t, s)
+	get := func(q string, status int) string {
+		t.Helper()
+		return call(coreRequest("GET", articleAPI+path+q, nil), status).Body.String()
+	}
+	for _, q := range []string{"?size=11", "?page=0", "?page=1&page=2", "?snapshot=0", "?other=1"} {
+		get(q, 422)
+	}
+	get("?snapshot=1", 404)
+	const base int64 = 9007199254740992
+	for _, count := range []int{0, 1, 9, 10, 11, 25} {
+		d.card.History = nil
+		for i := count; i > 0; i-- {
+			d.card.History = append(d.card.History, store.Snapshot{ID: base + int64(i), CreatedAt: 1, HTML: store.Artifact{ID: 12, Key: "PRIVATE", SHA256: "PRIVATE"}})
+		}
+		if count > 0 {
+			d.card.Current = d.card.History[0]
+		}
+		seen := 0
+		for page := 1; ; page++ {
+			body := get(fmt.Sprintf("?page=%d&size=10", page), 200)
+			var p struct {
+				Screen string
+				Data   struct {
+					Current *struct{ ID string }
+					History []struct{ ID string }
+					Paging  struct {
+						Page, Size, Total int
+						HasNext           bool
+					}
+				}
+			}
+			if err := json.Unmarshal([]byte(body), &p); err != nil || p.Screen != "article" || strings.Contains(body, "PRIVATE") || p.Data.History == nil {
+				t.Fatal(body, err)
+			}
+			if count > 0 && (p.Data.Current == nil || p.Data.Current.ID != fmt.Sprint(base+int64(count))) {
+				t.Fatal(body)
+			}
+			pg := p.Data.Paging
+			if pg.Page != page || pg.Size != 10 || pg.Total != count || len(p.Data.History) != min(count-seen, 10) {
+				t.Fatal(body)
+			}
+			for _, v := range p.Data.History {
+				if v.ID != fmt.Sprint(base+int64(count-seen)) {
+					t.Fatal(body)
+				}
+				seen++
+			}
+			if !pg.HasNext {
+				break
+			}
+		}
+		if seen != count {
+			t.Fatal(seen, count)
+		}
+	}
+	for _, q := range []string{"?size=10&page=200", "?size=10&snapshot=9007199254740993"} {
+		if body := get(q, 200); !strings.Contains(body, `"Page":3`) {
+			t.Fatal(body)
+		}
+	}
+	if body := get("?snapshot_id=9007199254740993", 200); !strings.Contains(body, `"Changed":true`) || strings.Contains(body, `"CanDelete":true`) {
+		t.Fatal(body)
+	}
+}
+
+func TestUIArticleUploadAndReader(t *testing.T) {
+	s, db, id, path := cardFixture(t)
+	ctx := t.Context()
+	call := articleSession(t, s)
+	upload := func(path, raw, version string, status int, code string) {
+		t.Helper()
+		r := cardUploadForm(t, articleAPI+path, &http.Cookie{Name: "test", Value: "1"}, raw, url.Values{"snapshot_id": {version}})
+		w := call(r, status)
+		var resp struct {
+			Error struct{ Code, Message string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.Code != code || (status != 200 && resp.Error.Message == "") || strings.Contains(w.Body.String(), "PRIVATE") {
+			t.Fatalf("%s: %s (%v)", code, w.Body.String(), err)
+		}
+	}
+	get := func(suffix string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return call(coreRequest("GET", articleAPI+path+suffix, nil), status)
+	}
+	post := func(fields string, status int) {
+		t.Helper()
+		call(coreRequest("POST", articleAPI+path+"/jobs", strings.NewReader(fields)), status)
+	}
+	if body := get("", 200).Body.String(); !strings.Contains(body, "Статья №1") {
+		t.Error(body)
+	}
+	get("/read?extra=1", 422)
+	get("/files/html?page=1", 422)
+	post("mode=process", 422)
+	post("mode=retry&snapshot_id=0", 422)
+	raw := strings.Replace(cardHTML, "Первый текст", `Первый текст<a href="#foot">1</a><span id="foot">Сноска</span><img src="https://outside.invalid/" onerror="hidden()"><iframe src="https://outside.invalid/"></iframe>`, 1)
+	upload(path, raw, "0", 200, "")
+	post("mode=process&snapshot_id=0", 409)
+	job, err := db.Claim(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.ArtifactByID(ctx, db.DB, id, job.HTMLID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := source.Metadata{Title: "Первая"}
+	if err = db.Checkpoint(ctx, &job, h, meta, nil); err != nil {
+		t.Fatal(err)
+	}
+	img, err := archive.Put(ctx, db.Dir, id, "img", "", []byte("\x89PNG\r\n\x1a\nfixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.BindImage(ctx, job, article.ImageHash(cardImage), img, "image/png", nil); err != nil {
+		t.Fatal(err)
+	}
+	md, err := archive.Put(ctx, db.Dir, id, "md", "", []byte("# Первая"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Publish(ctx, job, md, meta, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ raw, code string }{
+		{"\xffPRIVATE", "html_utf8"},
+		{"\xff\xfe<\x00", "html_utf8"},
+		{"7z\xbc\xaf\x27\x1c", "html_format"},
+		{cardHTML + "\xffPRIVATE", "html_utf8"},
+		{"PK\x03\x04\xffPRIVATE", "html_format"},
+		{"PRIVATE.txt", "html_format"},
+		{"<p>PRIVATE</p>", "html_unverified"},
+		{strings.Replace(cardHTML, "42", "43", 1), "html_mismatch"},
+		{`<article data-article-id="42"><h1>PRIVATE</h1><div id="post-content-body"> </div></article>`, "html_empty"},
+		{strings.Repeat("<div>", 150), "html_limit"},
+	} {
+		upload(path, test.raw, "2", 422, test.code)
+	}
+	upload(path, strings.Repeat(" ", 20<<20+1), "2", 413, "too_large")
+	addr, err := source.Resolve("https://medium.com/abc123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := db.AddArticle(ctx, addr, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload("/articles/"+string(other), `<link rel="canonical" href="`+addr.URL+`"><article class="paywall">PRIVATE</article>`, "0", 422, "html_restricted")
+	for _, mode := range []string{"process", "refresh", "images", "rebuild", "retry&failed_job_id=1"} {
+		post("mode="+mode+"&snapshot_id=0", 409)
+	}
+	var count int
+	if err = db.DB.QueryRow(`SELECT count(*) FROM jobs`).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	get("/read?snapshot_id=1", 409)
+	get("/snapshots/1/read?snapshot_id=2", 422)
+	get("/snapshots/1/files/md", 404)
+	for _, test := range []struct{ suffix, version string }{{"/snapshots/1/read", "1"}, {"/read", "2"}, {"/read?snapshot_id=2", "2"}} {
+		body := get(test.suffix, 200).Body.Bytes()
+		var v struct {
+			Screen string
+			Data   struct {
+				Content string
+				Version struct{ ID string }
+			}
+		}
+		if err = json.Unmarshal(body, &v); err != nil || v.Screen != "reader" || v.Data.Version.ID != test.version {
+			t.Fatal(string(body), err)
+		}
+		asset := articleAPI + path + "/snapshots/" + test.version + "/assets/1." + article.ImageHash(cardImage)
+		for _, want := range []string{asset, "Первый текст", "missing-image", `href="#section-foot"`, `id="section-foot"`} {
+			if !strings.Contains(v.Data.Content, want) {
+				t.Fatal(want, v.Data.Content)
+			}
+		}
+		for _, bad := range []string{"outside.invalid", "hidden()", "iframe", "<script", "onerror", cardImage, h.Key} {
+			if strings.Contains(v.Data.Content, bad) {
+				t.Fatal(bad, v.Data.Content)
+			}
+		}
+		if w := call(coreRequest("GET", asset, nil), 200); w.Header().Get("Content-Type") != "image/png" {
+			t.Fatal(w.Header())
+		}
+	}
+	for fmt, want := range map[string]string{"html": raw, "md": "# Первая"} {
+		w := get("/snapshots/2/files/"+fmt, 200)
+		if w.Body.String() != want || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") || w.Header().Get("Content-Type") != "application/octet-stream" {
+			t.Fatal(w.Header())
+		}
+	}
+	post("mode=refresh&snapshot_id=2", 200)
+	j, err := db.Claim(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.RecordCheck(ctx, j, "HTTP 403", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Fail(ctx, j, "HTTP 403", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if body := get("", 200).Body.String(); !strings.Contains(body, "HTTP 403") || !strings.Contains(body, `"SourceOnly":true`) {
+		t.Fatal(body)
+	}
+	get("/read?snapshot_id=2", 200)
+	for _, mode := range []string{"images", "rebuild"} {
+		post("mode="+mode+"&snapshot_id=2", 200)
+		active, err := db.Claim(ctx, nil)
+		if err != nil || active.Operation != mode || active.HTMLID != h.ID {
+			t.Fatalf("%s: %v %v", mode, active, err)
+		}
+		if err = db.Fail(ctx, active, "Ошибка обработки", false, nil); err != nil {
+			t.Fatal(err)
+		}
+		post("mode=retry&snapshot_id=2&failed_job_id=1", 409)
+		post("mode=retry&snapshot_id=2&failed_job_id="+uiID(active.ID), 200)
+		retry, err := db.Claim(ctx, nil)
+		if err != nil || retry.Operation != mode || retry.HTMLID != h.ID {
+			t.Fatalf("повтор %s: %v %v", mode, retry, err)
+		}
+		if err = db.Fail(ctx, retry, "Ошибка повтора", false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = os.Remove(filepath.Join(db.Dir, h.Key)); err != nil {
+		t.Fatal(err)
+	}
+	get("/read", 409)
+	get("/files/html", 409)
+	if body := get("", 200).Body.String(); !strings.Contains(body, `"BadHTML":true`) {
+		t.Fatal(body)
+	}
+	if c, err := db.Card(ctx, id); err != nil || c.Status != "saved" || c.Current.ID != 2 {
+		t.Fatal("GET изменил запись", c.Status, err)
+	}
+}
+
+func TestUIArticleSeqAndPermissions(t *testing.T) {
+	disabled, spy, path := deleteFixture(t, false)
+	articleSession(t, disabled)(coreRequest("POST", articleAPI+path+"/delete", strings.NewReader(deleteFields)), 404)
+	if spy.calls != 0 {
+		t.Fatal("удаление без прав")
+	}
+	readOnly, err := NewReadOnly(spy, coreHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := articleSession(t, readOnly.(*Server))
+	for _, op := range []string{"jobs", "html", "delete"} {
+		read(coreRequest("POST", articleAPI+path+"/"+op, nil), 403)
+	}
+	s, d, path := deleteFixture(t, true)
+	d.card.Seq = 10
+	call := articleSession(t, s)
+	for _, mode := range []string{"process", "refresh", "images", "rebuild", "retry&failed_job_id=1"} {
+		post := func(suffix string, status int) {
+			t.Helper()
+			call(coreRequest("POST", articleAPI+path+"/jobs", strings.NewReader("snapshot_id=0&mode="+mode+suffix)), status)
+		}
+		post("", 422)
+		post("&seq=9", 409)
+	}
+	fields := url.Values{"seq": {"9"}, "snapshot_id": {"0"}}
+	call(cardUploadForm(t, articleAPI+path, &http.Cookie{Name: "test", Value: "1"}, cardHTML, fields), 409)
+}
+
+func TestUIArticleDelete(t *testing.T) {
+	s, d, path := deleteFixture(t, true)
+	call := articleSession(t, s)
+	post := func(fields string, status int) string {
+		t.Helper()
+		return call(coreRequest("POST", articleAPI+path+"/delete", strings.NewReader(fields)), status).Body.String()
+	}
+	for _, bad := range []string{"confirm=0", "seq=0", "snapshot_id=-1", "last_job_id=-1"} {
+		v, _ := url.ParseQuery(deleteFields)
+		k, val, _ := strings.Cut(bad, "=")
+		v.Set(k, val)
+		post(v.Encode(), 422)
+	}
+	if d.calls != 0 {
+		t.Fatal("удаление без подтверждения")
+	}
+	d.err = store.ErrConflict
+	post(deleteFields, 409)
+	d.err = fmt.Errorf("PRIVATE: %w", store.ErrCleanupPending)
+	if body := post(deleteFields, 503); !strings.Contains(body, "cleanup_pending") || strings.Contains(body, "PRIVATE") {
+		t.Fatal(body)
+	}
+	d.err = nil
+	if body := post(deleteFields, 200); !strings.Contains(body, `"target":"/catalog"`) || d.seq != 9 || d.snapshot != 0 || d.lastJob != 0 {
+		t.Fatal(body)
+	}
+}
+
+func TestUIArticleLongHistory(t *testing.T) {
+	s, db, id, path := cardFixture(t)
+	ctx := t.Context()
+	raw := `<article data-article-id="42"><h1>Пример</h1><div id="post-content-body">Первая версия</div></article>`
+	h, err := archive.Put(ctx, db.Dir, id, "html", "manual", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.EnqueueBrowser(ctx, h, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = worker.New(db, s.client).Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Writer.Exec(`WITH RECURSIVE seq(n) AS (SELECT 3 UNION ALL SELECT n+1 FROM seq WHERE n<5000)
+ INSERT INTO snapshots(id,article_id,html_id,md_id,created_at,job_id,metadata)
+ SELECT n,article_id,html_id,md_id,created_at,job_id,metadata FROM snapshots,seq WHERE id=2;
+ UPDATE articles SET current_snapshot_id=5000`); err != nil {
+		t.Fatal(err)
+	}
+	call := articleSession(t, s)
+	start := time.Now()
+	w := call(coreRequest("GET", articleAPI+path+"?snapshot=1", nil), 200)
+	t.Logf("5000 версий, переход по якорю к первой: %d байт за %s", w.Body.Len(), time.Since(start))
+	var p struct {
+		Data struct {
+			Current uiArticleVersion
+			History []uiArticleVersion
+			Paging  uiPage
+		}
+	}
+	if err = json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+		t.Fatal(err)
+	}
+	d := p.Data
+	if d.Paging.Total == nil || *d.Paging.Total != 5000 || d.Paging.Page != 200 || d.Current.ID != "5000" || len(d.History) != 25 || d.History[24].ID != "1" {
+		t.Fatal("неверная страница истории")
+	}
+}

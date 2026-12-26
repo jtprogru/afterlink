@@ -43,6 +43,11 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrInvalid):
 		page.Invalid = true
 		status = 422
+	case isUI(r) && errors.Is(err, search.ErrMissing):
+		page.Missing = true
+	case isUI(r) && err != nil:
+		uiError(w, 503, "search_unavailable", "Индекс недоступен. Повторите поиск позже.")
+		return
 	case err != nil && s.store == nil:
 		page.Problem = "не удалось прочитать индекс"
 		status = http.StatusServiceUnavailable
@@ -53,6 +58,13 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		page.Partial = page.Skipped || page.Unreadable+page.Extraction+page.Report.Changed > 0
+		if isUI(r) {
+			if page.Changed {
+				page.Problem = "Индекс или условия поиска изменились."
+				status = http.StatusConflict
+			}
+			break
+		}
 		link := func(number int) string {
 			q := r.URL.Query()
 			q.Set("page", strconv.Itoa(number))
@@ -88,11 +100,15 @@ func (s *Server) searchFragment(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, 200, "fragment", "Проверка фрагмента", e)
 	case errors.Is(err, store.ErrNotFound):
 		s.fail(w, r, err)
+	case isUI(r) && errors.Is(err, search.ErrChanged):
+		uiError(w, 409, "fragment_changed", search.ErrChanged.Error())
+	case isUI(r) && errors.Is(err, search.ErrFile):
+		uiError(w, 409, "fragment_unverified", search.ErrFile.Error())
 	case errors.Is(err, search.ErrChanged):
 		s.problem(w, r, 409, search.ErrChanged.Error())
 	case errors.Is(err, search.ErrFile):
 		s.problem(w, r, 409, search.ErrFile.Error())
-	case s.store == nil:
+	case s.store == nil || isUI(r):
 		s.problem(w, r, 503, "Индекс недоступен.")
 	default:
 		s.problem(w, r, 503, "Индекс недоступен. Проверьте состояние командой afterlink search status.")
