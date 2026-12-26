@@ -18,27 +18,27 @@ const (
 )
 
 var (
-	errHTML  = errors.New("некорректный HTML, ожидается страница в UTF-8")
-	errLimit = errors.New("превышен предел размера или сложности HTML")
+	ErrHTML      = errors.New("некорректный HTML, ожидается страница в UTF-8")
+	ErrHTMLLimit = errors.New("превышен предел размера или сложности HTML")
 )
 
 func parsePage(ctx context.Context, raw []byte) (*html.Node, error) {
 	if len(raw) > maxHTML {
-		return nil, errLimit
+		return nil, ErrHTMLLimit
 	}
 	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
-		return nil, errHTML
+		return nil, ErrHTML
 	}
 	raw = bytes.TrimSpace(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")))
 	if len(raw) == 0 || raw[0] != '<' {
-		return nil, errHTML
+		return nil, ErrHTML
 	}
 	if err := checkTokens(ctx, raw); err != nil {
 		return nil, err
 	}
 	root, err := html.Parse(bytes.NewReader(raw))
 	if err != nil {
-		return nil, errHTML
+		return nil, ErrHTML
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -53,7 +53,7 @@ func parsePage(ctx context.Context, raw []byte) (*html.Node, error) {
 			size += len(a.Key) + len(a.Val)
 		}
 		if depth > maxDepth || nodes > maxNodes || size > maxHTML {
-			return errLimit
+			return ErrHTMLLimit
 		}
 		for child := range n.ChildNodes() {
 			if err := check(child, depth+1); err != nil {
@@ -81,7 +81,7 @@ func checkTokens(ctx context.Context, raw []byte) error {
 			if z.Err() == io.EOF {
 				return nil
 			}
-			return errLimit
+			return ErrHTMLLimit
 		case html.EndTagToken:
 			name, _ := z.TagName()
 			for i := len(stack) - 1; i >= 0; i-- {
@@ -93,13 +93,13 @@ func checkTokens(ctx context.Context, raw []byte) error {
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, more := z.TagName()
 			if len(name) > 256 {
-				return errLimit
+				return ErrHTMLLimit
 			}
 			for i := 0; more; i++ {
 				var k, v []byte
 				k, v, more = z.TagAttr()
 				if i >= 128 || len(k) > 256 || len(v) > maxValue {
-					return errLimit
+					return ErrHTMLLimit
 				}
 			}
 			switch string(name) {
@@ -107,10 +107,10 @@ func checkTokens(ctx context.Context, raw []byte) error {
 				continue
 			}
 			if len(stack) >= maxDepth {
-				return errLimit
+				return ErrHTMLLimit
 			}
 			stack = append(stack, string(name))
 		}
 	}
-	return errLimit
+	return ErrHTMLLimit
 }

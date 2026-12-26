@@ -73,7 +73,7 @@ func extractXakep(p page) (Document, error) {
 				if tag := text(n); tag != "" {
 					metadataBytes += len(tag)
 					if metadataBytes > maxValue {
-						return Document{}, errLimit
+						return Document{}, ErrHTMLLimit
 					}
 					m.Labels = append(m.Labels, tag)
 				}

@@ -10,6 +10,13 @@ import (
 	"golang.org/x/net/html"
 )
 
+var (
+	ErrUnverifiedID = errors.New("ID статьи не подтверждён в HTML")
+	ErrMismatchedID = errors.New("адрес или ID статьи не совпадает с HTML")
+	ErrNoContent    = errors.New("не найден заголовок или текст статьи")
+	ErrEmptyBody    = errors.New("пустой текст статьи")
+)
+
 type page struct {
 	root   *html.Node
 	addr   Address
@@ -27,7 +34,6 @@ func (a Address) matches(raw string) bool {
 }
 
 func (p *page) verify(site adapter) error {
-	mismatch := errors.New("адрес или ID статьи не совпадает с HTML")
 	var witnesses []*html.Node
 	paywall := false
 	for n := range p.root.Descendants() {
@@ -40,15 +46,15 @@ func (p *page) verify(site adapter) error {
 		switch {
 		case n.Data == "link" && token(attr(n, "rel"), "canonical"):
 			if !p.addr.matches(attr(n, "href")) {
-				return mismatch
+				return ErrMismatchedID
 			}
 		case n.Data == "meta" && (strings.EqualFold(attr(n, "property"), "og:url") || strings.EqualFold(attr(n, "name"), "og:url")):
 			if !p.addr.matches(attr(n, "content")) {
-				return mismatch
+				return ErrMismatchedID
 			}
 		case n.Data == "article" && site.idAttr != "" && hasAttr(n, site.idAttr):
 			if attr(n, site.idAttr) != p.addr.ExternalKey {
-				return mismatch
+				return ErrMismatchedID
 			}
 		default:
 			continue
@@ -63,7 +69,7 @@ func (p *page) verify(site adapter) error {
 		return unwanted(n)
 	})
 	if !slices.ContainsFunc(witnesses, func(n *html.Node) bool { return containsNode(p.root, n) }) {
-		return errors.New("ID статьи не подтверждён в HTML")
+		return ErrUnverifiedID
 	}
 	if paywall {
 		return ErrPaywall
@@ -97,7 +103,7 @@ func Extract(ctx context.Context, addr Address, raw []byte) (*Document, error) {
 		return nil, err
 	}
 	if d.Body == nil || d.Meta.Title == "" {
-		return nil, errors.New("не найден заголовок или текст статьи")
+		return nil, ErrNoContent
 	}
 	if d.Body.Parent != nil {
 		d.Body.Parent.RemoveChild(d.Body)
@@ -110,10 +116,10 @@ func Extract(ctx context.Context, addr Address, raw []byte) (*Document, error) {
 		return nil, err
 	}
 	if len(d.Meta.Title) > maxValue || len(d.Meta.Author) > maxValue || len(d.Meta.Complexity) > maxValue {
-		return nil, errLimit
+		return nil, ErrHTMLLimit
 	}
 	if !hasText(d.Body) {
-		return nil, errors.New("пустой текст статьи")
+		return nil, ErrEmptyBody
 	}
 	return &d, nil
 }

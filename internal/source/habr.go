@@ -99,7 +99,7 @@ func extractHabr(p page) (Document, error) {
 			}
 		}
 		if metadataBytes > maxValue {
-			return Document{}, errLimit
+			return Document{}, ErrHTMLLimit
 		}
 	}
 	return Document{Meta: m, Body: body}, nil

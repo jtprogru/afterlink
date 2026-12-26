@@ -186,7 +186,7 @@ func cleanBody(base *url.URL, body *html.Node) error {
 		}
 		n.Attr = attrs
 		if size > maxHTML {
-			return errLimit
+			return ErrHTMLLimit
 		}
 	}
 	return nil
