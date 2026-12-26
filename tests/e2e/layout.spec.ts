@@ -14,7 +14,8 @@ test.describe('Обзор', () => {
       await expect(page.locator('#sync')).not.toHaveAttribute('aria-busy', 'true');
     } else await page.getByRole('link', { name: 'Обновить сейчас' }).click();
     await expect(page.locator('#count-total')).toHaveText('5000');
-    await expect(page.locator('#authors .rank')).toHaveCount(5);
+    await expect(page.locator('#authors, #dashboard-groups, #dashboard a[href*="author"]')).toHaveCount(0);
+    await expect(page.getByText('Другие группировки')).toHaveCount(0);
     await fits(page);
   });
 });
@@ -23,11 +24,11 @@ test.describe('Локальные страницы', () => {
   test.use({ library: 'corpus' });
   test('Общая шапка, темы и масштаб 200% на 320/768/1280/1440 px', async ({ app, page }) => {
     app.run('search', 'rebuild');
-    const sections = ['Обзор', 'Каталог', 'Источники', 'Обработка'];
+    const sections = ['Обзор', 'Каталог', 'Подборка', 'По тексту', 'Найдено', 'Источники', 'Обработка'];
     const nav = page.getByRole('navigation', { name: 'Разделы' });
     const paths = new Map([
-      ['/', 0], ['/catalog', 1], ['/sources', 2], ['/inbox', 2], ['/processing', 3],
-      ['/search?q=CI%2FCD', 1], [item, 1], [item + '/read', 1], ['/collection?first=' + item.split('/').pop(), 0],
+      ['/', 0], ['/catalog', 1], ['/sources', 5], ['/inbox', 4], ['/processing', 6],
+      ['/search?q=CI%2FCD', 3], [item, 1], [item + '/read', 1], ['/collection?first=' + item.split('/').pop(), 2],
     ]);
     for (const [path, index] of paths) {
       await open(page, path);
@@ -46,9 +47,63 @@ test.describe('Локальные страницы', () => {
             await fits(page);
           }
         }
-        for (const link of await nav.getByRole('link').all()) await expect(link).toBeInViewport({ ratio: 1 });
+        for (const link of await nav.getByRole('link').all()) {
+          await link.evaluate(el => el.scrollIntoView({ block: 'center' }));
+          await expect(link).toBeInViewport({ ratio: 1 });
+        }
       }
     }
+  });
+
+  test('Боковое меню, общий поиск, формы и вид каждого списка', async ({ page, javaScriptEnabled }) => {
+    await open(page, '/collection');
+    const search = page.locator('.global input');
+    const nav = page.locator('aside');
+    await expect(nav).toBeVisible();
+    expect(await nav.locator('use').first().evaluate(el => el.getBoundingClientRect().width)).toBeGreaterThan(0);
+    if (javaScriptEnabled) {
+      await page.locator('[aria-controls="sidebar"]').click();
+      await expect(nav).toBeHidden();
+      await expect(page.getByRole('link', { name: 'Afterlink' }).locator('svg')).toBeInViewport();
+      await page.keyboard.press('Control+k');
+      await expect(search).toBeFocused();
+    }
+    await page.locator('#grid').check();
+    await expect(page.locator('.listing .items')).toHaveCSS('display', 'grid');
+    await search.fill('Проверка API');
+    await search.press('Enter');
+    await expect(page).toHaveURL(/\/catalog\?q=/);
+    await expect(page.locator('#list')).toBeChecked();
+    await page.locator('#add summary').press('Enter');
+    await expect(page.locator('#url')).toBeVisible();
+    if (javaScriptEnabled) {
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#add summary')).toBeFocused();
+      await expect(nav).toBeHidden();
+      await page.locator('[aria-controls="sidebar"]').click();
+      await nav.getByRole('link', { name: 'Подборка' }).click();
+      await expect(page.locator('#grid')).toBeChecked();
+    }
+    await fits(page);
+  });
+
+  test('Из меню карточки можно перейти к версии и изменить размер текста без скриптов', async ({ page }) => {
+    await open(page, item);
+    await page.locator('#article-more-title').press('Enter');
+    await page.locator('#article-more a[href="#history"]').click();
+    await expect(page).toHaveURL(/#history$/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.locator('#compact').check();
+    await expect(page.locator('#history .title').first()).toBeVisible();
+    await page.locator('#history a[id^="read-"]').first().click();
+    const size = () => page.locator('.prose').evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+    const normal = await size();
+    await page.locator('#text-small').check();
+    expect(await size()).toBeLessThan(normal);
+    await page.locator('#text-large').check();
+    expect(await size()).toBeGreaterThan(normal);
+    await fits(page);
   });
 
   test('Явная тема сохраняется и возвращается к системной; чтение не требует скриптов', async ({ page }) => {
@@ -63,6 +118,8 @@ test.describe('Локальные страницы', () => {
       await expect(page).toHaveURL(item + '/read');
       await expect(page.locator('html')).toHaveAttribute('data-theme', mode);
       await expect(toggle.locator('svg:visible')).toHaveCount(1);
+      const icon = mode === 'auto' ? 'monitor' : mode === 'dark' ? 'moon' : 'sun';
+      await expect(toggle.locator('svg:visible use')).toHaveAttribute('href', `/static/assets/icons.svg#i-${icon}`);
       await page.reload();
       await expect(page.locator('html')).toHaveAttribute('data-theme', mode);
       if (mode === 'light') await expect(root).not.toHaveCSS('background-color', dark);

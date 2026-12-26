@@ -1,0 +1,41 @@
+.article .section { flex-wrap: wrap; }
+.article .section > h2:first-child { margin: 0; }
+.article .job > p, #article-upload:not(:empty), #delete-article { margin-block-start: .75rem; }
+.article .file small { margin-inline-start: auto; color: var(--muted); }
+.versions ol { list-style: none; margin: 0; padding: 0; }
+.versions .item { min-inline-size: 0; }
+.article :is(.warning, .facts, .job) a, .prose a[href] {
+  text-decoration: underline;
+  text-underline-offset: .16em;
+}
+
+.reading:has(#text-small:checked) { --reading: 1rem; }
+.reading:has(#text-large:checked) { --reading: 1.375rem; }
+.reading h1, .article h1 { text-wrap: balance; }
+.prose p { margin-block: 1em; text-wrap: pretty; }
+.prose a[href] { color: var(--accent); }
+.prose :is(h2, h3, h4, h5, h6) {
+  font-family: Onest, sans-serif;
+  margin: 1.6em 0 .6em;
+  line-height: 1.3;
+  text-wrap: balance;
+  scroll-margin-block-start: 1rem;
+}
+.prose h2 { font-size: 1.45em; }
+.prose h3 { font-size: 1.22em; }
+.prose > :first-child { margin-block-start: 0; }
+.prose :is(figure, blockquote) { margin: 1.5em 0; }
+.prose img { display: block; margin-inline: auto; max-inline-size: 100%; block-size: auto; }
+.prose :is(figcaption, .missing-image) { font-size: .9em; color: var(--muted); }
+.prose :is(pre, code, kbd) { background: var(--shade); border-radius: .3rem; padding: .1em .3em; }
+.prose kbd { display: inline; white-space: normal; font-size: .9em; }
+.prose pre { white-space: pre; padding: 1rem; line-height: 1.5; font-size: .9em; tab-size: 4; }
+.prose pre code { padding: 0; }
+.prose :is(pre, table) { display: block; overflow-x: auto; max-inline-size: 100%; }
+.prose :is(details, pre, td, th) { border: 1px solid var(--line); }
+.prose details { padding: .75rem 1rem; border-radius: .6rem; }
+.prose table { border-collapse: collapse; overflow-wrap: normal; font-size: .9em; }
+.prose :is(td, th, caption) { padding: .5em .75em; text-align: start; }
+.prose th { background: var(--shade); }
+.prose dl { display: block; font-size: inherit; }
+.prose dd { margin-inline-start: 1em; }

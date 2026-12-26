@@ -1,69 +1,171 @@
-{{define "content"}}
-<div class="heading"><h1>Найдено</h1><a class="button secondary" href="/sources">Управлять источниками</a></div>
+{{define "feedLink"}}<a href="/inbox?state=all&amp;subscription_id={{.ID}}">{{.Name}} · №{{.ID}}</a>{{end}}
+{{define "inbox-query"}}&amp;q={{.Query}}&amp;sort={{.Sort}}{{with .SubscriptionID}}&amp;subscription_id={{.}}{{end}}{{with .Reaction}}&amp;reaction={{.}}{{end}}{{end}}
+{{define "inbox-search"}}
 {{with .Data}}
-<search>
-  <form action="/inbox" method="get" class="panel schedule-form" aria-label="Отбор публикаций">
-    <label for="state">Состояние<select id="state" name="state">
+<search class="tools row">
+  <form action="/inbox" method="get" class="row grow" aria-label="Отбор публикаций">
+    <div class="local grow">
+      {{template "icon" "search"}}
+      <label class="sr" for="q">Название или автор</label><input id="q" type="search" name="q" value="{{.Filter.Query}}" placeholder="Название или автор" maxlength="512" autocorrect="off" autocapitalize="none" spellcheck="false">
+      <button class="btn" type="submit" aria-label="Найти" data-tip="Найти">{{template "icon" "arrow-right"}}</button>
+    </div>
+    <details data-modal id="inbox-filters">
+      <summary class="btn outline{{if or .Filter.SubscriptionID .Filter.Reaction}} picked{{end}}">{{template "icon" "sliders-horizontal"}}Фильтры</summary>
+      <div class="feed-fields">
+        <label class="field" for="subscription">Подписка<select id="subscription" name="subscription_id">
+          <option value="">Все</option>
+          {{range .Subscriptions}}<option value="{{.ID}}" {{if eq $.Data.Filter.SubscriptionID .ID}}selected{{end}}>{{.Name}} · №{{.ID}}</option>{{end}}
+        </select></label>
+        {{if .Reactions}}
+        <label class="field" for="reaction">Отметка<select id="reaction" name="reaction">
+          <option value="" {{if not .Filter.Reaction}}selected{{end}}>Все</option>
+          <option value="like" {{if eq .Filter.Reaction "like"}}selected{{end}}>Нравится</option>
+          <option value="dislike" {{if eq .Filter.Reaction "dislike"}}selected{{end}}>Не нравится</option>
+          <option value="none" {{if eq .Filter.Reaction "none"}}selected{{end}}>Без отметки</option>
+        </select></label>
+        {{end}}
+        <footer class="row">
+          <a class="btn outline" href="/inbox">{{template "icon" "rotate-ccw"}}Сбросить</a>
+          <button type="submit" class="btn primary">{{template "icon" "check"}}Применить</button>
+        </footer>
+      </div>
+    </details>
+    <label class="field feed-state" for="state"><span class="sr">Состояние</span><select id="state" name="state">
       <option value="new" {{if eq .Filter.State "new"}}selected{{end}}>Новые</option>
       <option value="saved" {{if eq .Filter.State "saved"}}selected{{end}}>В библиотеке</option>
       <option value="skipped" {{if eq .Filter.State "skipped"}}selected{{end}}>Пропущенные</option>
       <option value="all" {{if eq .Filter.State "all"}}selected{{end}}>Все</option>
     </select></label>
-    <label for="q">Название или автор<input id="q" type="search" name="q" value="{{.Filter.Query}}" maxlength="512" spellcheck="false"></label>
-    <label for="subscription">Подписка<select id="subscription" name="subscription_id">
-      <option value="">Все</option>
-      {{range .Subscriptions}}<option value="{{.ID}}" {{if eq $.Data.Filter.SubscriptionID .ID}}selected{{end}}>{{.Name}} · №{{.ID}}</option>{{end}}
-    </select></label>
-    <label for="sort">Порядок<select id="sort" name="sort">
+    <label class="field" for="sort"><span class="sr">Порядок</span><select id="sort" name="sort">
       <option value="seen" {{if eq .Filter.Sort "seen"}}selected{{end}}>Сначала новые находки</option>
       <option value="published" {{if eq .Filter.Sort "published"}}selected{{end}}>По дате публикации</option>
-      <option value="source" {{if eq .Filter.Sort "source"}}selected{{end}}>По источнику</option>
+      <option value="source" {{if eq .Filter.Sort "source"}}selected{{end}}>{{if $.Postgres}}По ленте{{else}}По источнику{{end}}</option>
     </select></label>
-    <button type="submit">Применить</button>
   </form>
+  {{template "views"}}
 </search>
+{{with .Filter}}
+{{if or .Query .SubscriptionID .Reaction}}
+<div class="applied row">
+  {{with .Query}}<span class="badge orange">{{.}}</span>{{end}}
+  {{with .SubscriptionID}}<span class="badge orange">Подписка №{{.}}</span>{{end}}
+  {{with .Reaction}}<span class="badge orange">{{if eq . "like"}}Нравится{{else if eq . "dislike"}}Не нравится{{else}}Без отметки{{end}}</span>{{end}}
+  <a class="btn" href="/inbox">{{template "icon" "rotate-ccw"}}Сбросить</a>
+</div>
+{{end}}
+<nav class="tabs" aria-label="Состояние публикации">
+  <a href="/inbox?state=new{{template "inbox-query" .}}" {{if eq .State "new"}}aria-current="true"{{end}}>Новые</a>
+  <a href="/inbox?state=saved{{template "inbox-query" .}}" {{if eq .State "saved"}}aria-current="true"{{end}}>В библиотеке</a>
+  <a href="/inbox?state=skipped{{template "inbox-query" .}}" {{if eq .State "skipped"}}aria-current="true"{{end}}>Пропущенные</a>
+  <a href="/inbox?state=all{{template "inbox-query" .}}" {{if eq .State "all"}}aria-current="true"{{end}}>Все</a>
+</nav>
+{{end}}{{end}}{{end}}
+{{define "inbox-context"}}
+  {{template "csrf" .}}<input type="hidden" name="return" value="{{.Return}}">
+{{end}}
+{{define "content"}}
+<header class="heading">
+  <h1>Найдено</h1>
+  {{if not .ReadOnly}}<a class="btn outline" href="/sources">{{if .Direct}}{{template "icon" "rss"}}Подписки{{else}}{{template "icon" "globe"}}Управлять источниками{{end}}</a>{{end}}
+</header>
+<p class="lead">Публикации из лент.{{if .Data.Reactions}} Оценка не добавляет ссылку в каталог.{{end}}</p>
+<div class="listing feed-list">
+{{template "inbox-search" .}}
+{{with .Data}}
+{{if .Items}}<div class="items">{{end}}
 {{range .Items}}
-<article class="panel" aria-labelledby="found-{{.ID}}">
-  <div class="row">
-    <h2 id="found-{{.ID}}">{{or .Title .URL "Без названия"}}</h2>
-    {{if .ArticleID}}<span class="badge">В библиотеке</span>{{else if eq .Decision "skipped"}}<span class="badge">Пропущено</span>{{end}}
-    <span class="hint">{{if .Local}}Есть локальная копия{{else}}Локальной копии нет{{end}}</span>
+<article class="item" aria-labelledby="found-{{.ID}}">
+  <span class="tile t1">{{template "icon" "rss"}}</span>
+  <div class="copy">
+    <h2 id="found-{{.ID}}"><button class="title clickable" type="button" popovertarget="finding-{{.ID}}">{{template "icon" "info"}}{{or .Title .URL "Без названия"}}</button></h2>
+    <div class="meta">
+      {{with .Author}}<span>{{.}}</span>{{end}}
+      <span>{{if .PublishedAt}}Опубликовано: <time datetime="{{.PublishedAt}}">{{.PublishedAt}}</time>{{else}}Дата публикации неизвестна{{end}}</span>
+      {{if and $.Data.Reactions .Reaction}}<span>Отметка: {{if eq .Reaction "like"}}Нравится{{else}}Не нравится{{end}}</span>{{end}}
+    </div>
+    {{if $.Postgres}}{{template "feedOrigins" .Feeds}}{{else}}<p class="hint">Откуда: {{.Origins}}</p>{{end}}
+    {{if and (not $.ReadOnly) .Supported (not .ArticleID)}}<p id="effect-{{.ID}}" class="hint">Сохранится ссылка. {{if $.Direct}}Добавление не запускает загрузку.{{else}}При включённом расписании её может подобрать следующая партия.{{end}}</p>{{end}}
+    {{if and (not .Supported) (not .ArticleID)}}<p class="hint">Этот сайт пока не поддерживается.</p>{{end}}
   </div>
-  <p class="hint">{{with .Author}}{{.}} · {{end}}{{if .PublishedAt}}Опубликовано: <time datetime="{{.PublishedAt}}">{{.PublishedAt}}</time>{{else}}Дата публикации неизвестна{{end}} · Впервые замечено: {{date .FirstSeen}}</p>
-  <details><summary>Откуда: {{.Origins}}</summary>
-    <p>Последнее наблюдение: {{date .LastSeen}} · {{.URL}}</p>
-  </details>
-  {{if and .Supported (not .ArticleID)}}<p id="effect-{{.ID}}" class="hint">Сохранится ссылка. При включённом расписании её может подобрать следующая партия.</p>{{end}}
-  <div class="metadata row">
-    {{with .URL}}<a href="{{.}}" target="_blank" rel="noopener noreferrer">Оригинал ↗</a>{{end}}
-    {{if .ArticleID}}<a class="button secondary" href="{{withReturn (articleURL .ArticleID) $.Return}}">Карточка</a>
-    {{else}}
+  {{if .ArticleID}}<span class="badge green">В библиотеке</span>{{else if eq .Decision "skipped"}}<span class="badge">Пропущено</span>{{else}}<span class="badge blue">Новая</span>{{end}}
+  <div class="actions">
+    {{with .URL}}<a class="btn extra" href="{{.}}" target="_blank" rel="noopener noreferrer" aria-label="Оригинал" data-tip="Открыть оригинал">{{template "icon" "arrow-up-right"}}</a>{{end}}
+    {{if and $.Data.Reactions (not $.ReadOnly)}}
+      <form id="reaction-{{.ID}}" class="feed-reaction extra" action="/inbox/{{.ID}}/reaction" method="post" aria-labelledby="found-{{.ID}}">
+        {{template "inbox-context" $}}<input type="hidden" name="expected" value="{{or .Reaction "none"}}">
+        <button class="btn" type="submit" data-tip="Нравится" aria-describedby="found-{{.ID}}" name="reaction" value="like" aria-pressed="{{eq .Reaction "like"}}">Нравится{{template "icon" "thumbs-up"}}</button>
+        <button class="btn" type="submit" data-tip="Не нравится" aria-describedby="found-{{.ID}}" name="reaction" value="dislike" aria-pressed="{{eq .Reaction "dislike"}}">Не нравится{{template "icon" "thumbs-down"}}</button>
+        {{if .Reaction}}<button class="btn" type="submit" data-tip="Снять текущую отметку" aria-describedby="found-{{.ID}}" name="reaction" value="none">Снять отметку{{template "icon" "x"}}</button>{{end}}
+      </form>
+    {{end}}
+    {{if .ArticleID}}<a class="btn" aria-label="Карточка" data-tip="Открыть карточку" href="{{withReturn (articleURL .ArticleID) $.Return}}">{{template "icon" "library"}}</a>
+    {{else if not $.ReadOnly}}
       {{if .Supported}}
         <form action="/inbox/{{.ID}}/save" method="post" aria-labelledby="found-{{.ID}}">
-          {{template "csrf" $}}<input type="hidden" name="return" value="{{$.Return}}"><input type="hidden" name="decision" value="{{.Decision}}">
-          <button type="submit" aria-describedby="effect-{{.ID}}">В библиотеку</button>
+          {{template "inbox-context" $}}<input type="hidden" name="decision" value="{{.Decision}}">
+          <button class="btn" type="submit" aria-label="В библиотеку" data-tip="В библиотеку" aria-describedby="effect-{{.ID}}">{{template "icon" "bookmark-plus"}}</button>
         </form>
-      {{else}}<span class="hint">Этот сайт пока не поддерживается.</span>{{end}}
+      {{end}}
       {{if eq .Decision "skipped"}}
         <form action="/inbox/{{.ID}}/restore" method="post" aria-labelledby="found-{{.ID}}">
-          {{template "csrf" $}}<input type="hidden" name="return" value="{{$.Return}}"><input type="hidden" name="decision" value="skipped">
-          <button class="secondary" type="submit">Вернуть</button>
+          {{template "inbox-context" $}}<input type="hidden" name="decision" value="skipped">
+          <button class="btn" type="submit" aria-label="Вернуть" data-tip="Вернуть">{{template "icon" "undo-2"}}</button>
         </form>
       {{else}}
         <form action="/inbox/{{.ID}}/skip" method="post" aria-labelledby="found-{{.ID}}">
-          {{template "csrf" $}}<input type="hidden" name="return" value="{{$.Return}}"><input type="hidden" name="decision" value="new">
-          <button class="secondary" type="submit">Пропустить</button>
+          {{template "inbox-context" $}}<input type="hidden" name="decision" value="new">
+          <button class="btn" type="submit" aria-label="Пропустить" data-tip="Пропустить">{{template "icon" "skip-forward"}}</button>
         </form>
       {{end}}
     {{end}}
+    <button class="btn" type="button" popovertarget="finding-{{.ID}}" aria-label="Ещё" data-tip="Подробности">{{template "icon" "ellipsis"}}</button>
+  </div>
+  <div class="feed-pop" popover id="finding-{{.ID}}" aria-labelledby="found-{{.ID}}">
+    <div class="feed-fields">
+      <h3>{{or .Title .URL "Без названия"}}</h3>
+      <dl>
+        {{with .Author}}<dt>Автор</dt><dd>{{.}}</dd>{{end}}
+        <dt>Впервые замечено:</dt><dd>{{date .FirstSeen}}</dd>
+        <dt>Локальная копия</dt><dd>{{if .Local}}Есть локальная копия{{else}}Локальной копии нет{{end}}</dd>
+      </dl>
+      {{if $.Postgres}}
+      <details><summary>Подробности</summary>
+        {{with .Feeds}}<ul>{{range .}}
+          <li>{{.Name}} · №{{.ID}}: первое наблюдение: {{with .FirstSeen}}{{date .}}{{else}}неизвестно{{end}}, последнее наблюдение: {{with .LastSeen}}{{date .}}{{else}}неизвестно{{end}}. <a class="btn forward" href="/inbox?state=all&amp;subscription_id={{.ID}}">{{template "icon" "arrow-right"}}Показать находки</a></li>
+        {{end}}</ul>{{end}}
+        {{with .URL}}<div>{{.}}</div>{{end}}
+      </details>
+      {{else}}
+      <details><summary>Откуда: {{.Origins}}</summary>
+        <div>Последнее наблюдение: {{date .LastSeen}} · {{.URL}}</div>
+      </details>
+      {{end}}
+      <div class="menu">
+        {{with .URL}}<a class="btn" href="{{.}}" target="_blank" rel="noopener noreferrer">{{template "icon" "arrow-up-right"}}Оригинал</a>{{end}}
+        {{if and $.Data.Reactions (not $.ReadOnly)}}
+          <button class="btn" type="submit" form="reaction-{{.ID}}" name="reaction" value="like" aria-pressed="{{eq .Reaction "like"}}">{{template "icon" "thumbs-up"}}Нравится</button>
+          <button class="btn" type="submit" form="reaction-{{.ID}}" name="reaction" value="dislike" aria-pressed="{{eq .Reaction "dislike"}}">{{template "icon" "thumbs-down"}}Не нравится</button>
+          {{if .Reaction}}<button class="btn" type="submit" form="reaction-{{.ID}}" name="reaction" value="none">{{template "icon" "x"}}Снять текущую отметку</button>{{end}}
+        {{end}}
+      </div>
+    </div>
   </div>
 </article>
-{{else}}<div class="panel empty"><h2>Публикаций не найдено</h2><p>Первый выпуск каждой подписки задаёт границу и не попадает в список.</p><a href="/sources">Проверить источники</a></div>{{end}}
+{{else}}
+<section class="empty">
+  {{template "icon" "inbox"}}<h2>Публикаций не найдено</h2>
+  {{if $.ReadOnly}}<p>Проверьте фильтры.</p>{{else if $.Direct}}<p>Проверьте фильтры. Для ранее подключённой ленты можно импортировать текущий выпуск в «Подписках».</p>{{else}}<p>Первый выпуск каждой подписки задаёт границу и не попадает в список.</p>{{end}}
+  {{if not $.ReadOnly}}<a class="btn outline" href="/sources">{{template "icon" "rss"}}{{if $.Direct}}Проверить подписки{{else}}Проверить источники{{end}}</a>{{end}}
+</section>
+{{end}}
+{{if .Items}}</div>{{end}}
 {{if or .Previous .Next}}
-<nav class="pager" aria-label="Страницы находок">
-  {{with .Previous}}<a href="{{.}}">← Назад</a>{{end}}
+<nav class="pager row" aria-label="Страницы находок">
+  {{with .Previous}}<a class="btn" href="{{.}}">{{template "icon" "chevron-left"}}Назад</a>{{end}}
   <span aria-current="page">{{.Page}}</span>
-  {{with .Next}}<a href="{{.}}">Далее →</a>{{end}}
+  {{with .Next}}<a class="btn" href="{{.}}">Далее{{template "icon" "chevron-right"}}</a>{{end}}
 </nav>
 {{end}}
-{{end}}{{end}}
+{{end}}
+</div>
+{{end}}

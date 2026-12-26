@@ -1,119 +1,189 @@
 {{define "source-fields"}}
-  <label for="name-{{.ID}}">Название<input id="name-{{.ID}}" name="name" value="{{.Name}}" maxlength="512" required></label>
-  <label for="home-{{.ID}}">Домашний адрес<input id="home-{{.ID}}" type="url" name="home_url" value="{{.HomeURL}}" placeholder="https://blog.example/team/" maxlength="8192" required></label>
-  <label for="host-{{.ID}}">Точный хост<input id="host-{{.ID}}" name="host" value="{{.Host}}" placeholder="blog.example" spellcheck="false" autocapitalize="none" maxlength="253" required></label>
-  <label for="path-{{.ID}}">Начало пути<input id="path-{{.ID}}" name="path_prefix" value="{{.PathPrefix}}" placeholder="/team/" spellcheck="false" autocapitalize="none" maxlength="8192" required></label>
-  <label for="question-{{.ID}}">Вопрос (необязательно)<input id="question-{{.ID}}" name="question" value="{{.Question}}" maxlength="4096"></label>
+  <label class="field" for="name-{{.ID}}">Название<input id="name-{{.ID}}" name="name" value="{{.Name}}" maxlength="512" required></label>
+  <label class="field" for="home-{{.ID}}">Домашний адрес<input id="home-{{.ID}}" type="url" name="home_url" value="{{.HomeURL}}" placeholder="https://blog.example/team/" maxlength="8192" required></label>
+  <label class="field" for="host-{{.ID}}">Точный хост<input id="host-{{.ID}}" name="host" value="{{.Host}}" placeholder="blog.example" spellcheck="false" autocapitalize="none" maxlength="253" required></label>
+  <label class="field" for="path-{{.ID}}">Начало пути<input id="path-{{.ID}}" name="path_prefix" value="{{.PathPrefix}}" placeholder="/team/" spellcheck="false" autocapitalize="none" maxlength="8192" required></label>
+  <label class="field" for="question-{{.ID}}">Вопрос (необязательно)<input id="question-{{.ID}}" name="question" value="{{.Question}}" maxlength="4096"></label>
 {{end}}
 {{define "feed-fields"}}
-  <label for="feed-{{.ID}}">Лента RSS или Atom{{if not .ID}} (необязательно){{end}}<input id="feed-{{.ID}}" type="url" name="feed_url" value="{{.FeedURL}}" maxlength="8192" {{if .ID}}required{{end}}></label>
-  <label for="interval-{{.ID}}">Интервал, мин<input id="interval-{{.ID}}" type="number" name="interval_minutes" min="5" max="1440" value="{{or .IntervalMinutes 30}}" required></label>
+  <label class="field" for="feed-{{.ID}}">Лента RSS или Atom{{if not .ID}} (необязательно){{end}}<input id="feed-{{.ID}}" type="url" name="feed_url" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="8192" {{if .ID}}required{{end}}></label>
+  <label class="field" for="interval-{{.ID}}">Интервал, мин<input id="interval-{{.ID}}" type="number" name="interval_minutes" min="5" max="1440" value="{{or .IntervalMinutes 30}}" required></label>
 {{end}}
 {{define "source-context"}}
   {{template "csrf" .}}
   {{with or .Return .Back}}<input type="hidden" name="return" value="{{.}}">{{end}}
 {{end}}
-{{define "content"}}
-<div class="heading"><h1>Источники</h1><a class="button secondary" href="/inbox">Найдено</a></div>
+{{define "source-form"}}
 {{with .Data}}
-<section class="panel">
+<div class="feed-fields">
   <h2 id="source-form">{{if eq .Action "attach"}}Подключить ленту{{else if .Form.ID}}Изменить источник{{else}}Добавить источник{{end}}</h2>
-  {{with .Problem}}<p role="alert" tabindex="-1" autofocus>{{.}}</p>{{end}}
-  <p class="hint">Хост без поддоменов. Путь учитывает регистр и границу сегмента: /team/ не включает /team-two/. Для всего сайта укажите /.</p>
-  <p class="hint">Только открытые HTTPS-адреса без ключей и паролей. Общая лента сохранит свой интервал. После добавления включите подписку отдельно.</p>
-  <form class="schedule-form" action="{{if .Problem}}{{$.Path}}{{else}}/sources{{end}}" method="post" aria-labelledby="source-form">
+  {{with .Problem}}<p class="error" role="alert" tabindex="-1" autofocus>{{.}}</p>{{end}}
+  <form class="feed-fields" action="{{if .Problem}}{{$.Path}}{{else}}/sources{{end}}" method="post" aria-labelledby="source-form">
     {{template "source-context" $}}
     {{with .Form.Revision}}<input type="hidden" name="revision" value="{{.}}">{{end}}
-    {{if ne .Action "attach"}}{{template "source-fields" .Form}}{{end}}
+    {{if ne .Action "attach"}}
+      {{template "source-fields" .Form}}
+      <p class="hint">Хост без поддоменов. Путь учитывает регистр и границу сегмента: /team/ не включает /team-two/. Для всего сайта укажите /.</p>
+    {{end}}
     {{if or (not .Form.ID) (eq .Action "attach")}}{{template "feed-fields" .Form}}{{end}}
-    <button type="submit">{{if .Form.ID}}Сохранить{{else}}Добавить источник{{end}}</button>
+    <p class="hint">Только открытые HTTPS-адреса без ключей и паролей. Общая лента сохранит свой интервал. После добавления включите подписку отдельно.</p>
+    <button class="btn primary" type="submit">{{if .Form.ID}}{{template "icon" "check"}}Сохранить{{else}}{{template "icon" "plus"}}Добавить источник{{end}}</button>
   </form>
-</section>
-{{if .Problem}}<a href="/sources">К источникам</a>{{else}}
-<search>
-  <form action="/sources" method="get" class="panel schedule-form" aria-label="Отбор источников">
-    <label for="question">Вопрос<input id="question" type="search" name="q" value="{{.Query}}" maxlength="512"></label>
-    <label for="state">Состояние<select id="state" name="state">
-      <option value="">Все</option>
-      <option value="active" {{if eq .State "active"}}selected{{end}}>Включено</option>
-      <option value="priming" {{if eq .State "priming"}}selected{{end}}>Ожидает первой проверки</option>
-      <option value="paused" {{if eq .State "paused"}}selected{{end}}>На паузе</option>
-      <option value="retired" {{if eq .State "retired"}}selected{{end}}>Отсоединено</option>
-    </select></label>
-    <button type="submit" class="secondary">Применить</button>
-  </form>
-</search>
-<p class="hint">После простоя возможны пропуски. Для регулярной проверки нужен отдельный запуск <code>afterlink feeds poll</code>.</p>
-{{range .Rules}}
-<article class="panel" aria-labelledby="source-{{.ID}}">
-  <h2 id="source-{{.ID}}">{{.Name}}</h2>
-  <p><a href="{{.HomeURL}}" rel="noopener noreferrer" target="_blank">Домашняя страница ↗</a> · Область: <code>{{.Host}}{{.PathPrefix}}</code></p>
-  {{with .Question}}<p>{{.}}</p>{{end}}
-  {{range .Subscriptions}}
-  <section class="file">
-    <h3>Подписка №{{.ID}} · {{if eq .State "priming"}}Ожидает первой проверки{{else if eq .State "active"}}Включено{{else if eq .State "paused"}}На паузе{{else}}Отсоединено{{end}}</h3>
-    <p>{{.URL}} · {{with .Format}}{{.}} · {{end}}Каждые {{.IntervalMinutes}} мин</p>
-    {{if ne .State "retired"}}
-      {{if eq .State "priming"}}<p>Текущий выпуск не добавится, в том числе публикации после включения. Проверьте ленту сейчас.</p>{{end}}
-      <p class="hint">Попытка: {{if .LastAttempt}}{{date .LastAttempt}}{{else}}не было{{end}} · Успех: {{if .LastSuccess}}{{date .LastSuccess}}{{else}}не было{{end}}
-        {{if .Retry}} · Повтор не раньше {{date .Retry}}{{else if .Next}} · Плановый срок: {{date .Next}}{{end}}{{with .Baseline}} · Граница: {{date .}}{{end}}</p>
-      {{with .RateLimitedUntil}}<p>HTTP 429: общая пауза до {{date .}}</p>{{end}}
-      {{with .Summary}}<p>{{.}}</p>{{end}}
-      {{if .Error}}<p role="alert">{{.Error}} · Ошибок подряд: {{.ErrorCount}}{{if .Blocked}}. Проверки заблокированы. Проверьте адрес и издателя.{{end}}</p>{{end}}
-      {{if eq .State "paused"}}
-        <p>Первый выпуск после включения задаст границу и не добавится.</p>
-        <form action="/subscriptions/{{.ID}}/enable" method="post" aria-label="Включить подписку №{{.ID}}">
-          {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}"><button type="submit">Включить</button>
-        </form>
-      {{else}}
-        <form action="/subscriptions/{{.ID}}/pause" method="post" aria-label="Приостановить подписку №{{.ID}}">
-          {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}"><button class="secondary" type="submit">Пауза</button>
-          <span class="hint">Возобновление установит новую границу. Другие подписки продолжат проверять общую ленту.</span>
-        </form>
+</div>
+{{end}}{{end}}
+{{define "subscription-status"}}
+  <h3 class="badge {{if and .Blocked (ne .State "retired")}}red{{else if eq .State "active"}}green{{else if ne .State "retired"}}amber{{end}}">
+    <span class="sr">Подписка №{{.ID}} · </span>{{if eq .State "priming"}}Ожидает первой проверки{{else if eq .State "active"}}Включено{{else if eq .State "paused"}}На паузе{{else}}В архиве{{end}}
+  </h3>
+{{end}}
+{{define "source-about"}}
+  <div class="feed-pop" popover id="about-source-{{.ID}}" aria-labelledby="source-{{.ID}}">
+    <div class="feed-fields">
+      <h3>{{.Name}}</h3>
+      <a class="btn outline" href="{{.HomeURL}}" rel="noopener noreferrer" target="_blank">{{template "icon" "arrow-up-right"}}Домашняя страница</a>
+      <div>Область: <code>{{.Host}}{{.PathPrefix}}</code></div>
+      {{with .Question}}<div>{{.}}</div>{{end}}
+      {{range .Subscriptions}}
+        <section>
+          <h4>Подписка №{{.ID}}</h4>
+          <div>{{.URL}} · {{with .Format}}{{.}} · {{end}}Каждые {{.IntervalMinutes}} мин</div>
+          {{if ne .State "retired"}}
+            <div class="hint">Попытка: {{if .LastAttempt}}{{date .LastAttempt}}{{else}}не было{{end}} · Успех: {{if .LastSuccess}}{{date .LastSuccess}}{{else}}не было{{end}}
+              {{if .Retry}} · Повтор не раньше {{date .Retry}}{{else if .Next}} · Плановый срок: {{date .Next}}{{end}}{{with .Baseline}} · Граница: {{date .}}{{end}}</div>
+            <div id="boundary-{{.ID}}">{{if eq .State "paused"}}Первый выпуск после включения задаст границу и не добавится. Позже архивные записи без даты могут появиться как новые.{{else}}Возобновление установит новую границу. Другие подписки продолжат проверять общую ленту.{{end}}</div>
+          {{end}}
+        </section>
       {{end}}
-      <details {{if eq .State "priming"}}open{{end}}>
-        <summary>Проверка и интервал ленты №{{.FeedID}}</summary>
-        <p>Общий интервал для подписок: {{.Shared}}</p>
+    </div>
+  </div>
+{{end}}
+{{define "content"}}
+{{with .Data}}
+<header class="heading">
+  <h1>{{$.Title}}</h1>
+  <div class="row feed-commands">
+    <a class="btn" href="/inbox">{{template "icon" "inbox"}}Найдено</a>
+    {{if and (not .Problem) (ne .State "retired")}}<details data-modal id="new-source"><summary class="btn primary">{{template "icon" "plus"}}Источник</summary>{{template "source-form" $}}</details>{{end}}
+  </div>
+</header>
+{{if .Problem}}
+  <section class="panel padded">{{template "source-form" $}}</section>
+  <a class="btn back" href="/sources">{{template "icon" "arrow-left"}}К источникам</a>
+{{else}}
+{{template "subscription-list-header" $}}
+{{if ne .State "retired"}}<p class="lead">Подписки на разделы сайта. Первый выпуск задаёт границу отбора.</p>{{end}}
+<div class="listing feed-list">
+{{template "subscription-search" $}}
+{{if .Rules}}<div class="items">{{end}}
+{{range .Rules}}
+{{$multiple := gt (len .Subscriptions) 1}}
+<article class="item" aria-labelledby="source-{{.ID}}">
+  <span class="tile t1">{{template "icon" "globe"}}</span>
+  <div class="copy">
+    <h2 id="source-{{.ID}}"><button type="button" class="title clickable" popovertarget="about-source-{{.ID}}">{{template "icon" "info"}}{{.Name}}</button></h2>
+    <div class="meta">
+      <span>{{.Host}}{{.PathPrefix}}</span>
+      {{if eq (len .Subscriptions) 1}}{{with index .Subscriptions 0}}
+        {{with .Format}}<span>{{.}}</span>{{end}}<span>Каждые {{.IntervalMinutes}} мин</span>
+      {{end}}{{end}}
+    </div>
+    {{with .Question}}<p>{{.}}</p>{{end}}
+    {{range .Subscriptions}}
+      {{if ne .State "retired"}}
+        {{$id := .ID}}
+        {{if eq .State "priming"}}<p>{{if $multiple}}№{{.ID}} · {{end}}Текущий выпуск не добавится, в том числе публикации после включения. Проверьте ленту сейчас.</p>{{end}}
+        {{with .RateLimitedUntil}}<p>{{if $multiple}}№{{$id}} · {{end}}HTTP 429: общая пауза до {{date .}}</p>{{end}}
+        {{with .Summary}}<p>{{if $multiple}}№{{$id}} · {{end}}{{.}}</p>{{end}}
+        {{if .Error}}<div role="alert" class="error">{{if $multiple}}№{{.ID}} · {{end}}{{.Error}} · Ошибок подряд: {{.ErrorCount}}{{if .Blocked}}. Проверки заблокированы. Проверьте адрес и издателя.{{end}}</div>{{end}}
+      {{end}}
+    {{end}}
+  </div>
+  {{if not .Subscriptions}}<span class="badge">Только ручной поиск</span>
+  {{else if not $multiple}}{{template "subscription-status" (index .Subscriptions 0)}}
+  {{else}}<span class="badge">Подписок: {{len .Subscriptions}}</span>{{end}}
+  <div class="actions{{if $multiple}} source-many{{end}}">
+    <button class="btn" type="button" aria-label="Изменить источник" data-tip="Изменить источник" popovertarget="edit-source-{{.ID}}">{{template "icon" "pencil"}}</button>
+    <button class="btn" type="button" aria-label="Подключить ленту" data-tip="Подключить ленту" popovertarget="attach-{{.ID}}">{{template "icon" "link"}}</button>
+    {{range .Subscriptions}}
+      {{if $multiple}}<div class="row source-controls" role="group" aria-label="Подписка №{{.ID}}"><span>№{{.ID}}</span>{{template "subscription-status" .}}{{end}}
+      {{if ne .State "retired"}}
         {{if .Blocked}}
-          <form action="/feeds/{{.FeedID}}/unblock" method="post" aria-label="Разблокировать ленту №{{.FeedID}}">
-            {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
-            <label for="unblock-{{.ID}}"><input id="unblock-{{.ID}}" type="checkbox" name="confirm" value="1" required> Настройки проверены</label>
-            <button type="submit">Снять блокировку</button>
-          </form>
+          <button type="button" class="btn" aria-label="Снять блокировку" data-tip="Снять блокировку" popovertarget="subscription-{{.ID}}">{{template "icon" "lock-open"}}</button>
         {{else if ne .State "paused"}}
-          <form action="/feeds/{{.FeedID}}/poll" method="post" aria-label="Проверить ленту №{{.FeedID}}">
+          <button type="button" class="btn extra" aria-label="Проверить сейчас" data-tip="Проверить сейчас" popovertarget="subscription-{{.ID}}">{{template "icon" "refresh-cw"}}</button>
+        {{end}}
+        {{if eq .State "paused"}}
+          <form action="/subscriptions/{{.ID}}/enable" method="post" aria-label="Включить подписку №{{.ID}}">
             {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
-            <label for="poll-{{.ID}}"><input id="poll-{{.ID}}" type="checkbox" name="confirm" value="1" required> Запросить ленту для всех её включённых подписок</label>
-            <button type="submit">Проверить сейчас</button>
+            <button type="submit" class="btn" aria-label="Включить" data-tip="Включить" aria-describedby="boundary-{{.ID}}">{{template "icon" "play"}}</button>
+          </form>
+        {{else}}
+          <form action="/subscriptions/{{.ID}}/pause" method="post" aria-label="Приостановить подписку №{{.ID}}">
+            {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+            <button type="submit" class="btn" aria-label="Пауза" data-tip="Пауза" aria-describedby="boundary-{{.ID}}">{{template "icon" "pause"}}</button>
           </form>
         {{end}}
-        <form action="/feeds/{{.FeedID}}/interval" method="post" aria-label="Интервал ленты №{{.FeedID}}">
-          {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
-          <label for="minutes-{{.ID}}">Интервал, мин <input id="minutes-{{.ID}}" type="number" name="interval_minutes" min="5" max="1440" value="{{.IntervalMinutes}}" required></label>
-          <button type="submit" class="secondary">Изменить общий интервал</button>
-        </form>
-        <form action="/subscriptions/{{.ID}}/retire" method="post" aria-label="Отсоединить подписку №{{.ID}}">
-          {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
-          <button type="submit" class="secondary">Отсоединить</button> История останется. Для подключения нужно снова ввести URL.
-        </form>
-      </details>
+      {{end}}
+      <a class="btn" href="/inbox?subscription_id={{.ID}}&amp;state=all" aria-label="Показать находки" data-tip="Показать находки">{{template "icon" "inbox"}}</a>
+      {{if ne .State "retired"}}<button class="btn" type="button" aria-label="Проверка и интервал ленты №{{.FeedID}}" data-tip="Проверка и интервал ленты №{{.FeedID}}" popovertarget="subscription-{{.ID}}">{{template "icon" "ellipsis"}}</button>{{end}}
+      {{if $multiple}}</div>{{end}}
     {{end}}
-    <p><a href="/inbox?subscription_id={{.ID}}&amp;state=all">Показать находки</a></p>
-  </section>
-  {{else}}<p>Только ручной поиск</p>{{end}}
-  <details><summary>Изменить источник</summary>
-    <p>Изменение области установит новую границу включённых подписок.</p>
-    <form class="schedule-form" action="/sources/{{.ID}}/edit" method="post" aria-label="Изменить источник №{{.ID}}">
+  </div>
+  {{template "source-about" .}}
+  {{range .Subscriptions}}{{if ne .State "retired"}}
+    <div class="feed-pop" popover id="subscription-{{.ID}}">
+      <div class="feed-fields">
+        <h3>Проверка и интервал ленты №{{.FeedID}}</h3>
+        <div class="hint">Общий интервал для подписок: {{.Shared}}</div>
+        {{if .Blocked}}
+          <form class="feed-fields" action="/feeds/{{.FeedID}}/unblock" method="post" aria-label="Разблокировать ленту №{{.FeedID}}">
+            {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+            <label class="check" for="unblock-{{.ID}}"><input id="unblock-{{.ID}}" type="checkbox" name="confirm" value="1" required> Настройки проверены</label>
+            <button class="btn primary" type="submit">{{template "icon" "lock-open"}}Снять блокировку</button>
+          </form>
+        {{else if ne .State "paused"}}
+          <form class="feed-fields" action="/feeds/{{.FeedID}}/poll" method="post" aria-label="Проверить ленту №{{.FeedID}}">
+            {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+            <label class="check" for="poll-{{.ID}}"><input id="poll-{{.ID}}" type="checkbox" name="confirm" value="1" required> Запросить ленту для всех её включённых подписок</label>
+            <button class="btn primary" type="submit">{{template "icon" "refresh-cw"}}Проверить сейчас</button>
+          </form>
+        {{end}}
+        <form class="feed-fields" action="/feeds/{{.FeedID}}/interval" method="post" aria-label="Интервал ленты №{{.FeedID}}">
+          {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+          <label class="field" for="minutes-{{.ID}}">Интервал, мин <input id="minutes-{{.ID}}" type="number" name="interval_minutes" min="5" max="1440" value="{{.IntervalMinutes}}" required></label>
+          <button type="submit" class="btn outline">{{template "icon" "clock"}}Изменить общий интервал</button>
+        </form>
+        <details>
+          <summary class="btn danger">{{template "icon" "unlink"}}Отсоединить подписку №{{.ID}}</summary>
+          <form class="feed-fields" action="/subscriptions/{{.ID}}/retire" method="post" aria-label="Отсоединить подписку №{{.ID}}">
+            {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+            <div class="warning">{{template "icon" "triangle-alert"}}Подписка перейдёт в архив вместе с историей находок. Для подключения нужно снова ввести адрес.</div>
+            <button type="submit" class="btn destructive">{{template "icon" "unlink"}}Отсоединить</button>
+          </form>
+        </details>
+      </div>
+    </div>
+  {{end}}{{end}}
+  <div class="feed-pop" popover id="edit-source-{{.ID}}">
+    <form class="feed-fields" action="/sources/{{.ID}}/edit" method="post" aria-label="Изменить источник №{{.ID}}">
+      <h3>Изменить источник №{{.ID}}</h3>
+      <div class="hint">Изменение области установит новую границу включённых подписок.</div>
       {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
-      {{template "source-fields" .}}<button type="submit">Сохранить</button>
+      {{template "source-fields" .}}<button class="btn primary" type="submit">{{template "icon" "check"}}Сохранить</button>
     </form>
-  </details>
-  <details><summary>Подключить ленту</summary>
-    <form class="schedule-form" action="/sources/{{.ID}}/subscriptions" method="post" aria-label="Добавить подписку для источника №{{.ID}}">
+  </div>
+  <div class="feed-pop" popover id="attach-{{.ID}}">
+    <form class="feed-fields" action="/sources/{{.ID}}/subscriptions" method="post" aria-label="Добавить подписку для источника №{{.ID}}">
+      <h3>Подключить ленту</h3>
       {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
-      {{template "feed-fields" .}}<button type="submit">Подключить</button>
+      {{template "feed-fields" .}}
+      <div class="hint">Общая лента сохранит свой интервал. После добавления включите подписку отдельно.</div>
+      <button class="btn primary" type="submit">{{template "icon" "link"}}Подключить</button>
     </form>
-  </details>
+  </div>
 </article>
-{{else}}<p class="empty">Источников не найдено.</p>{{end}}
+{{else}}{{template "subscription-empty" $}}{{end}}
+{{if .Rules}}</div>{{end}}
+{{if ne .State "retired"}}<p class="hint feed-note">После простоя возможны пропуски. Для регулярной проверки нужен отдельный запуск <code>afterlink feeds poll</code>.</p>{{end}}
+</div>
 {{end}}{{end}}{{end}}

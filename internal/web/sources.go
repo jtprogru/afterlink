@@ -25,14 +25,11 @@ func (s *Server) sourcesRoutes(mux *http.ServeMux) {
 	for _, action := range []string{"poll", "unblock", "interval"} {
 		mux.HandleFunc("POST /feeds/{id}/"+action, s.sourceAction)
 	}
-	mux.HandleFunc("GET /inbox", s.inbox)
-	for _, action := range []string{"save", "skip", "restore"} {
-		mux.HandleFunc("POST /inbox/{id}/"+action, s.inboxAction)
-	}
 }
 
 type sourcesPage struct {
 	Query, State, Problem, Action string
+	Archived                      int
 	Rules                         []store.SourceRule
 	Form                          store.SourceRule
 }
@@ -54,7 +51,16 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	archive := page.State == "retired"
 	for _, rule := range rules {
+		// Источник остаётся доступен и без подключённых лент.
+		rule.Subscriptions = slices.DeleteFunc(rule.Subscriptions, func(sub store.Subscription) bool {
+			retired := sub.State == "retired"
+			if retired {
+				page.Archived++
+			}
+			return retired != archive
+		})
 		if !strings.Contains(strings.ToLower(rule.Question), strings.ToLower(page.Query)) {
 			continue
 		}
@@ -63,7 +69,11 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 		}
 		page.Rules = append(page.Rules, rule)
 	}
-	s.render(w, r, 200, "sources", "Источники", page)
+	title := "Источники"
+	if archive {
+		title = "Архив подписок"
+	}
+	s.render(w, r, 200, "sources", title, page)
 }
 
 func sourceTarget(r *http.Request) (string, bool) {
@@ -108,14 +118,15 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
 		err = feeds.EditSource(ctx, s.store, id, revision, in, now)
 	}
 	if errors.Is(err, store.ErrInvalid) {
-		// Never reflect credentials or a rejected token-bearing query back into the page.
-		if _, e := httpclient.ValidateURL(in.FeedURL); e != nil {
+		problem := "Проверьте название, открытые HTTPS-адреса, точный хост, путь от / и интервал от 5 до 1440 минут."
+		if in.FeedURL != "" {
 			in.FeedURL = ""
+			problem += " Введите адрес ленты заново."
 		}
 		if _, e := httpclient.ValidateURL(in.HomeURL); e != nil {
 			in.HomeURL = ""
 		}
-		page := sourcesPage{Problem: "Проверьте название, открытые HTTPS-адреса, точный хост, путь от / и интервал от 5 до 1440 минут.", Action: r.URL.Path, Form: store.SourceRule{ID: id, Revision: revision, SourceInput: in}}
+		page := sourcesPage{Problem: problem, Action: r.URL.Path, Form: store.SourceRule{ID: id, Revision: revision, SourceInput: in}}
 		if attach {
 			page.Action = "attach"
 		}
@@ -125,6 +136,9 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if attach {
+		target = "/sources"
 	}
 	s.redirect(w, r, target, "Источник сохранён. Новые подписки на паузе.")
 }
@@ -163,6 +177,9 @@ func (s *Server) sourceAction(w http.ResponseWriter, r *http.Request) {
 		err = s.store.SetFeedInterval(ctx, id, revision, minutes)
 	default:
 		err = s.store.ChangeSubscription(ctx, id, revision, action, s.now().UnixMilli())
+		if action == "retire" {
+			message = "Подписка перенесена в архив. История находок сохранена."
+		}
 	}
 	if err != nil {
 		s.fail(w, r, err)

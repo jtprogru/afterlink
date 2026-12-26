@@ -13,8 +13,38 @@ async function add(page: Page, n: number) {
   await open(page, '/');
   await page.locator('#add summary').click();
   await page.locator('#url').fill(`https://habr.com/ru/articles/${n}/`);
-  await submit(page.locator('#add button'));
+  await submit(page.locator('#add form button'));
 }
+
+test('Закрытие «Новой партии» не перехватывает фокус у «Продолжить»', async ({ page }) => {
+  await page.clock.install();
+  await add(page, 41);
+  await open(page, '/processing?limit=1');
+  await submit(page.locator('#start-batch button'));
+  const control = page.locator('#control-1');
+  await submit(control);
+  await expect(control).toHaveAccessibleName('Продолжить');
+  await page.locator('#summary-1').press('Enter');
+  const trigger = page.locator('#new-batch');
+  const dialog = page.getByRole('dialog', { name: 'Новая партия' });
+  await trigger.press('Enter');
+  await page.locator('#limit').fill('123');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog')).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await control.focus();
+  await expect(control).toBeFocused();
+
+  await trigger.press('Enter');
+  await expect(dialog.locator('#limit')).toHaveValue('123');
+  // Выбрать следующую цель в той же задаче, до отложенного события close.
+  await control.evaluate(button => {
+    document.querySelector('dialog')!.close();
+    button.focus();
+  });
+  await expect(page.locator('dialog')).toHaveCount(0);
+  await expect(control).toBeFocused();
+});
 
 test('ETag, интервалы, 503 и восстановление: не потерять черновик, фокус и раскрытую форму', async ({ page }) => {
   await page.clock.install();
@@ -52,6 +82,7 @@ test('ETag, интервалы, 503 и восстановление: не пот
   await expect(page.locator('#add')).toHaveAttribute('open', '');
   await expect(draft).toHaveValue(url);
   await expect(draft).toBeFocused();
+  await page.keyboard.press('Escape');
   await interval.selectOption('0');
   await open(page, '/catalog');
   await expect(interval).toHaveValue('0');
@@ -87,6 +118,7 @@ test.describe('Динамические области', () => {
     const confirmation = await expected.inputValue();
     await expect(page.locator('#activity')).toContainText('HTTP 429: сайт ограничил запросы');
     await page.locator('#summary-23').click();
+    await page.locator('#retry-summary').click();
     await page.locator('#retry-12').check();
     await page.locator('#zone').selectOption('Europe/Berlin');
     await page.locator('#job-23').focus();
@@ -108,6 +140,7 @@ test.describe('Динамические области', () => {
     await expect(announcement).toContainText('HTTP 429');
     await expect(announcement).not.toContainText('ещё');
     const previous = await announcement.textContent();
+    await page.locator('#new-batch').click();
     await page.locator('#limit').fill('2');
     // Force a new 200 even if the server clock is still in the same second.
     await page.route(page.url(), route => route.continue({ headers: { ...route.request().headers(), 'if-none-match': '' } }), { times: 1 });

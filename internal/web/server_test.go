@@ -56,7 +56,7 @@ func coreRequest(method, path string, body io.Reader) *http.Request {
 	return r
 }
 
-func coreResponse(t *testing.T, s *Server, r *http.Request, status int) *httptest.ResponseRecorder {
+func coreResponse(t *testing.T, s http.Handler, r *http.Request, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
@@ -74,7 +74,7 @@ func coreResponse(t *testing.T, s *Server, r *http.Request, status int) *httptes
 	return w
 }
 
-func coreSession(t *testing.T, s *Server) (*http.Cookie, string, string) {
+func coreSession(t *testing.T, s http.Handler) (*http.Cookie, string, string) {
 	t.Helper()
 	r := coreRequest("GET", "/", nil)
 	r.Header.Set("If-None-Match", "*")
@@ -92,13 +92,19 @@ func coreSession(t *testing.T, s *Server) (*http.Cookie, string, string) {
 
 func TestCoreBoundaryAndResources(t *testing.T) {
 	s, db := coreServer(t)
-	for _, path := range []string{"/imports", "/imports/a", "/static/", "/static/base.html", "/not-found", "/articles/42/read"} {
+	for _, path := range []string{"/imports", "/imports/a", "/static/", "/static/assets/fonts/", "/static/base.html", "/not-found", "/articles/42/read"} {
 		w := coreResponse(t, s, coreRequest("GET", path, nil), 404)
 		if strings.HasSuffix(path, "/read") && (!strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'none'; connect-src 'none'") || w.Header().Get("X-DNS-Prefetch-Control") != "off") {
 			t.Error("missing reader policy")
 		}
 	}
-	for path, mime := range map[string]string{"/static/style.css": "text/css", "/static/live.js": "text/javascript", "/favicon.ico": "image/", "/apple-touch-icon.png": "image/png", "/apple-touch-icon-precomposed.png": "image/png", "/static/range.svg": "image/svg+xml"} {
+	for path, mime := range map[string]string{
+		"/static/style.css": "text/css", "/static/live.js": "text/javascript", "/static/ui.js": "text/javascript",
+		"/favicon.ico": "image/", "/apple-touch-icon.png": "image/png", "/apple-touch-icon-precomposed.png": "image/png",
+		"/static/range.svg": "image/svg+xml", "/static/assets/icons.svg": "image/svg+xml",
+		"/static/assets/chevron-down.svg": "image/svg+xml",
+		"/static/css/lists.css":           "text/css", "/static/assets/fonts/onest-cyrillic-400-normal.woff2": "font/woff2",
+	} {
 		w := coreResponse(t, s, coreRequest("GET", path, nil), 200)
 		if !strings.HasPrefix(w.Header().Get("Content-Type"), mime) || w.Body.Len() == 0 {
 			t.Errorf("invalid resource %s", path)

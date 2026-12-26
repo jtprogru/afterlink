@@ -1,119 +1,213 @@
-{{define "content"}}
-{{with .Data}}
-  <div class="heading">
-    <h1>Обзор<span class="long"> библиотеки</span></h1>
-    <a class="signal" href="/processing"><span id="worker" data-live data-announce {{if .Online}}class="online"{{end}} title="Последний сигнал: {{with .Heartbeat}}{{date .}}{{else}}нет данных{{end}}">{{if .Online}}Обработчик активен{{else}}Нет сигнала обработчика{{end}}</span></a>
+{{define "dashboardMetrics"}}
+  {{$c := .Data.Counts}}
+  <div class="metrics" id="metrics">
+    <a class="metric panel orange" id="metric-total" href="/catalog" aria-labelledby="label-total" aria-describedby="count-total">
+      <span class="stat-icon">{{template "icon" "library-big"}}</span>
+      <div><span id="label-total">{{if .Postgres}}В каталоге{{else}}Всего{{end}}</span><strong id="count-total">{{index $c "total"}}</strong></div>
+      {{template "icon" "chevron-right"}}
+    </a>
+    <a class="metric panel green" id="metric-saved" href="/catalog?readable=1" aria-labelledby="label-saved" aria-describedby="count-saved">
+      <span class="stat-icon">{{template "icon" "circle-check"}}</span>
+      <div><span id="label-saved">Можно читать локально</span><strong id="count-saved">{{index $c "readable"}}</strong></div>
+      {{template "icon" "chevron-right"}}
+    </a>
+    <a class="metric panel blue" id="metric-waiting" href="/catalog?status=waiting" aria-labelledby="label-waiting" aria-describedby="count-waiting">
+      <span class="stat-icon">{{template "icon" "clock-3"}}</span>
+      <div><span id="label-waiting">Ожидают</span><strong id="count-waiting">{{index $c "waiting"}}</strong></div>
+      {{template "icon" "chevron-right"}}
+    </a>
+    <a class="metric panel amber" id="metric-errors" href="/catalog?attention=1" aria-labelledby="label-errors" aria-describedby="count-errors">
+      <span class="stat-icon">{{template "icon" "circle-alert"}}</span>
+      <div><span id="label-errors">Нужны действия</span><strong id="count-errors">{{index $c "attention"}}</strong></div>
+      {{template "icon" "chevron-right"}}
+    </a>
   </div>
-  <div class="overview-tools">
-    <form method="get" action="/catalog" role="search" aria-label="По названию и автору">
-      <label class="sr" for="search">Поиск по названию или автору</label>
-      <input type="search" name="q" id="search" placeholder="Поиск по названию или автору" spellcheck="false" autocapitalize="none" autocorrect="off">
-      <button type="submit">Найти</button>
-    </form>
-    <a href="/search">По тексту</a>
-    <details class="add" id="add" {{if .Invalid}}open{{end}}>
-      <summary class="button secondary">{{template "icon" "M5 12h14M12 5v14"}} Добавить статью</summary>
-      <form method="post" action="/articles" class="link-form" aria-labelledby="url-label">
-        {{template "csrf" $}}
-        <label id="url-label" for="url">Ссылка на статью</label>
-        <div class="url-field">{{template "icon" "M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"}}
-          <input id="url" name="url" type="url" placeholder="https://…" value="{{.Input}}" required autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="none" aria-describedby="link-help{{if .Invalid}} link-error{{end}}" {{if .Invalid}}aria-invalid="true" autofocus{{end}}>
-        </div>
-        <button type="submit">Добавить</button>
-      </form>
-      {{if .Invalid}}<p role="alert" id="link-error">Укажите одну полную HTTPS-ссылку на статью с поддерживаемого сайта.</p>{{end}}
-      <p class="hint" id="link-help">{{join .Domains " · "}}. Сохранится только ссылка. При включённом расписании её может подобрать следующая партия.</p>
-    </details>
-    <a id="articles" href="/catalog">Открыть каталог</a>
-    <a href="/inbox">Найдено</a>
-    <a href="/sources">Управлять источниками</a>
-  </div>
-  <div id="dashboard" data-live>
-    {{$c := .Counts}}
-    <dl id="metrics" class="stats">
-      <div class="total"><dt>{{template "icon" "M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z"}}<a id="metric-total" href="/catalog" aria-describedby="count-total">Всего</a></dt><dd id="count-total">{{index $c "total"}}</dd></div>
-      <div class="saved"><dt>{{template "icon" "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6"}}<a id="metric-saved" href="/catalog?readable=1" aria-describedby="count-saved">Можно читать локально</a></dt><dd id="count-saved">{{index $c "readable"}}</dd></div>
-      <div class="waiting"><dt>{{template "icon" "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"}}<a id="metric-waiting" href="/catalog?status=waiting" aria-describedby="count-waiting">Ожидают</a></dt><dd id="count-waiting">{{index $c "waiting"}}</dd></div>
-      <div class="errors"><dt>{{template "icon" "M10 4q2-3 4 0l8 14q1 2-2 2H4q-3 0-2-2zM12 9v4m0 3h.01"}}<a id="metric-errors" href="/catalog?attention=1" aria-describedby="count-errors">Нужны действия</a></dt><dd id="count-errors">{{index $c "attention"}}</dd></div>
-    </dl>
-    {{if not .Recent}}
-      <p>В каталоге пока нет статей. Добавьте ссылку, нажмите «Обработать» в карточке, затем «Читать», чтобы открыть локальную копию.</p>
-      {{if not .Online}}<p class="hint">Для обработки запустите сервер с флагом <code>--worker</code> или отдельно выполните <code>afterlink work-once --data-dir DIR</code>.</p>{{end}}
-    {{end}}
-    <div class="dashboard-grid">
-      {{with .Groups.topic}}<section class="panel" id="topics">
-        <div class="row"><h2>Тематики</h2><span class="hint">Всего / локально</span></div>
-        <div class="bars">{{range .}}
-          <div class="bar"><a href="/catalog?topic={{.Name}}">{{.Name}}</a><meter min="0" max="{{$.Data.Peak.topic}}" value="{{.Total}}" aria-label="{{.Name}}"></meter>
-            <a href="/catalog?topic={{.Name}}" aria-label="{{.Name}}: всего {{.Total}}">{{.Total}}</a>
-            <a href="/catalog?topic={{.Name}}&amp;readable=1" aria-label="{{.Name}}: локально {{.Readable}}">{{.Readable}}</a></div>
-        {{end}}</div>
-        <a href="/catalog#topic">Все тематики →</a>
-      </section>{{end}}
-      <section class="panel" id="suggestion" {{with .Suggestion}}data-suggestion="{{.ID}}"{{end}}>
-        <h2>Что почитать?</h2>
-        {{with .Suggestion}}
-          <h3 data-announce><a href="{{articleURL .ID}}">{{.Name}}</a></h3>
-          <p class="hint">{{.Author}} {{with .Date}}{{slice . 0 4}}{{end}} {{join .Topics " · "}} {{.Complexity}}</p>
-          <div class="row">
-            <a class="button" href="{{articleURL .ID}}/read">{{template "icon" "M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z"}} Читать</a>
-            {{if $.Data.CanChange}}<a class="button secondary" id="another" data-draw href="/?another={{.ID}}#suggestion">Другая</a>{{end}}
-            <a href="/collection?first={{.ID}}">Подборка →</a>
-          </div>
-        {{else}}<p data-announce>Пока нет готовых статей.</p><a href="/processing">К обработке →</a>{{end}}
-      </section>
-      {{with .Groups.year}}<section class="panel" id="years">
-        <div class="row"><h2>Публикации по годам</h2><span class="hint">Всего / локально</span></div>
-        <div class="bars">{{range .}}
-          <div class="bar"><a href="/catalog?year={{.Name}}">{{.Name}}</a><meter min="0" max="{{$.Data.Peak.year}}" value="{{.Total}}" aria-label="{{.Name}}"></meter>
-            <a href="/catalog?year={{.Name}}" aria-label="{{.Name}}: всего {{.Total}}">{{.Total}}</a>
-            <a href="/catalog?year={{.Name}}&amp;readable=1" aria-label="{{.Name}}: локально {{.Readable}}">{{.Readable}}</a></div>
-        {{end}}</div>
-      </section>{{end}}
-      {{if .Recent}}<section class="panel" id="archive">
-        <h2>Состояние архива</h2>
-        <p><a href="/catalog?readable=1">Локально: {{index $c "readable"}} из {{index $c "total"}} ({{.Percent}}%)</a></p>
-        <div class="row">
-          <a href="/catalog?status=saved">Сохранены: {{index $c "saved"}}</a>
-          <a href="/catalog?manual_html=1">Из браузера: {{index $c "manual_html"}}</a>
-          <a href="/catalog?status=html">Только HTML: {{index $c "html"}}</a>
-          <a href="/catalog?status=check">Проверить: {{index $c "check"}}</a>
-          <a href="/catalog?unavailable=1">Оригинал недоступен: {{index $c "unavailable"}}</a>
-          <a href="/catalog?status=errors">Ошибки: {{index $c "errors"}}</a>
-        </div>
-        <p class="hint">Если оригинал недоступен, локальную копию всё равно можно читать.</p>
-        <a href="/processing">К обработке →</a>
-      </section>{{end}}
-      {{with .Groups.author}}<section class="panel" id="authors">
-        <h2>Авторы</h2><span class="hint">Всего / локально</span>
-        <div class="ranks">{{range .}}<a class="rank" href="/catalog?author={{.Name}}"><span>{{.Name}}</span><b>{{.Total}} / {{.Readable}}</b></a>{{end}}</div>
-        <a href="/catalog#author">Все авторы →</a>
-      </section>{{end}}
-      {{with .Groups.label}}<section class="panel" id="labels">
-        <h2>Типы публикаций</h2><span class="hint">Всего / локально</span>
-        <div class="ranks">{{range .}}<a class="rank" href="/catalog?label={{.Name}}"><span>{{.Name}}</span><b>{{.Total}} / {{.Readable}}</b></a>{{end}}</div>
-        <a href="/catalog#label">Все типы →</a>
-      </section>{{end}}
-      {{with .Groups.complexity}}<section class="panel" id="complexity">
-        <h2>Сложность</h2>
-        <p class="hint">Указана у <a href="/catalog?known=1">{{index $c "known"}}</a> из <a href="/catalog">{{index $c "total"}}</a> · Всего / локально</p>
-        <div class="ranks">{{range .}}<a class="rank" href="/catalog?complexity={{.Name}}"><span>{{.Name}}</span><b>{{.Total}} / {{.Readable}}</b></a>{{end}}</div>
-        <a href="/catalog#complexity">Все уровни →</a>
-      </section>{{end}}
-      {{with .Recent}}<section class="panel" id="recent">
-        <h2>Недавно добавленные</h2>
-        {{range .}}<a class="rank" href="{{articleURL .ID}}">{{.Name}}</a>{{end}}
-        <a href="/catalog">Все →</a>
-      </section>{{end}}
-      {{with .Older}}<section class="panel" id="discovery" data-older="{{(index . 0).ID}}">
-        <h2>Из глубин архива</h2>
-        {{range .}}<div class="row">
-          <a class="rank" href="{{articleURL .ID}}">{{.Name}}</a>
-          {{if .Readable}}<a class="button secondary read-link" aria-label="Читать: {{.Name}}" href="{{articleURL .ID}}/read">Читать</a>{{end}}
-        </div>{{end}}
-        {{with $.Data.NextOld}}<a id="other-old" data-draw href="/?older={{.}}#discovery">Показать другие</a>{{end}}
-      </section>{{end}}
+  {{if .Postgres}}
+    <p class="row dashboard-missing">
+      <a class="btn plain" href="/catalog?missing=1">Недоступны без копии: {{.Data.Missing}}</a>
+      <a class="btn plain" href="/catalog?unavailable=1">Все недоступные оригиналы: {{.Data.Unavailable}}</a>
+    </p>
+  {{end}}
+{{end}}
+
+{{define "dashboardArticle"}}
+  {{if or .HasError (eq .Status "check")}}
+    <span class="tile t4" data-tip="Нужны действия">{{template "icon" "circle-alert"}}</span>
+    <span class="sr">Нужны действия</span>
+  {{else if .Readable}}<span class="tile t3">{{template "icon" "file-text"}}</span>
+  {{else}}<span class="tile t1">{{template "icon" "clock-3"}}</span>{{end}}
+  <div class="grow">
+    <h3><a class="title" href="{{articleURL .ID}}" title="{{.Name}}">{{.Name}}</a></h3>
+    <div class="meta">
+      <span>{{or .Author .Adapter}}</span>
+      {{with .Topics}}<span>{{index . 0}}</span>{{end}}
+      {{with .Date}}<span>{{.}}</span>{{end}}
     </div>
   </div>
+  {{if .Readable}}<a class="btn read-link" aria-label="Читать: {{.Name}}" data-tip="Читать" href="{{articleURL .ID}}/read">{{template "icon" "book-open"}}</a>{{end}}
 {{end}}
+
+{{define "dashboardMenu"}}
+  <div class="menu">
+    <a class="btn" href="{{articleURL .ID}}">{{template "icon" "file-text"}} Карточка статьи</a>
+    {{with .Original}}<a class="btn" href="{{.}}" target="_blank" rel="noopener noreferrer">{{template "icon" "arrow-up-right"}} Открыть оригинал</a>{{end}}
+    {{if .Readable}}<a class="btn" href="{{articleURL .ID}}/read">{{template "icon" "book-open"}} Читать локально</a>{{end}}
+    {{if .HTMLID}}<a class="btn" href="{{articleURL .ID}}#history">{{template "icon" "history"}} История версий</a>{{end}}
+  </div>
+{{end}}
+
+{{define "dashboardRecent"}}
+  <section class="{{if .Data.Recent}}panel{{else}}empty{{end}}" id="recent">
+    {{if not (or .Data.Recent .Data.Missing)}}
+      {{template "icon" "inbox"}}
+      <h2>В каталоге пока нет статей.</h2>
+      {{if .Direct}}<p>Добавьте ссылку или выберите её в «Найдено».</p>
+      {{else if not .ReadOnly}}<p>Добавьте ссылку, нажмите «Обработать» в карточке, затем «Читать», чтобы открыть локальную копию.</p>{{end}}
+      {{if not (or .Postgres .Data.Online)}}<p class="hint">{{template "workerHint"}}</p>{{end}}
+    {{end}}
+    <div class="{{if .Data.Recent}}section{{else}}row{{end}}">
+      {{if .Data.Recent}}<h2>Недавно добавленные</h2>{{end}}
+      <a class="btn forward" id="articles" href="/catalog">{{template "icon" "arrow-right"}} Открыть каталог</a>
+    </div>
+    {{range .Data.Recent}}
+      <article class="recent">
+        {{template "dashboardArticle" .}}
+        <details data-modal id="recent-{{.ID}}">
+          <summary class="btn" id="more-recent-{{.ID}}" data-tip="Ещё" aria-label="Ещё: {{.Name}}">{{template "icon" "ellipsis"}}</summary>
+          {{template "dashboardMenu" .}}
+        </details>
+      </article>
+    {{end}}
+  </section>
+{{end}}
+
+{{define "dashboardArchive"}}
+  {{$c := .Data.Counts}}
+  <section class="panel archive" id="archive">
+    <div class="section">
+      <h2>Состояние архива</h2>
+      {{if not .Postgres}}<a class="btn plain" href="/processing">{{template "icon" "activity"}} К обработке</a>{{end}}
+    </div>
+    <a class="row" href="/catalog?readable=1" aria-label="Локально: {{index $c "readable"}} из {{index $c "total"}} ({{.Data.Percent}}%)">
+      <strong>{{.Data.Percent}}%</strong> Локально: {{index $c "readable"}} из {{index $c "total"}}
+    </a>
+    <meter class="track" min="0" max="100" value="{{.Data.Percent}}" aria-label="Доля локальных копий"></meter>
+    <div class="pairs">
+      <a href="/catalog?status=saved">Сохранены <b>{{index $c "saved"}}</b></a>
+      <a href="/catalog?manual_html=1" aria-label="Из браузера: {{index $c "manual_html"}}">Из браузера <b>{{index $c "manual_html"}}</b></a>
+      <a href="/catalog?status=html">Только HTML <b>{{index $c "html"}}</b></a>
+      <a href="/catalog?status=check">Проверить <b>{{index $c "check"}}</b></a>
+      {{if not .Postgres}}<a href="/catalog?unavailable=1">Оригинал недоступен <b>{{.Data.Unavailable}}</b></a>{{end}}
+      <a href="/catalog?status=errors">Ошибки <b>{{index $c "errors"}}</b></a>
+    </div>
+    <p class="hint">Если оригинал недоступен, локальную копию всё равно можно читать.</p>
+  </section>
+{{end}}
+
+{{define "dashboardDiscovery"}}
+  {{with .Older}}
+    <section class="panel" id="discovery" data-older="{{(index . 0).ID}}">
+      <div class="section">
+        <h2>Из глубин архива</h2>
+        {{with $.NextOld}}<a class="btn forward" id="other-old" data-draw href="/?older={{.}}#discovery">{{template "icon" "arrow-right"}} Показать другие</a>{{end}}
+      </div>
+      {{range .}}
+        <article class="recent">
+          {{template "dashboardArticle" .}}
+          <details data-modal id="older-{{.ID}}">
+            <summary class="btn" id="more-older-{{.ID}}" data-tip="Ещё" aria-label="Ещё: {{.Name}}">{{template "icon" "ellipsis"}}</summary>
+            {{template "dashboardMenu" .}}
+          </details>
+        </article>
+      {{end}}
+    </section>
+  {{end}}
+{{end}}
+
+{{define "dashboardSuggestion"}}
+  <section class="panel suggestion" id="suggestion" {{with .Data.Suggestion}}data-suggestion="{{.ID}}"{{end}}>
+    <div class="section">
+      <h2>{{template "icon" "sparkles"}} Что почитать?</h2>
+      {{if and .Data.Suggestion .Data.CanChange}}
+        <a class="btn" id="another" data-draw href="/?another={{.Data.Suggestion.ID}}#suggestion" aria-label="Другая" data-tip="Предложить другую статью">{{template "icon" "shuffle"}}</a>
+      {{end}}
+    </div>
+    {{with .Data.Suggestion}}
+      <div class="suggestion-copy">
+        <h3 data-announce><a class="title" href="{{articleURL .ID}}" title="{{.Name}}">{{.Name}}</a></h3>
+        <div class="meta">
+          {{with .Author}}<span>{{.}}</span>{{end}}
+          {{with .Date}}<span>{{slice . 0 4}}</span>{{end}}
+          {{range .Topics}}<span>{{.}}</span>{{end}}
+          {{with .Complexity}}<span>{{.}}</span>{{end}}
+        </div>
+      </div>
+      <div class="row">
+        <a class="btn primary" href="{{articleURL .ID}}/read">{{template "icon" "book-open"}} Читать</a>
+        <a class="btn forward" href="/collection?first={{.ID}}">{{template "icon" "arrow-right"}} Подборка</a>
+      </div>
+    {{else}}
+      <p data-announce>{{if .Postgres}}Пока нет статей для подборки.{{else}}Пока нет готовых статей.{{end}}</p>
+      {{if not .Postgres}}<a class="btn forward" href="/processing">{{template "icon" "arrow-right"}} К обработке</a>{{end}}
+    {{end}}
+  </section>
+{{end}}
+
+{{define "dashboardRankings"}}
+  {{if .Groups.topic}}
+    <section class="panel ranking" id="topics">
+      <div class="section"><h2>Тематики</h2><span class="hint">Всего / локально</span></div>
+      <div class="bars">
+        {{range .Groups.topic}}
+          <div class="bar">
+            <a href="/catalog?topic={{.Name}}">{{.Name}}</a>
+            <meter class="track" min="0" max="{{$.Peak.topic}}" value="{{.Total}}" aria-label="{{.Name}}"></meter>
+            <a href="/catalog?topic={{.Name}}" aria-label="{{.Name}}: всего {{.Total}}">{{.Total}}</a>
+            <a href="/catalog?topic={{.Name}}&amp;readable=1" aria-label="{{.Name}}: локально {{.Readable}}">{{.Readable}}</a>
+          </div>
+        {{end}}
+      </div>
+      <a class="btn forward" href="/catalog#topic">{{template "icon" "arrow-right"}} Все тематики</a>
+    </section>
+  {{end}}
+  {{with .Groups.year}}
+    <section class="panel ranking" id="years">
+      <div class="section"><h2>Публикации по годам</h2><span class="hint">Всего / локально</span></div>
+      <div class="bars">
+        {{range .}}
+          <div class="bar">
+            <a href="/catalog?year={{.Name}}">{{.Name}}</a>
+            <meter class="track" min="0" max="{{$.Peak.year}}" value="{{.Total}}" aria-label="{{.Name}}"></meter>
+            <a href="/catalog?year={{.Name}}" aria-label="{{.Name}}: всего {{.Total}}">{{.Total}}</a>
+            <a href="/catalog?year={{.Name}}&amp;readable=1" aria-label="{{.Name}}: локально {{.Readable}}">{{.Readable}}</a>
+          </div>
+        {{end}}
+      </div>
+    </section>
+  {{end}}
+{{end}}
+
+{{define "content"}}
+  <header class="heading">
+    <h1>{{.Title}}</h1>
+    {{if not .Postgres}}
+      <a class="signal" href="/processing">
+        <span id="worker" data-live data-announce class="badge {{if .Data.Online}}green online{{else}}amber{{end}}" title="Последний сигнал: {{with .Data.Heartbeat}}{{date .}}{{else}}нет данных{{end}}">{{if .Data.Online}}Обработчик активен{{else}}Нет сигнала обработчика{{end}}</span>
+      </a>
+    {{end}}
+  </header>
+  <div id="dashboard" data-live>
+    {{template "dashboardMetrics" .}}
+    <div class="dashboard">
+      <div class="stack">
+        {{template "dashboardRecent" .}}
+        {{if .Data.Recent}}{{template "dashboardArchive" .}}{{end}}
+        {{template "dashboardDiscovery" .Data}}
+      </div>
+      <div class="stack">
+        {{template "dashboardSuggestion" .}}
+        {{template "dashboardRankings" .Data}}
+      </div>
+    </div>
+  </div>
 {{end}}

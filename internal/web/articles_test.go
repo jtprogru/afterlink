@@ -52,19 +52,22 @@ func cardPost(path string, cookie *http.Cookie, token, mode, back string, snapsh
 
 func cardUpload(t *testing.T, path string, cookie *http.Cookie, token, raw, back string, snapshots ...string) *http.Request {
 	t.Helper()
+	fields := url.Values{"csrf": {token}, "snapshot_id": snapshots}
+	if back != "" {
+		fields.Set("return", back)
+	}
+	return cardUploadForm(t, path, cookie, raw, fields)
+}
+
+func cardUploadForm(t *testing.T, path string, cookie *http.Cookie, raw string, fields url.Values) *http.Request {
+	t.Helper()
 	var b bytes.Buffer
 	m := multipart.NewWriter(&b)
-	if err := m.WriteField("csrf", token); err != nil {
-		t.Fatal(err)
-	}
-	if back != "" {
-		if err := m.WriteField("return", back); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, value := range snapshots {
-		if err := m.WriteField("snapshot_id", value); err != nil {
-			t.Fatal(err)
+	for key, values := range fields {
+		for _, value := range values {
+			if err := m.WriteField(key, value); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	f, err := m.CreateFormFile("file", "../../PRIVATE.html")

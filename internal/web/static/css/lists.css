@@ -1,0 +1,283 @@
+.listing {
+    container-type: inline-size;
+    scroll-margin: 20px;
+}
+.tools {
+    gap: 10px;
+    margin-bottom: 16px;
+}
+.tools .local {
+    min-width: min(225px, 100%);
+}
+.tools .row > select {
+    width: auto;
+}
+.views {
+    display: inline-flex;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--edge);
+    background: var(--paper);
+    border-radius: 11px;
+}
+.views label {
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    width: 35px;
+    min-height: 32px;
+    color: var(--muted);
+    border-radius: 7px;
+    position: relative;
+}
+.views label:hover {
+    background: var(--hover);
+}
+.views label:has(:checked) {
+    color: var(--accent);
+    background: var(--tint);
+}
+.views label:has(:checked) svg {
+    stroke-width: 2;
+}
+.views input {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+.tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 21px;
+    margin: 2px 0 17px;
+    border-bottom: 1px solid var(--edge);
+}
+.tabs a {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 44px;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 500;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+}
+.tabs a:is([aria-current], :hover) {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+.tabs span {
+    font-size: 0.75rem;
+    line-height: 1.55;
+    border-radius: 6px;
+    padding: 0 6px;
+    background: var(--line);
+}
+.tabs [aria-current] span {
+    background: var(--tint);
+}
+.applied {
+    margin: 0 0 10px;
+    gap: 6px;
+}
+.item {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-height: 84px;
+    padding: 17px 19px;
+}
+.item + .item {
+    border-top: 1px solid var(--line);
+}
+.item:hover {
+    background: var(--shade);
+}
+.copy {
+    flex: 1;
+}
+.copy p {
+    color: var(--sub);
+    margin-top: 5px;
+    font-size: 0.86rem;
+    line-height: 1.52;
+}
+.copy .details {
+    display: none;
+}
+.clickable {
+    overflow-wrap: anywhere;
+    max-width: 100%;
+}
+.clickable .icon {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-right: 6px;
+    vertical-align: -2px;
+    color: var(--muted);
+}
+.item .badge {
+    flex: none;
+}
+.item .actions {
+    margin-right: -5px;
+}
+.item .tile {
+    align-self: flex-start;
+    margin-top: 3px;
+}
+.item:is(:first-child) {
+    border-top-left-radius: var(--radius);
+    border-top-right-radius: var(--radius);
+}
+.item:last-child {
+    border-bottom-left-radius: var(--radius);
+    border-bottom-right-radius: var(--radius);
+}
+.listing:has([value="compact"]:checked) .item {
+    padding: 5px 13px 5px 18px;
+    gap: 10px;
+    min-height: 45px;
+}
+.listing:has([value="compact"]:checked) .item :is(.tile, .meta, p, .extra, .details):not(dialog *, [popover] *) {
+    display: none;
+}
+.listing:has([value="compact"]:checked) .title {
+    display: block;
+    font-size: 0.9rem;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+}
+.listing:has([value="compact"]:checked) .title:focus-visible {
+    white-space: normal;
+}
+.listing:has([value="grid"]:checked) .items {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 315px), 1fr));
+    gap: 16px;
+    background: none;
+    border: 0;
+    box-shadow: none;
+}
+.listing:has([value="grid"]:checked) .item {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto 1fr auto;
+    align-items: start;
+    gap: 14px;
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--paper);
+    box-shadow: var(--shadow);
+}
+.listing:has([value="grid"]:checked) .tile {
+    grid-area: 1/1;
+    margin: 0;
+}
+.listing:has([value="grid"]:checked) .badge {
+    grid-area: 1/2;
+    justify-self: end;
+    align-self: center;
+}
+.listing:has([value="grid"]:checked) .copy {
+    grid-area: 2/1/3/-1;
+}
+.listing:has([value="grid"]:checked) .title {
+    font-size: 1.03rem;
+    line-height: 1.4;
+}
+.listing:has([value="grid"]:checked) .actions {
+    grid-area: 3/1/4/-1;
+    justify-content: end;
+    margin: 0;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+}
+.listing:has([value="grid"]:checked) .details {
+    display: block;
+}
+.listing:has([value="grid"]:checked) .copy p {
+    margin-top: 11px;
+}
+.pager {
+    margin: 16px 0 0;
+    gap: 8px;
+}
+.pager input[type="number"] {
+    min-height: 34px;
+    padding: 5px 8px;
+    font-size: 0.8rem;
+    width: 58px;
+}
+.live {
+    margin-bottom: 20px;
+}
+.live .field {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+.live select {
+    width: auto;
+}
+@container (max-width:780px) {
+    .listing:not(:has([value="compact"]:checked, [value="grid"]:checked)) .item {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 9px;
+    }
+    .listing:not(:has([value="grid"]:checked)) .tile {
+        display: none;
+    }
+    .item .copy {
+        grid-column: 1/-1;
+    }
+    .item .actions {
+        justify-self: end;
+        margin-left: auto;
+    }
+    .item .actions:only-child {
+        grid-column: 1/-1;
+    }
+    .tools .local {
+        flex-basis: 100%;
+    }
+}
+@container (max-width:490px) {
+    .tools {
+        gap: 6px;
+    }
+    .tools .field {
+        flex: 1;
+    }
+    .tools select {
+        width: 100%;
+    }
+    .item {
+        padding: 12px;
+    }
+    .listing:not(:has([value="compact"]:checked, [value="grid"]:checked)) .item .actions {
+        grid-column: 1/-1;
+    }
+    .pager {
+        gap: 4px;
+    }
+    .pager .field {
+        width: 100%;
+    }
+}

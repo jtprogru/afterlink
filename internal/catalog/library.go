@@ -24,6 +24,14 @@ type Article struct {
 	Readable      bool
 }
 
+func (a *Article) Original() string {
+	addr, err := source.Resolve(a.URL)
+	if err != nil || addr.ArticleID() != a.ID || addr.URL != a.URL {
+		return ""
+	}
+	return addr.URL
+}
+
 func (a *Article) Name() string {
 	if strings.TrimSpace(a.Title) == "" {
 		return fmt.Sprintf("Статья №%d", a.Seq)
@@ -86,8 +94,8 @@ type Group struct {
 }
 
 type Library struct {
+	Missing, Unavailable int
 	Articles, Candidates []*Article
-	Groups               map[string][]Group
 	Counts               map[string]int
 }
 
@@ -99,11 +107,25 @@ func count(counts map[string]int, a *Article) {
 	}
 }
 
-// New preserves seq order as the tie-breaker for all sorted selections.
-func New(rows []store.LibraryRow) Library {
-	l := Library{Articles: make([]*Article, len(rows)), Groups: make(map[string][]Group), Counts: make(map[string]int)}
+// New отделяет недоступные оригиналы до подсчёта групп и выбора рекомендаций.
+func New(rows []store.LibraryRow, q Query, separateUnavailable bool) Library {
+	missing := q.Values.Has("missing")
+	unavailable := separateUnavailable && q.Values.Has("unavailable")
+	l := Library{Articles: make([]*Article, 0, len(rows)), Counts: make(map[string]int)}
 	for i := range rows {
 		r := &rows[i]
+		if r.MissingCopy {
+			l.Missing++
+		}
+		if r.Unavailable {
+			l.Unavailable++
+		}
+		if missing && !r.MissingCopy || unavailable && !r.Unavailable {
+			continue
+		}
+		if !missing && !unavailable && r.MissingCopy {
+			continue
+		}
 		a := &Article{LibraryRow: r, Readable: r.HTMLID != 0 && r.Status != "check"}
 		a.titleKey = fold.String(strings.TrimSpace(r.Title))
 		a.Topics = uniqueNames(source.Topics(r.Adapter, r.Metadata))
@@ -112,8 +134,8 @@ func New(rows []store.LibraryRow) Library {
 			a.published = stamp
 			a.Date = stamp.Format(time.DateOnly)
 		}
-		l.Articles[i] = a
-		if a.Readable && a.MDID != 0 && a.Status == "saved" {
+		l.Articles = append(l.Articles, a)
+		if a.Readable && a.MDID != 0 && a.Status == "saved" && (!separateUnavailable || !a.Unavailable) {
 			l.Candidates = append(l.Candidates, a)
 		}
 		count(l.Counts, a)
@@ -123,16 +145,13 @@ func New(rows []store.LibraryRow) Library {
 			}
 		}
 	}
-	for _, key := range Facets {
-		l.Groups[key] = groups(l.Articles, key)
-	}
 	return l
 }
 
-func groups(articles []*Article, key string) []Group {
-	var groups []Group
+func (l Library) GroupBy(key string) []Group {
+	groups := []Group{}
 	indices := make(map[string]int)
-	for _, a := range articles {
+	for _, a := range l.Articles {
 		for _, name := range a.names(key) {
 			name = strings.TrimSpace(name)
 			if name == "" {

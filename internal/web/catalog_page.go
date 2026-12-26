@@ -17,7 +17,7 @@ import (
 
 var catalogLabels = map[string]string{
 	"q": "Поиск", "topic": "Тематика", "year": "Год", "author": "Автор", "label": "Тип публикации", "complexity": "Сложность", "site": "Сайт", "subscription_id": "Подписка", "status": "Статус",
-	"readable": "Можно читать локально", "manual_html": "Сохранены из браузера", "attention": "Нужны действия", "unavailable": "Недоступен оригинал", "known": "Указана сложность",
+	"readable": "Можно читать локально", "manual_html": "Сохранены из браузера", "attention": "Нужны действия", "unavailable": "Недоступен оригинал", "known": "Указана сложность", "missing": "Недоступны без копии",
 	"total": "Все статусы", "saved": "Сохранены", "waiting": "Ожидают", "html": "Только HTML", "check": "Проверить", "errors": "Ошибки",
 }
 
@@ -33,6 +33,7 @@ type catalogPage struct {
 	catalog.Result
 	libraryHeader
 	CatalogTotal    int
+	Missing         int
 	Labels, States  map[string]string
 	Statuses, Flags []string
 	Sizes           []int
@@ -40,6 +41,7 @@ type catalogPage struct {
 	Applied         []catalogOption
 	Current         string
 	Included        bool
+	RequiresSeq     bool
 	Numbers         []int
 	Prev, Next      int
 }
@@ -50,32 +52,47 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	snapshot, err := s.store.Library(r.Context())
+	postgres := s.store == nil
+	if !postgres && q.Values.Has("missing") {
+		s.fail(w, r, store.ErrInvalid)
+		return
+	}
+	snapshot, err := s.reader.Library(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	l := catalog.New(snapshot.Articles)
+	l := catalog.New(snapshot.Articles, q, postgres)
+	requested := q.Page
 	result, err := l.Select(q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if result.Page != q.Page {
+	if result.Page != requested {
 		q.Values.Set("page", strconv.Itoa(result.Page))
 	}
 	r.URL.RawQuery = q.Values.Encode()
 	q.Values.Del("page")
-	p := catalogPage{Result: result, libraryHeader: newLibraryHeader(snapshot, s.now()), CatalogTotal: len(l.Articles),
+	p := catalogPage{Result: result, RequiresSeq: s.requiresArticleSeq(), libraryHeader: newLibraryHeader(snapshot, s.now()), CatalogTotal: len(l.Articles), Missing: l.Missing,
 		Labels: catalogLabels, States: catalogStates, Statuses: catalog.Statuses, Flags: catalog.Flags, Sizes: catalog.Sizes}
-	p.filters(l.Groups, snapshot.Subscriptions)
+	p.filters(l, snapshot.Subscriptions, !s.readOnly() || len(snapshot.Subscriptions) > 0)
 	p.navigation()
-	s.render(w, r, 200, "catalog", "Каталог", &p)
+	title := "Каталог"
+	if q.Values.Has("missing") {
+		title = catalogLabels["missing"]
+	} else if postgres && q.Values.Has("unavailable") {
+		title = "Все недоступные оригиналы"
+	}
+	s.render(w, r, 200, "catalog", title, &p)
 }
 
-func (p *catalogPage) filters(groups map[string][]catalog.Group, subs []store.LibrarySubscription) {
+func (p *catalogPage) filters(l catalog.Library, subs []store.LibrarySubscription, withSubscriptions bool) {
 	fold := cases.Fold()
-	keys := append(slices.Clone(catalog.Facets), "site", "subscription_id")
+	keys := append(slices.Clone(catalog.Facets), "site")
+	if withSubscriptions {
+		keys = append(keys, "subscription_id")
+	}
 	for _, key := range keys {
 		f := catalogField{Key: key, Label: catalogLabels[key]}
 		current := p.Values.Get(key)
@@ -89,7 +106,7 @@ func (p *catalogPage) filters(groups map[string][]catalog.Group, subs []store.Li
 				f.Options = append(f.Options, catalogOption{strconv.FormatInt(sub.ID, 10), fmt.Sprintf("%s · №%d", sub.Name, sub.ID)})
 			}
 		default:
-			for _, group := range groups[key] {
+			for _, group := range l.GroupBy(key) {
 				f.Options = append(f.Options, catalogOption{group.Name, group.Name})
 			}
 		}
@@ -117,7 +134,7 @@ func (p *catalogPage) filters(groups map[string][]catalog.Group, subs []store.Li
 			value = catalogLabels[value]
 		}
 		label := catalogLabels[key]
-		if !slices.Contains(catalog.Flags, key) {
+		if key != "missing" && !slices.Contains(catalog.Flags, key) {
 			label += ": " + value
 		}
 		p.Applied = append(p.Applied, catalogOption{p.Link(key, ""), label})

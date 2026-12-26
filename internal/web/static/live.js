@@ -38,9 +38,9 @@ function update(page, manual, filterURL) {
     throw Error('Incomplete page');
   }
   if (filterURL) {
-    const status = page.querySelector('#status').value;
+    const status = document.querySelector('#status');
+    if (status) status.value = page.querySelector('#status').value;
     history.replaceState(history.state, '', filterURL);
-    document.querySelector('#status').value = status;
   }
   const themeReturn = document.querySelector('#theme [name=return]');
   if (themeReturn) themeReturn.value = page.querySelector('#theme [name=return]').value;
@@ -52,16 +52,17 @@ function update(page, manual, filterURL) {
   }
   for (const region of regions) {
     const next = page.getElementById(region.id);
+    if (region.querySelector('dialog[open]')) continue;
     if (region.querySelector('.schedule-form') && next.querySelector('.schedule-form')) continue;
     if (region.matches('select')) {
       next.value = region.value;
       if (next.selectedIndex < 0) continue;
     }
-    for (const item of region.querySelectorAll('details[id], input[type=checkbox], .jump [name=page]')) {
+    for (const item of region.querySelectorAll('details[id], input[type=checkbox], .views input, .page-size select')) {
       const copy = page.getElementById(item.id);
       if (!copy) continue;
       if (item.matches('details')) copy.open = item.open;
-      else if (item.name === 'page') copy.value = filterURL ? '' : item.value;
+      else if (item.name === 'size') copy.value = item.value;
       else if (copy.value === item.value) copy.checked = item.checked;
     }
     if (!region.isEqualNode(next)) region.replaceWith(next);
@@ -117,7 +118,7 @@ async function refresh(manual = false, draw = null) {
     if (pending !== controller || controller.signal.aborted || document.hidden) return;
     const filterURL = draw?.closest('.quick-filters') ? url : null;
     update(new DOMParser().parseFromString(html, 'text/html'), manual, filterURL);
-    etag = response.headers.get('ETag');
+    etag = document.querySelector('[data-live] dialog[open]') ? null : response.headers.get('ETag');
   } catch {
     if (pending !== controller) return;
     if (!document.hidden && !notice.dataset.error) {
@@ -155,10 +156,8 @@ document.querySelector('#theme')?.addEventListener('submit', event => {
   event.preventDefault();
   const theme = button.value;
   const mode = button.querySelector(`[data-mode="${theme}"]`);
-  button.querySelector('[data-mode]:not([hidden])').hidden = true;
-  mode.hidden = false;
   button.value = mode.dataset.next;
-  button.title = mode.dataset.label;
+  button.dataset.tip = mode.dataset.label;
   button.setAttribute('aria-label', mode.dataset.label);
   document.documentElement.dataset.theme = theme;
   document.cookie = `theme=${theme}; Max-Age=31536000; Path=/; SameSite=Strict`;
@@ -177,15 +176,6 @@ document.addEventListener('input', event => {
     document.querySelector('form[action="/processing/schedule"]').hidden = true;
   }
 });
-
-for (const input of document.querySelectorAll('.views input')) {
-  try {
-    if (input.value === localStorage.getItem('catalogView')) input.checked = true;
-  } catch { /* Storage is optional. */ }
-  input.addEventListener('change', () => {
-    try { localStorage.setItem('catalogView', input.value); } catch { /* Session only. */ }
-  });
-}
 
 try {
   const saved = localStorage.getItem('refreshInterval');

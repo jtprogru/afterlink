@@ -67,7 +67,7 @@ func validTarget(raw string, detail bool) bool {
 				return false
 			}
 		}
-		if !onlyFields(q, "limit", "period", "cap", "zone") {
+		if !onlyFields(q, "limit", "period", "cap", "zone", "status") || !validJobStatus(q.Get("status")) {
 			return false
 		}
 		if v := q.Get("limit"); v != "" && !positiveID(v) {

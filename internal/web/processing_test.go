@@ -44,6 +44,20 @@ func processingAdd(t *testing.T, db *store.Store, key int) source.ArticleID {
 	return id
 }
 
+func TestWorkerHint(t *testing.T) {
+	s, db := coreServer(t)
+	check := func(path string) {
+		t.Helper()
+		page := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
+		if !strings.Contains(page, "<code>worker</code>") {
+			t.Errorf("%s: нет подсказки про отдельный обработчик", path)
+		}
+	}
+	check("/")
+	check("/processing")
+	check("/articles/" + string(processingAdd(t, db, 42)))
+}
+
 func TestProcessingSignedBatch(t *testing.T) {
 	s, db := coreServer(t)
 	cookie, csrf, _ := coreSession(t, s)

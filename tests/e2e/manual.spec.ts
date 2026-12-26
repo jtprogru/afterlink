@@ -37,9 +37,9 @@ test('Пустая установка → ссылка, дубль, ручная
   await open(page, '/imports', 404);
   await open(page, '/imports/history', 404);
   await open(page, '/');
-  await expect(page.locator('main a[href="/inbox"]')).toBeVisible();
-  await expect(page.locator('main a[href="/sources"]')).toBeVisible();
-  await expect(page.locator('main a[href="/search"]')).toBeVisible();
+  await expect(page.locator('aside a[href="/inbox"]')).toBeVisible();
+  await expect(page.locator('aside a[href="/sources"]')).toBeVisible();
+  await expect(page.locator('aside a[href="/search"]')).toBeVisible();
   await page.keyboard.press('Tab');
   const skip = page.locator('a:focus-visible');
   await expect(skip).toHaveAttribute('href', /^#/);

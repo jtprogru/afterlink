@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/article"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
@@ -37,7 +36,7 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	format := r.PathValue("fmt")
 	for {
-		v, err := store.GetSnapshot(ctx, s.store.DB, id, selected)
+		v, err := s.reader.Snapshot(ctx, id, selected)
 		if errors.Is(err, store.ErrConflict) && r.PathValue("name") != "" {
 			err = store.ErrNotFound
 		}
@@ -46,7 +45,7 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if expected != 0 && expected != v.ID {
-			if _, err = store.GetSnapshot(ctx, s.store.DB, id, expected); err != nil {
+			if _, err = s.reader.Snapshot(ctx, id, expected); err != nil {
 				s.fail(w, r, err)
 				return
 			}
@@ -54,7 +53,7 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if name := r.PathValue("name"); name != "" {
-			s.articleAsset(w, r, v.HTML, name)
+			s.articleAsset(w, r, v, name)
 			return
 		}
 		a := v.HTML
@@ -70,13 +69,13 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, store.ErrNotFound)
 			return
 		}
-		data, err := archive.ReadVerified(ctx, s.store.Dir, a)
+		data, err := s.reader.ReadArtifact(ctx, a)
 		if err != nil {
-			if !archive.Damaged(err) {
+			if !damaged(err) {
 				s.fail(w, r, err)
 				return
 			}
-			if selected == 0 {
+			if selected == 0 && s.store != nil {
 				err = s.store.MarkCorrupt(ctx, id, v.ID)
 				if errors.Is(err, store.ErrConflict) {
 					continue
@@ -107,22 +106,15 @@ func writeArticleBytes(w http.ResponseWriter, r *http.Request, data []byte) {
 	}
 }
 
-func (s *Server) articleAsset(w http.ResponseWriter, r *http.Request, h store.Artifact, name string) {
+func (s *Server) articleAsset(w http.ResponseWriter, r *http.Request, v store.Snapshot, name string) {
+	h := v.HTML
 	prefix, hash, ok := strings.Cut(name, ".")
 	if h.Kind != "html" || h.Validate() != nil || !ok || prefix != strconv.FormatInt(h.ID, 10) || len(hash) != 64 {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	img, mime, err := store.JobImage(r.Context(), s.store.DB, store.Job{ArticleID: h.ArticleID, HTMLID: h.ID}, hash)
-	if errors.Is(err, store.ErrInvalid) {
-		err = store.ErrNotFound
-	}
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	data, err := archive.ReadVerified(r.Context(), s.store.Dir, img)
-	if err != nil && !archive.Damaged(err) {
+	data, mime, err := s.reader.ReadImage(r.Context(), v.ArticleID, v.ID, hash)
+	if err != nil && !damaged(err) {
 		s.fail(w, r, err)
 		return
 	}
@@ -136,13 +128,14 @@ func (s *Server) articleAsset(w http.ResponseWriter, r *http.Request, h store.Ar
 
 type readerPage struct {
 	store.Snapshot
-	Content                   template.HTML
-	Prefix, Original, CardURL string
+	Content                         template.HTML
+	Prefix, Original, Site, CardURL string
+	Current                         bool
 }
 
 func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.Snapshot, raw []byte, expected int64) {
 	ctx := r.Context()
-	addr, _, _, err := s.store.ArticleTarget(ctx, v.ArticleID)
+	addr, current, _, err := s.reader.ArticleTarget(ctx, v.ArticleID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -152,7 +145,7 @@ func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.S
 		s.problem(w, r, 409, "Не удалось извлечь статью из сохранённого HTML.")
 		return
 	}
-	hashes, err := s.store.ImageHashes(ctx, v.HTML)
+	hashes, err := s.reader.ImageHashes(ctx, v.HTML)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -172,7 +165,7 @@ func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.S
 	}
 	card := "/articles/" + string(v.ArticleID)
 	if expected != 0 {
-		_, current, _, err := s.store.ArticleTarget(ctx, v.ArticleID)
+		_, current, _, err := s.reader.ArticleTarget(ctx, v.ArticleID)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -187,6 +180,6 @@ func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.S
 	if v.Meta.Title == "" {
 		v.Meta.Title = doc.Meta.Title
 	}
-	p := readerPage{Snapshot: v, Content: content, Prefix: prefix, Original: addr.URL, CardURL: withReturn(card, back(r))}
+	p := readerPage{Snapshot: v, Content: content, Prefix: prefix, Original: addr.URL, Site: addr.Adapter, Current: v.ID == current, CardURL: withReturn(card, back(r))}
 	s.render(w, r, 200, "reader", v.Meta.Title, p)
 }

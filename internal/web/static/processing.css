@@ -1,0 +1,40 @@
+.processing-actions { align-items: start; }
+.processing-actions:has(details[open] > .stack) { flex-basis: 100%; }
+.processing-actions details { min-inline-size: 0; max-inline-size: 100%; }
+.processing-actions details[open]:has(> .stack) { flex: 0 1 32rem; }
+.processing-actions details[open] > .stack { margin-block-start: 12px; }
+
+#activity, #retries > * { margin-block-end: var(--gap); }
+.activity, .activity ul, #retry-selection form { margin-block: 12px 0; }
+.activity ul { padding-inline-start: 1.25rem; }
+.activity .stale strong, .job-note { color: var(--amber); }
+:is(.activity, #retries, .job-list, .runs) a { color: var(--blue); }
+:is(.activity, #retries, .job-list, .runs) a:hover { text-decoration: underline; }
+#retry-selection legend { padding-block-end: 10px; }
+#retry { margin-block-start: 16px; }
+
+.batch .copy { min-inline-size: 0; }
+.batch summary { list-style: none; }
+.batch summary::-webkit-details-marker { display: none; }
+.batch progress {
+  display: block;
+  inline-size: 100%;
+  block-size: .5rem;
+  margin-block-start: 8px;
+  accent-color: var(--blue);
+}
+.batch:not(.active, .paused) details:not([open]) :is(.job-meta, progress),
+.listing:has(#compact:checked) .batch details:not([open]) progress { display: none; }
+#batches .batch:has([open]) { align-items: start; }
+#batches .batch [open] :is(.meta, .badge) { display: flex; }
+#batches .batch [open] .title, #batches summary:focus-visible .title { color: var(--accent); white-space: normal; }
+.batch h3, #runs h2 { margin-block-start: var(--gap); }
+.batch:target, .job-list a:target { outline: 2px solid var(--accent); scroll-margin-block: var(--gap); }
+.job-list, .runs { list-style: none; padding: 0; margin: 12px 0 0; }
+.job-list li, .runs li { padding-block: 12px; }
+.job-list li, .runs li + li { border-block-start: 1px solid var(--line); }
+.job-list a { font-weight: 600; }
+.job-list .row { row-gap: 4px; }
+.job-list .job-meta, .job-note { margin-block-start: 5px; }
+.job-note.failed { color: var(--red); }
+.runs li { padding-inline: var(--gap); }

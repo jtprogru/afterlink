@@ -1,10 +1,12 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -14,11 +16,21 @@ import (
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
+type cardActions interface {
+	RequiresArticleSeq() bool
+	QueueArticle(context.Context, source.ArticleID, string, int64, int64, ...int64) error
+	QueueRebuild(context.Context, source.ArticleID, int64, ...int64) error
+	SaveBrowserHTML(context.Context, source.ArticleID, int64, []byte, ...int64) (int64, error)
+}
+
+type articleDeleter interface {
+	DeletionEnabled() bool
+	DeleteArticle(ctx context.Context, id source.ArticleID, seq, expectedSnapshot, lastJob int64) error
+}
+
 func (s *Server) articlesRoutes(mux *http.ServeMux) {
 	const path = "/articles/{id}"
 	mux.HandleFunc("GET "+path, s.articleCard)
-	mux.HandleFunc("POST "+path+"/jobs", s.articleJob)
-	mux.HandleFunc("POST "+path+"/html", s.browserHTML)
 	for _, prefix := range []string{path, path + "/snapshots/{snapshot_id}"} {
 		mux.HandleFunc("GET "+prefix+"/read", s.articleCopy)
 		mux.HandleFunc("GET "+prefix+"/files/{fmt}", s.articleCopy)
@@ -29,6 +41,13 @@ func (s *Server) articlesRoutes(mux *http.ServeMux) {
 func articleNumber(raw string) (int64, bool) {
 	n, err := strconv.ParseInt(raw, 10, 64)
 	return n, err == nil && n > 0 && strconv.FormatInt(n, 10) == raw
+}
+
+func articleNumberOrZero(raw string) (int64, bool) {
+	if raw == "0" {
+		return 0, true
+	}
+	return articleNumber(raw)
 }
 
 func searchReturn(r *http.Request) bool {
@@ -65,6 +84,23 @@ func expectedSnapshot(r *http.Request) (int64, error) {
 	return n, nil
 }
 
+func (s *Server) requiresArticleSeq() bool {
+	return s.deleter != nil || s.actions != nil && s.actions.RequiresArticleSeq()
+}
+
+func (s *Server) articleSeq(v url.Values) ([]int64, bool) {
+	if !s.requiresArticleSeq() {
+		return nil, !v.Has("seq")
+	}
+	seq, ok := articleNumber(v.Get("seq"))
+	return []int64{seq}, ok
+}
+
+func (s *Server) enqueueCard(r *http.Request, id source.ArticleID, mode string, failed, expected int64, upload *store.Artifact) error {
+	enqueue := s.store.EnqueueCard
+	return enqueue(r.Context(), id, mode, failed, expected, upload, s.now().UnixMilli())
+}
+
 func (s *Server) articleJob(w http.ResponseWriter, r *http.Request) {
 	id, err := source.ParseArticleID(r.PathValue("id"))
 	if err != nil {
@@ -74,7 +110,8 @@ func (s *Server) articleJob(w http.ResponseWriter, r *http.Request) {
 	expected, err := expectedSnapshot(r)
 	v := r.PostForm
 	mode := v.Get("mode")
-	if err != nil || !onlyFields(v, "csrf", "return", "mode", "failed_job_id", "snapshot_id") {
+	seq, ok := s.articleSeq(v)
+	if err != nil || !ok || !onlyFields(v, "csrf", "return", "mode", "failed_job_id", "snapshot_id", "seq") {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
@@ -98,11 +135,52 @@ func (s *Server) articleJob(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
-	if err = s.store.EnqueueCard(r.Context(), id, mode, failed, expected, nil, s.now().UnixMilli()); err != nil {
+	switch {
+	case s.actions == nil:
+		err = s.enqueueCard(r, id, mode, failed, expected, nil)
+	case mode == "rebuild":
+		err = s.actions.QueueRebuild(r.Context(), id, expected, seq...)
+	default:
+		err = s.actions.QueueArticle(r.Context(), id, mode, failed, expected, seq...)
+	}
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), expected), back(r)), "Задание в очереди")
+}
+
+func (s *Server) deleteArticle(w http.ResponseWriter, r *http.Request) {
+	id, err := source.ParseArticleID(r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, store.ErrNotFound)
+		return
+	}
+	v := r.PostForm
+	seq, seqOK := articleNumber(v.Get("seq"))
+	snapshot, snapshotOK := articleNumberOrZero(v.Get("snapshot_id"))
+	lastJob, jobOK := articleNumberOrZero(v.Get("last_job_id"))
+	from, err := url.Parse(back(r))
+	if err != nil || !seqOK || !snapshotOK || !jobOK || v.Get("confirm") != "1" ||
+		!onlyFields(v, "csrf", "return", "confirm", "seq", "snapshot_id", "last_job_id") {
+		s.fail(w, r, store.ErrInvalid)
+		return
+	}
+	err = s.deleter.DeleteArticle(r.Context(), id, seq, snapshot, lastJob)
+	if errors.Is(err, store.ErrCleanupPending) {
+		const message = "Ссылка удалена, но удаление файлов не подтверждено и будет продолжено при следующем запуске сервера."
+		s.problem(w, r, http.StatusServiceUnavailable, message)
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	target := "/catalog"
+	if from.Path == target && from.Query().Get("missing") == "1" {
+		target += "?missing=1"
+	}
+	s.redirect(w, r, target, "Статья удалена")
 }
 
 func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
@@ -112,21 +190,22 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expected, err := expectedSnapshot(r)
-	if err != nil {
-		s.fail(w, r, err)
+	seq, ok := s.articleSeq(r.PostForm)
+	if err != nil || !ok {
+		s.fail(w, r, store.ErrInvalid)
 		return
 	}
 	ctx := r.Context()
-	addr, current, busy, err := s.store.ArticleTarget(ctx, id)
+	addr, current, busy, err := s.reader.ArticleTarget(ctx, id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if expected != 0 && current != expected {
-		s.problem(w, r, 409, "Редакция изменилась, повторите поиск.")
+	if (expected != 0 || s.actions != nil) && current != expected {
+		s.problem(w, r, 409, "Редакция изменилась, откройте карточку заново.")
 		return
 	}
-	if busy {
+	if busy && s.actions == nil {
 		s.problem(w, r, 409, "Дождитесь окончания обработки статьи.")
 		return
 	}
@@ -147,9 +226,18 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, r, 422, "Выберите полный HTML этой статьи в кодировке UTF-8.")
 		return
 	}
+	if s.actions != nil {
+		version, err := s.actions.SaveBrowserHTML(ctx, id, expected, raw, seq...)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), version), back(r)), "HTML и Markdown сохранены")
+		return
+	}
 	h, err := archive.Put(ctx, s.store.Dir, id, "html", "manual", raw)
 	if err == nil {
-		err = s.store.EnqueueCard(ctx, id, "browser", 0, expected, &h, s.now().UnixMilli())
+		err = s.enqueueCard(r, id, "browser", 0, expected, &h)
 	}
 	if err != nil {
 		s.fail(w, r, err)
@@ -160,10 +248,10 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 
 type articlePage struct {
 	store.ArticleCard
-	BadHTML, BadMD, Changed, WorkerRecent, SourceOnly                          bool
+	BadHTML, BadMD, Changed, WorkerRecent, SourceOnly, CanDelete               bool
 	State, StateLabel, StatusLabel, Stage, RetryStageLabel, BackLabel, ReadURL string
 	Operation, ModifiedAt, FilePrefix                                          string
-	Expected                                                                   int64
+	Expected, ExpectedSeq                                                      int64
 }
 
 var articleStages = map[string]string{
@@ -171,7 +259,7 @@ var articleStages = map[string]string{
 	"illustrations": "Загрузка изображений", "images": "Дозагрузка изображений", "publish": "Публикация", "done": "Завершено",
 }
 
-func cardBackLabel(target string) string {
+func (s *Server) cardBackLabel(target string) string {
 	path, _, _ := strings.Cut(target, "?")
 	path, _, _ = strings.Cut(path, "#")
 	switch path {
@@ -180,6 +268,9 @@ func cardBackLabel(target string) string {
 	case "/inbox":
 		return "К найденным статьям"
 	case "/sources":
+		if s.direct != nil {
+			return "К подпискам"
+		}
 		return "К источникам"
 	case "/search":
 		return "К результатам поиска"
@@ -206,7 +297,7 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var p articlePage
 	for {
-		c, err := s.store.Card(ctx, id)
+		c, err := s.reader.Card(ctx, id)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -227,15 +318,15 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 		if c.Current.ID == 0 {
 			break
 		}
-		_, err = archive.ReadVerified(ctx, s.store.Dir, c.Current.HTML)
-		if err != nil && !archive.Damaged(err) {
+		_, err = s.reader.ReadArtifact(ctx, c.Current.HTML)
+		if err != nil && !damaged(err) {
 			s.fail(w, r, err)
 			return
 		}
 		p.BadHTML = err != nil
 		if c.Current.MD.ID != 0 {
-			_, err = archive.ReadVerified(ctx, s.store.Dir, c.Current.MD)
-			if err != nil && !archive.Damaged(err) {
+			_, err = s.reader.ReadArtifact(ctx, c.Current.MD)
+			if err != nil && !damaged(err) {
 				s.fail(w, r, err)
 				return
 			}
@@ -244,12 +335,20 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 		if c.Status == "check" || !p.BadHTML && !p.BadMD {
 			break
 		}
+		if s.store == nil {
+			p.Status = "check"
+			break
+		}
 		// Reload the projection after marking damage or losing a race to publication.
 		if err = s.store.MarkCorrupt(ctx, id, c.Current.ID); err != nil && !errors.Is(err, store.ErrConflict) {
 			s.fail(w, r, err)
 			return
 		}
 	}
+	if s.requiresArticleSeq() {
+		p.ExpectedSeq = p.Seq
+	}
+	p.CanDelete = s.deleter != nil && !p.Busy && !p.Changed
 	j := p.Latest
 	p.SourceOnly = p.ManualPair && j.Operation == "refresh" && j.State == "failed" && j.SourceFailure && j.HTMLID == 0
 	p.State, p.StateLabel = j.State, processingLabels[j.State]
@@ -264,9 +363,9 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Stage, p.RetryStageLabel = articleStages[j.Stage], articleStages[p.RetryStage]
 	p.WorkerRecent = p.Heartbeat != nil && *p.Heartbeat > s.now().Add(-30*time.Second).UnixMilli()
-	p.BackLabel = cardBackLabel(back(r))
+	p.BackLabel = s.cardBackLabel(back(r))
 	p.FilePrefix = r.URL.Path
-	if expected != 0 || searchReturn(r) {
+	if expected != 0 || searchReturn(r) || s.actions != nil && p.Current.ID != 0 {
 		p.Expected = p.Current.ID
 		p.FilePrefix += fmt.Sprintf("/snapshots/%d", p.Current.ID)
 	}

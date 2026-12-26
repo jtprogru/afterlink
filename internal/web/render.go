@@ -20,10 +20,14 @@ import (
 )
 
 type page struct {
+	CanProcess, WorkerEnabled, Installed                   bool
 	Title, CSRF, Theme, Path, Return, Back, Flash, Section string
-	Live                                                   bool
+	Live, ReadOnly, HasInbox, Direct, Simulated            bool
+	Name                                                   string
 	Data                                                   any
 }
+
+func (p page) Postgres() bool { return p.ReadOnly || p.Direct }
 
 func withReturn(target, back string) string {
 	if back == "" {
@@ -43,13 +47,14 @@ func withReturn(target, back string) string {
 
 func parsePages() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
+		"domains":    source.Domains,
 		"complexity": article.ComplexityLabel,
 		"join":       strings.Join,
 		"date":       func(ms int64) string { return time.UnixMilli(ms).UTC().Format("02.01.2006 15:04:05 UTC") },
 		"articleURL": func(id source.ArticleID) string { return "/articles/" + string(id) },
 		"withReturn": withReturn,
 	}
-	base, err := template.New("base.html").Funcs(funcs).ParseFS(resources, "templates/base.html")
+	base, err := template.New("base.html").Funcs(funcs).ParseFS(resources, "templates/base.html", "templates/parts/*.html")
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +64,7 @@ func parsePages() (map[string]*template.Template, error) {
 		return nil, err
 	}
 	for _, file := range files {
-		if file.Name() == "base.html" {
+		if file.IsDir() || file.Name() == "base.html" {
 			continue
 		}
 		t, err := base.Clone()
@@ -77,12 +82,12 @@ func parsePages() (map[string]*template.Template, error) {
 func section(path string) string {
 	name, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	switch name {
-	case "catalog", "articles", "search":
+	case "articles", "catalog":
 		return "/catalog"
-	case "sources", "inbox", "feeds", "subscriptions":
+	case "sources", "feeds", "subscriptions":
 		return "/sources"
-	case "processing":
-		return "/processing"
+	case "search", "collection", "inbox", "processing":
+		return "/" + name
 	default:
 		return "/"
 	}
@@ -90,7 +95,12 @@ func section(path string) string {
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name, title string, data any) {
 	sess := r.Context().Value(sessionKey{}).(session)
-	p := page{Title: title, Theme: "auto", CSRF: s.sign(r, ""), Path: r.URL.Path, Section: section(r.URL.Path), Data: data}
+	p := page{
+		CanProcess: s.processing != nil, WorkerEnabled: s.workerEnabled, Installed: s.installed,
+		ReadOnly: s.readOnly(), Direct: s.direct != nil, Simulated: s.simulated,
+		Name: name, HasInbox: s.inboxReader != nil,
+		Title: title, Theme: "auto", CSRF: s.sign(r, ""), Path: r.URL.Path, Section: section(r.URL.Path), Data: data,
+	}
 	if c, err := r.Cookie("theme"); err == nil && (c.Value == "dark" || c.Value == "light") {
 		p.Theme = c.Value
 	}
@@ -100,7 +110,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 			if target := r.URL.RequestURI(); validTarget(target, true) {
 				p.Return = target
 			}
-			p.Live = status == 200 && name != "reader" && (p.Path == "/" || p.Path == "/catalog" || p.Path == "/processing" || strings.HasPrefix(p.Path, "/articles/"))
+			p.Live = p.CanProcess && status == 200 && name != "reader" && (p.Path == "/processing" || !p.Direct && (p.Path == "/" || p.Path == "/catalog" || strings.HasPrefix(p.Path, "/articles/")))
 			p.Flash = s.flash(w, r)
 		}
 	}
@@ -137,6 +147,16 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		s.problem(w, r, 409, "Состояние изменилось. Обновите страницу.")
 	case store.IsBusy(err):
 		s.problem(w, r, 503, "Библиотека занята. Повторите попытку позже.")
+	case errors.Is(err, store.ErrBinding):
+		s.problem(w, r, 503, "Не совпадает идентификатор или версия библиотеки.")
+	case errors.Is(err, store.ErrDatabase):
+		s.problem(w, r, 503, "База данных недоступна.")
+	case errors.Is(err, store.ErrBucket):
+		s.problem(w, r, 503, "Хранилище файлов недоступно.")
+	case s.installed:
+		s.problem(w, r, 503, "Не удалось выполнить запрос к библиотеке.")
+	case s.store == nil:
+		s.problem(w, r, 503, "Не удалось прочитать тестовую библиотеку.")
 	default:
 		s.problem(w, r, 500, "Не удалось выполнить запрос.")
 	}

@@ -45,7 +45,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		script = "'none'"
 		w.Header().Set("X-DNS-Prefetch-Control", "off")
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; script-src "+script+"; connect-src "+script+"; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; script-src "+script+"; connect-src "+script+"; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
@@ -63,7 +63,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject("Внутренняя ошибка", 500)
 		}
 	}()
-	if r.Host != s.host || r.URL.Host != "" && r.URL.Host != s.host {
+	host := s.host
+	if r.Host != host || r.URL.Host != "" && r.URL.Host != host {
 		reject("Неверный адрес сервера", 400)
 		return
 	}
@@ -74,12 +75,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	origin, site := r.Header.Values("Origin"), r.Header.Values("Sec-Fetch-Site")
 	// Chromium sends Origin: null on native POSTs under Referrer-Policy: no-referrer.
 	nativeForm := r.Method == http.MethodPost && len(site) == 1 && site[0] == "same-origin" && len(origin) == 1 && origin[0] == "null"
-	if s.protection.Check(r) != nil || len(site) > 1 || len(origin) > 1 || len(origin) == 1 && origin[0] != "http://"+s.host && !nativeForm {
+	if s.protection.Check(r) != nil || len(site) > 1 || len(origin) > 1 || len(origin) == 1 && origin[0] != "http://"+r.Host && !nativeForm {
 		reject("Недопустимый источник запроса", http.StatusForbidden)
 		return
 	}
 	if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path || strings.ContainsRune(r.URL.Path, '\\') {
-		http.NotFound(w, r)
+		reject("Страница не найдена.", 404)
+		return
+	}
+	themeChange := r.Method == http.MethodPost && r.URL.Path == "/theme"
+	if s.readOnly() && r.Method != http.MethodGet && r.Method != http.MethodHead && !themeChange {
+		reject("Библиотека доступна только для чтения", http.StatusForbidden)
 		return
 	}
 	// Only the local, non-browser API uses a body other than a CSRF-protected form.
@@ -104,7 +110,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess.id == "" {
 		if r.Method == http.MethodPost {
-			http.Error(w, "Обновите страницу и повторите отправку формы.", http.StatusForbidden)
+			reject("Обновите страницу и повторите отправку формы.", http.StatusForbidden)
 			return
 		}
 		var id [32]byte
@@ -197,7 +203,7 @@ func (s *Server) parsePost(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if upload {
 		files := r.MultipartForm.File
-		if len(files) != 1 || len(files["file"]) != 1 || !onlyFields(r.PostForm, "csrf", "return", "snapshot_id") {
+		if len(files) != 1 || len(files["file"]) != 1 || !onlyFields(r.PostForm, "csrf", "return", "snapshot_id", "seq") {
 			s.fail(w, r, store.ErrInvalid)
 			return false
 		}

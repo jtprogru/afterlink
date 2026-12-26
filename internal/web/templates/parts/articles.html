@@ -1,0 +1,53 @@
+{{define "articleList"}}
+<div class="items catalog">
+  {{range .Data.Items}}
+    {{$card := withReturn (articleURL .ID) $.Return}}
+    {{$original := .Original}}
+    <article class="item" aria-labelledby="article-{{.ID}}">
+      <span class="tile t0">{{if .Manual}}{{template "icon" "upload"}}{{else if eq .Origin "inbox"}}{{template "icon" "rss"}}{{else}}{{template "icon" "file-text"}}{{end}}</span>
+      <div class="copy">
+        <h2><a class="title" id="article-{{.ID}}" href="{{$card}}">{{.Name}}</a></h2>
+        <div class="meta">
+          {{with .Author}}<span>{{.}}</span>{{end}}<span>{{.Adapter}}</span>
+          {{with .Date}}<span>{{.}}</span>{{end}}{{with .Topics}}<span>{{join . " · "}}</span>{{end}}
+        </div>
+        <p>{{if .Title}}№{{.Seq}} · {{end}}{{with .Types}}{{join . " · "}} · {{end}}{{if .MissingCopy}}Нет локальной копии{{else}}Сложность: {{complexity .Complexity}}{{end}}</p>
+        {{if not $.ReadOnly}}<div class="details hint">{{if eq .Origin "inbox"}}Выбрано из входящих{{else}}Вручную{{end}}</div>{{end}}
+        {{if $.Postgres}}{{template "feedOrigins" .Subscriptions}}
+        {{else}}{{range .Subscriptions}}<p class="hint">{{.Name}} · №{{.ID}}</p>{{end}}{{end}}
+      </div>
+      <div class="states">
+        {{if .MissingCopy}}
+          <span class="badge failed">Недоступна без копии</span>
+        {{else}}
+          {{with .Active}}<span class="badge {{.}}">{{index $.Data.States .}}</span>{{end}}
+          {{if or (not .Active) (ne .Status "waiting")}}<span class="badge {{.Status}}">{{index $.Data.States .Status}}</span>{{end}}
+          {{if .Manual}}<span class="badge manual">Из браузера</span>{{end}}
+          {{if .HasError}}<span class="badge failed">{{if and .Unavailable (not .Manual)}}Оригинал недоступен{{else if and $.Postgres .Active}}Предыдущая ошибка{{else}}Ошибка{{end}}</span>{{end}}
+        {{end}}
+      </div>
+      <div class="actions">
+        {{if $original}}<a class="btn extra" href="{{$original}}" target="_blank" rel="noopener noreferrer" data-tip="Открыть оригинал" aria-label="Открыть оригинал" aria-describedby="article-{{.ID}}">{{template "icon" "arrow-up-right"}}</a>{{end}}
+        {{if .Readable}}
+          <a class="btn read-link" id="read-{{.ID}}" href="{{withReturn (printf "%s/read" (articleURL .ID)) $.Return}}" data-tip="Читать" aria-label="Читать: {{.Name}}">{{template "icon" "book-open"}}</a>
+        {{else if and $.CanProcess (eq .Status "waiting") (not .HasError) (not .Active) (not .MissingCopy)}}
+          <form method="post" action="{{articleURL .ID}}/jobs">
+            {{template "csrf" $}}<input type="hidden" name="return" value="{{$.Return}}">
+            {{if $.Data.RequiresSeq}}<input type="hidden" name="seq" value="{{.Seq}}">{{end}}
+            <button type="submit" class="btn" name="mode" value="process" data-tip="Обработать" aria-label="Обработать: {{.Name}}">{{template "icon" "play"}}</button>
+          </form>
+        {{end}}
+        <details data-modal id="more-{{.ID}}">
+          <summary class="btn" data-tip="Ещё" aria-label="Ещё: {{.Name}}">{{template "icon" "ellipsis"}}</summary>
+          <div class="menu">
+            <a class="btn" href="{{$card}}">{{template "icon" "file-text"}} Карточка статьи</a>
+            {{with $original}}<a class="btn" href="{{.}}" target="_blank" rel="noopener noreferrer">{{template "icon" "arrow-up-right"}} Открыть оригинал</a>{{end}}
+            {{if .HTMLID}}<a class="btn" href="{{$card}}#history">{{template "icon" "history"}} История версий</a>{{end}}
+            {{if $.CanProcess}}<a class="btn" href="{{$card}}#processing-title">{{template "icon" "activity"}} Обработка статьи</a>{{end}}
+          </div>
+        </details>
+      </div>
+    </article>
+  {{end}}
+</div>
+{{end}}

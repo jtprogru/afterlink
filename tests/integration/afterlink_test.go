@@ -31,7 +31,7 @@ const (
 	mediumURL  = "https://medium.com/p/a1b2c3d4e5f6"
 	rssURL     = "https://habr.com/ru/rss/articles/?fl=ru"
 	atomURL    = "https://habr.com/en/atom"
-	blogsURL   = "https://news.example/rss"
+	blogsURL   = "https://news.example/path-marker/rss?user=query-marker"
 	mediumFeed = "https://medium.com/feed"
 	blog1      = "https://one.example/team/post"
 	blog2      = "https://two.example/team/post"
@@ -182,6 +182,9 @@ func (f *installation) discover(a store.Snapshot) {
 		f.post("/sources", url.Values{"name": {s.name}, "host": {s.host}, "home_url": {"https://" + s.host + s.prefix}, "path_prefix": {s.prefix}, "feed_url": {s.feed}, "interval_minutes": {"30"}})
 	}
 	f.expect(`SELECT count(*)=5 FROM feeds`)
+	if body := f.get("/sources", 200); strings.Contains(body, "path-marker") || strings.Contains(body, "query-marker") {
+		f.Fatal("адрес ленты отражён в списке")
+	}
 	check(f.T, feeds.PollDue(ctx, f.Store, f.client, io.Discard))
 	for _, id := range []int{3, 4} {
 		f.subscription(id, "enable")
@@ -231,7 +234,9 @@ func (f *installation) discover(a store.Snapshot) {
 	f.ms.Store(55000)
 	duplicate := issue()
 	duplicate.conditional = duplicate.etag
+	duplicate.body = strings.Replace(duplicate.body, "<link>"+bURL+"</link>", "<guid>replacement</guid><link>"+bURL+"</link>", 1)
 	f.poll(duplicate)
+	f.expect(`SELECT count(*)=2 AND count(DISTINCT feed_id)=2 FROM discovery_origins WHERE discovery_id=?`, b)
 	f.expect(`SELECT decision='skipped' AND article_id IS NULL FROM discoveries WHERE discovery_id=?`, b)
 	f.expect(`SELECT count(*)=1 AND max(seq)=1 FROM articles`)
 	f.expect(`SELECT count(*)=1 FROM jobs`)

@@ -78,7 +78,7 @@ func Parse(v url.Values) (Query, error) {
 			switch {
 			case key == "q" || slices.Contains(Facets, key):
 				value = strings.TrimSpace(value)
-			case slices.Contains(Flags, key):
+			case key == "missing" || slices.Contains(Flags, key):
 				if value != "1" {
 					return Query{}, store.ErrInvalid
 				}

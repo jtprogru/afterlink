@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"html"
@@ -55,7 +56,7 @@ func TestCatalogLinks(t *testing.T) {
 	get := func(path string, status int) string {
 		return coreResponse(t, s, coreRequest("GET", path, nil), status).Body.String()
 	}
-	for _, path := range []string{"/catalog?manual_html=0", "/catalog?site=other.test", "/catalog?year=0000", "/catalog?subscription_id=0", "/collection?collection=1", "/?another=1"} {
+	for _, path := range []string{"/catalog?missing=1", "/catalog?manual_html=0", "/catalog?site=other.test", "/catalog?year=0000", "/catalog?subscription_id=0", "/collection?collection=1", "/?another=1"} {
 		get(path, 422)
 	}
 	get("/catalog?page=2", 404)
@@ -81,6 +82,11 @@ func TestCatalogLinks(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, want := range []string{`href="https://habr.com/ru/articles/13/"`, `action="/articles/` + string(id) + `/jobs"`, `name="mode" value="process"`} {
+		if !strings.Contains(get("/catalog", 200), want) {
+			t.Errorf("нет действия каталога: %s", want)
+		}
 	}
 	path := "/catalog?size=10&author=" + url.QueryEscape("Анна") + "&topic=" + url.QueryEscape(topic) + "&page=3"
 	body := get(path, 200)
@@ -205,5 +211,73 @@ func TestCatalogCollectionAfterDamage(t *testing.T) {
 	}
 	if body := get("/catalog?attention=1", 200); !strings.Contains(body, `id="article-`+string(id)+`"`) || strings.Contains(body, `id="read-`) {
 		t.Fatal("damaged pair must be visible but unreadable")
+	}
+}
+
+type catalogReader struct {
+	Reader
+	snapshot store.Library
+}
+
+func (r *catalogReader) Library(context.Context) (store.Library, error) { return r.snapshot, nil }
+
+func TestCatalogMissingCopy(t *testing.T) {
+	_, db := coreServer(t)
+	r := &catalogReader{Reader: localReader{db}}
+	s, err := newServer(r, coreHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.intake, s.direct, s.installed = db, &directFeedSpy{}, true
+	s.catalogRoutes(s.mux)
+	get := func(path string, want ...string) string {
+		t.Helper()
+		body := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
+		for _, text := range want {
+			if !strings.Contains(body, text) {
+				t.Errorf("%s: нет %q", path, text)
+			}
+		}
+		return body
+	}
+	for _, path := range []string{"/catalog?missing=0", "/catalog?missing=1&missing=1"} {
+		coreResponse(t, s, coreRequest("GET", path, nil), 422)
+	}
+	r.snapshot.Subscriptions = []store.LibrarySubscription{{ID: 7, Name: "Лента"}}
+	for i := 11; i > 0; i-- {
+		r.snapshot.Articles = append(r.snapshot.Articles, store.LibraryRow{
+			Seq: int64(i), ID: source.ArticleID(fmt.Sprintf("%064x", i)), Adapter: "habr.com", Subscriptions: r.snapshot.Subscriptions,
+			Status: "waiting", MissingCopy: true, Unavailable: true, HasError: true,
+		})
+	}
+	for _, path := range []string{"/", "/catalog"} {
+		body := get(path, `id="count-total">0`, `id="count-errors">0`, `href="/catalog?missing=1">Недоступны без копии: 11`)
+		if strings.Contains(body, "пока нет статей") || strings.Contains(body, "Статья №") {
+			t.Errorf("%s: отложенные ссылки приняты за пустую библиотеку или попали в рабочую выборку", path)
+		}
+	}
+	get("/", `href="/catalog?unavailable=1">Все недоступные оригиналы: 11`)
+	const path = "/catalog?missing=1&page=2&size=10&subscription_id=7"
+	id := string(r.snapshot.Articles[10].ID)
+	body := get(path, "<h1>Недоступны без копии</h1>", `href="/catalog">Вернуться в каталог`, `type="hidden" name="missing" value="1"`,
+		`href="/catalog?size=10&amp;subscription_id=7#articles" aria-label="Снять: Недоступны без копии"`,
+		`href="/catalog?missing=1&amp;size=10&amp;status=errors&amp;subscription_id=7"`,
+		`href="/catalog?missing=1&amp;page=1&amp;size=10&amp;subscription_id=7#articles"`, withReturn("/articles/"+id, path),
+		"Показано 11–11 из 11", "Статья №1", "Недоступна без копии", "Нет локальной копии", `id="count-errors">11`, `id="count-waiting">11`)
+	if strings.Count(body, `name="missing"`) != 3 || strings.Contains(body, `class="badge waiting"`) || strings.Count(body, `class="badge `) != 1 {
+		t.Error("неверные формы фильтра и перехода по номеру или лишние плашки")
+	}
+	restored := &r.snapshot.Articles[10]
+	restored.MissingCopy, restored.Active = false, "queued"
+	get(path, "Показано 1–10 из 10", `page%3D1`)
+	get("/catalog", `id="article-`+id+`"`, `class="badge queued">В очереди`)
+	restored.Active, restored.HasError, restored.Manual = "", false, true
+	restored.Status, restored.HTMLID, restored.MDID = "saved", 1, 2
+	get("/catalog?status=errors&unavailable=1", "Найдено 10 из 11", `id="count-saved">1`, `id="count-errors">10`)
+	get("/catalog?unavailable=1", `id="article-`+id+`"`, `id="read-`+id+`"`, "Из браузера", "Недоступна без копии")
+	get("/catalog", `id="count-total">1`, `id="read-`+id+`"`)
+	body = get("/?suggestion="+id, "Локально: 1 из 1 (100%)", "Недоступны без копии: 10", "Все недоступные оригиналы: 11", `/articles/`+id)
+	if strings.Contains(body, `data-suggestion=`) || strings.Contains(get("/collection?collection="+id), "/articles/"+id) {
+		t.Fatal("статья с недоступным оригиналом попала в рекомендации")
 	}
 }

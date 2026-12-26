@@ -1,0 +1,108 @@
+#dashboard {
+  container-type: inline-size;
+}
+
+.dashboard-missing {
+  margin-block: calc(-.5 * var(--gap)) var(--gap);
+}
+
+.dashboard .section {
+  flex-wrap: wrap;
+}
+
+.recent h3 + .meta {
+  margin-block-start: 2px;
+}
+
+.recent .attention {
+  color: var(--red);
+}
+
+.recent .title:focus-visible {
+  white-space: normal;
+}
+
+.recent .read-link,
+.recent summary {
+  color: var(--muted);
+}
+
+.recent:has(> details[open] > .menu) {
+  flex-wrap: wrap;
+}
+
+.recent details[open]:has(> .menu) {
+  flex-basis: 100%;
+}
+
+.ranking .bar {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) repeat(2, minmax(4ch, max-content));
+  min-block-size: 35px;
+  font-size: .87rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bar a {
+  line-height: 1.8;
+}
+
+.bar a:not(:first-child) {
+  text-align: end;
+  font-weight: 600;
+}
+
+.bar a:last-child {
+  color: var(--green);
+}
+
+#years .bars {
+  max-block-size: 14rem;
+  overflow: auto;
+  padding-inline: 6px;
+  margin-inline: -6px;
+  scroll-padding-block: 6px;
+}
+
+.dashboard meter {
+  appearance: none;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: none;
+  --fill: light-dark(#df764c, #f59b73);
+}
+
+.archive meter {
+  --fill: var(--green);
+}
+
+.dashboard meter::-webkit-meter-bar {
+  border: none;
+  background: var(--hover);
+}
+
+.dashboard meter::-webkit-meter-optimum-value {
+  background: var(--fill);
+  border-radius: 10px;
+}
+
+.dashboard meter::-moz-meter-bar {
+  background: var(--fill);
+  border-radius: 10px;
+}
+
+@container (inline-size < 17rem) {
+  .ranking .bar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .bar meter {
+    display: none;
+  }
+
+  #metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

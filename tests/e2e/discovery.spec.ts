@@ -2,18 +2,28 @@ import { expect, fits, open, submit, test } from './fixtures';
 
 test('Источник: проверка области, включение без опроса, пауза и защита от устаревшей формы', async ({ page }) => {
   await open(page, '/sources');
+  await page.locator('#new-source summary').click();
   const form = page.locator('form[action="/sources"][method=post]');
   const host = 'technical-'.repeat(5) + 'blog.example';
   const name = 'Инфраструктура ' + 'Development'.repeat(12);
+  const feed = `https://${host}/path-marker/rss?lang=ru`;
   for (const [key, value] of Object.entries({ name, home_url: `https://${host}/team/`, host,
-    path_prefix: '/team//other/', question: 'Как проверяют свежесть?', feed_url: `https://${host}/rss?lang=ru` })) {
+    path_prefix: '/team//other/', question: 'Как проверяют свежесть?', feed_url: feed })) {
     const field = form.locator(`[name=${key}]`);
     await expect(field).toHaveAccessibleName(/.+/);
     await field.fill(value);
   }
   await submit(form.getByRole('button'), 422);
   await expect(form.locator('[name=name]')).toHaveValue(name);
+  const url = form.locator('[name=feed_url]');
+  await expect(url).toHaveValue('');
+  await expect(url).toHaveAttribute('autocomplete', 'off');
+  await expect(page.getByRole('alert')).toContainText('заново');
   await form.locator('[name=path_prefix]').fill('/team/');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(url).toBeFocused();
+  await url.fill(feed);
   await submit(form.getByRole('button'));
   await expect(page.locator('main')).toContainText(name);
   await expect(page.locator('main')).toContainText(host);
@@ -22,13 +32,36 @@ test('Источник: проверка области, включение бе
   await open(stale, '/sources');
   const enable = page.getByRole('button', { name: 'Включить', exact: true });
   await submit(enable);
-  await expect(page.locator('article h3')).toContainText('Ожидает первой проверки');
-  await expect(page.locator('main')).not.toContainText('lang=ru');
+  await expect(page.locator('article h3.badge')).toContainText('Ожидает первой проверки');
+  await expect(page.locator('main')).not.toContainText(/lang=ru|path-marker/);
   await submit(stale.getByRole('button', { name: 'Включить', exact: true }), 409);
   await expect(stale.getByRole('alert')).toBeVisible();
   await stale.close();
   await submit(page.getByRole('button', { name: 'Пауза' }));
   await expect(enable).toBeVisible();
+  await page.getByRole('button', { name: /Проверка и интервал/ }).click();
+  await page.locator('summary').filter({ hasText: 'Отсоединить подписку' }).click();
+  await submit(page.getByRole('button', { name: 'Отсоединить', exact: true }));
+  await expect(page.locator('article')).toContainText('Только ручной поиск');
+  await expect(page.locator('article a[href^="/inbox?"]')).toHaveCount(0);
+  const archive = page.getByRole('link', { name: /Архив 1/ });
+  await archive.press('Enter');
+  await expect(archive).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('article h3.badge')).toContainText('В архиве');
+  await expect(page.locator('article')).toContainText(name);
+  await expect(enable).toHaveCount(0);
+  await fits(page);
+  await page.locator('#question').fill('другое');
+  await page.locator('#question').press('Enter');
+  await expect(page.locator('.empty')).toContainText('В архиве ничего не найдено');
+  await page.getByRole('link', { name: 'Сбросить' }).click();
+  await expect(archive).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('button', { name: 'Подключить ленту' }).click();
+  const attach = page.locator('form[action$="/subscriptions"]');
+  await attach.locator('[name=feed_url]').fill(feed);
+  await submit(attach.getByRole('button'));
+  await expect(enable).toBeVisible();
+  await expect(page.getByRole('link', { name: /Архив 0/ })).toBeVisible();
   await open(page, '/inbox');
   await expect(page.locator('form[action$="/save"]')).toHaveCount(0);
   await expect(page.locator('[data-live]')).toHaveCount(0);
@@ -56,18 +89,18 @@ test.describe('Доставка и локальный поиск', () => {
     await expect(page.locator('#article')).toContainText('Ожидает');
     await expect(page.locator('#article')).not.toContainText('В очереди');
     await page.getByRole('link', { name: 'К найденным статьям' }).click();
-    await expect(page.locator('[name=q]')).toHaveValue('31');
+    await expect(page.locator('main [name=q]')).toHaveValue('31');
     await expect(page.locator('[name=subscription_id]')).toHaveValue('1');
     await open(page, '/catalog?subscription_id=1');
-    await expect(page.locator('tbody tr')).toHaveCount(2);
-    await expect(page.locator('tbody')).toContainText('Статья 31');
-    await expect(page.locator('tbody')).not.toContainText('Статья 32');
+    await expect(page.locator('.catalog .item')).toHaveCount(2);
+    await expect(page.locator('.catalog')).toContainText('Статья 31');
+    await expect(page.locator('.catalog')).not.toContainText('Статья 32');
   });
 
   test('Фраза, технические литералы и возврат со второй страницы поиска', async ({ app, page }) => {
     app.run('search', 'rebuild');
     await open(page, '/search?q=%22abc', 422);
-    await expect(page.locator('[name=q]')).toHaveValue('"abc');
+    await expect(page.locator('#q')).toHaveValue('"abc');
     for (const term of ['CI/CD', 'error_budget']) {
       await open(page, '/search?q=' + encodeURIComponent(term));
       await expect(page.locator('article')).toHaveCount(1);
@@ -92,7 +125,7 @@ test.describe('Доставка и локальный поиск', () => {
     await page.getByRole('link', { name: 'К карточке статьи' }).click();
     await page.getByRole('link', { name: 'К результатам поиска' }).click();
     expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(Object.fromEntries(pageTwo.searchParams));
-    await expect(page.locator('[name=q]')).toHaveValue(query);
+    await expect(page.locator('#q')).toHaveValue(query);
     await expect(page.locator('article')).toHaveCount(1);
     await expect(page.locator('[data-live]')).toHaveCount(0);
     await open(page, '/search?q=' + encodeURIComponent(query) + '&subscription_id=1');

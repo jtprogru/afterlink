@@ -1,30 +1,51 @@
-{{define "downloadIcon"}}{{template "icon" "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"}}{{end}}
+{{define "readingSize"}}
+  <fieldset class="views">
+    <legend class="sr">Размер текста</legend>
+    <label for="text-small" title="Мелкий шрифт">
+      <input id="text-small" type="radio" name="text-size" value="small" aria-label="Мелкий шрифт">
+      {{template "icon" "a-arrow-down"}}
+    </label>
+    <label for="text-normal" title="Обычный шрифт">
+      <input id="text-normal" type="radio" name="text-size" value="normal" aria-label="Обычный шрифт" checked>
+      {{template "icon" "type"}}
+    </label>
+    <label for="text-large" title="Крупный шрифт">
+      <input id="text-large" type="radio" name="text-size" value="large" aria-label="Крупный шрифт">
+      {{template "icon" "a-arrow-up"}}
+    </label>
+  </fieldset>
+{{end}}
+
 {{define "content"}}
 {{with .Data}}
-  <div class="heading">
-    <a id="back" href="{{.CardURL}}">← К карточке статьи</a>
-    <a href="{{.CardURL}}#history">К истории версий</a>
-  </div>
-  <article>
+  <article class="reading panel">
+    <div class="row">
+      <a id="back" class="btn back" href="{{.CardURL}}">{{template "icon" "arrow-left"}} К карточке статьи</a>
+      <div class="grow"></div>
+      {{template "readingSize"}}
+      <a class="btn" href="{{.CardURL}}#history" title="К истории версий" aria-label="К истории версий">{{template "icon" "history"}}</a>
+    </div>
     <h1>{{$.Title}}</h1>
-    <div class="metadata row">
-      <span class="badge saved">Локальная копия</span>
-      <span>Версия №{{.ID}} · {{date .CreatedAt}}</span>
+    <div class="meta">
       {{with .Meta.Author}}<span>{{.}}</span>{{end}}
-      {{with .Meta.PublishedAt}}<time datetime="{{.}}">{{.}}</time>{{end}}
       {{with .Meta.Hubs}}<span>{{join . " · "}}</span>{{end}}
+      {{with .Meta.PublishedAt}}<span><time datetime="{{.}}">{{.}}</time></span>{{end}}
       <span>Сложность: {{complexity .Meta.Complexity}}</span>
       {{with .Meta.Labels}}<span>{{join . " · "}}</span>{{end}}
+      <span>Локальная копия</span>
+      <span>Версия №{{.ID}} · {{date .CreatedAt}}</span>
     </div>
-    <div class="panel reader">
-      <div class="prose">{{.Content}}</div>
-      <footer class="row">
-        <a class="button secondary" href="{{.Prefix}}/files/html" download>{{template "downloadIcon"}} Скачать HTML</a>
-        {{if .MD.ID}}<a class="button secondary" href="{{.Prefix}}/files/md" download>{{template "downloadIcon"}} Скачать Markdown</a>{{end}}
-        <a href="{{.Original}}" target="_blank" rel="noopener noreferrer">Оригинал ↗</a>
-        <small>Вне Afterlink скачанные файлы могут обращаться в сеть.</small>
-      </footer>
-    </div>
+    <hr>
+    <div class="prose">{{.Content}}</div>
+    <hr>
+    <footer>
+      <div class="row">
+        <a class="btn" href="{{.Prefix}}/files/html" download>{{template "icon" "file-code"}} Скачать HTML</a>
+        {{if .MD.ID}}<a class="btn" href="{{.Prefix}}/files/md" download>{{template "icon" "file-down"}} Скачать Markdown</a>{{end}}
+        <a class="btn outline" href="{{.Original}}" target="_blank" rel="noopener noreferrer">{{template "icon" "arrow-up-right"}} Оригинал</a>
+      </div>
+      <p class="hint">Вне Afterlink скачанные файлы могут обращаться в сеть.</p>
+    </footer>
   </article>
 {{end}}
 {{end}}

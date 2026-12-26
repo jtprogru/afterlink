@@ -131,7 +131,7 @@ func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 		apiJSON(w, 422, report)
 		return
 	}
-	saved, err := s.store.AddArticles(r.Context(), addresses, s.now().UnixMilli())
+	saved, err := s.intake.AddArticles(r.Context(), addresses, s.now().UnixMilli())
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		apiError(w, 409, "Конфликт данных статьи")

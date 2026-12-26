@@ -14,7 +14,6 @@ func (s *Server) catalogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", s.dashboard)
 	mux.HandleFunc("GET /catalog", s.catalog)
 	mux.HandleFunc("GET /collection", s.collection)
-	mux.HandleFunc("POST /articles", s.addArticle)
 }
 
 func (s *Server) addArticle(w http.ResponseWriter, r *http.Request) {
@@ -24,26 +23,25 @@ func (s *Server) addArticle(w http.ResponseWriter, r *http.Request) {
 		s.renderDashboard(w, r, 422, raw)
 		return
 	}
-	id, inserted, err := s.store.AddArticle(r.Context(), addr, s.now().UnixMilli())
+	saved, err := s.intake.AddArticles(r.Context(), []source.Address{addr}, s.now().UnixMilli())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	flash := ""
-	if !inserted {
+	if !saved[0].Inserted {
 		flash = "Уже в библиотеке"
 	}
-	s.redirect(w, r, "/articles/"+string(id), flash)
+	s.redirect(w, r, "/articles/"+string(saved[0].ID), flash)
 }
 
 type libraryHeader struct {
-	Domains   []string
 	Heartbeat *int64
 	Online    bool
 }
 
 func newLibraryHeader(l store.Library, now time.Time) libraryHeader {
-	h := libraryHeader{Domains: source.Domains()}
+	var h libraryHeader
 	if l.Heartbeat.Valid {
 		h.Heartbeat = &l.Heartbeat.Int64
 		h.Online = *h.Heartbeat > now.Add(-30*time.Second).UnixMilli()
@@ -53,9 +51,9 @@ func newLibraryHeader(l store.Library, now time.Time) libraryHeader {
 
 type dashboardData struct {
 	libraryHeader
+	catalog.Library
 	Input         string
 	Invalid       bool
-	Counts        map[string]int
 	Percent       int
 	Groups        map[string][]catalog.Group
 	Peak          map[string]int
@@ -74,17 +72,17 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, status int, input string) {
-	snapshot, err := s.store.Library(r.Context())
+	snapshot, err := s.reader.Library(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	l := catalog.New(snapshot.Articles)
+	l := catalog.New(snapshot.Articles, catalog.Query{}, s.store == nil)
 	q := r.URL.Query()
 	now := s.now()
 	old := l.Older(now, source.ArticleID(q.Get("older")))
 	d := dashboardData{libraryHeader: newLibraryHeader(snapshot, now), Input: input, Invalid: status == 422,
-		Counts: l.Counts, Groups: l.Groups, Peak: make(map[string]int), Recent: l.Articles[:min(3, len(l.Articles))], Older: old[:min(3, len(old))],
+		Library: l, Peak: make(map[string]int), Recent: l.Articles[:min(3, len(l.Articles))], Older: old[:min(3, len(old))],
 		Suggestion: l.Suggest(source.ArticleID(q.Get("suggestion")), source.ArticleID(q.Get("another"))), CanChange: len(l.Candidates) > 1}
 	if len(old) > 3 {
 		d.NextOld = old[3].ID
@@ -92,11 +90,10 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, status 
 	if total := l.Counts["total"]; total > 0 {
 		d.Percent = (100*l.Counts["readable"] + total/2) / total
 	}
-	for key, limit := range map[string]int{"author": 5, "topic": 8, "label": 8} {
-		d.Groups[key] = d.Groups[key][:min(limit, len(d.Groups[key]))]
-	}
-	for _, key := range []string{"topic", "year"} {
-		for _, group := range d.Groups[key] {
+	topics := l.GroupBy("topic")
+	d.Groups = map[string][]catalog.Group{"topic": topics[:min(8, len(topics))], "year": l.GroupBy("year")}
+	for key, groups := range d.Groups {
+		for _, group := range groups {
 			d.Peak[key] = max(d.Peak[key], group.Total)
 		}
 	}
@@ -109,12 +106,12 @@ func (s *Server) collection(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	snapshot, err := s.store.Library(r.Context())
+	snapshot, err := s.reader.Library(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	items := c.Pick(catalog.New(snapshot.Articles).Candidates)
+	items := c.Pick(catalog.New(snapshot.Articles, catalog.Query{}, s.store == nil).Candidates)
 	// A theme change or a return from a card must replay this draw, not the original seed.
 	if len(items) > 0 {
 		ids := make([]string, len(items))
@@ -123,5 +120,5 @@ func (s *Server) collection(w http.ResponseWriter, r *http.Request) {
 		}
 		r.URL.RawQuery = "collection=" + strings.Join(ids, ",")
 	}
-	s.render(w, r, 200, "collection", "Подборка", items)
+	s.render(w, r, 200, "collection", "Подборка", catalogPage{Result: catalog.Result{Items: items}, States: catalogStates})
 }

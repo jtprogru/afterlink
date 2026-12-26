@@ -1,0 +1,238 @@
+{{define "feed-context"}}
+  {{template "csrf" .}}
+  {{with or .Return .Back}}<input type="hidden" name="return" value="{{.}}">{{end}}
+{{end}}
+{{define "feed-address"}}
+  <label class="field" for="url-{{.ID}}">Адрес RSS или Atom (HTTPS)<input id="url-{{.ID}}" type="url" name="feed_url" maxlength="8192" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="address-hint"></label>
+{{end}}
+{{define "feed-settings"}}
+  <label class="field" for="name-{{.ID}}">Название (необязательно)<input id="name-{{.ID}}" name="name" value="{{.Name}}" maxlength="512"></label>
+  <label class="field" for="minutes-{{.ID}}">Интервал, мин<input id="minutes-{{.ID}}" type="number" name="interval_minutes" min="5" max="1440" value="{{.IntervalMinutes}}" required></label>
+{{end}}
+{{define "feed-form"}}
+{{with .Data}}
+<div class="feed-fields">
+  <h2 id="feed-form">{{if eq .Action "edit"}}Изменить подписку №{{.Form.ID}}{{else if eq .Action "restore"}}Восстановить подписку №{{.Form.ID}}{{else}}Новая подписка{{end}}</h2>
+  {{with .Problem}}<p class="error" role="alert" tabindex="-1" autofocus>{{.}}</p>{{end}}
+  {{if .Candidates}}<p id="found-hint">Проверьте адрес перед добавлением. Издатель может включать в ленту статьи из других разделов. Подписка ещё не создана.</p>{{end}}
+  <form class="feed-fields" action="{{if .Problem}}{{$.Path}}{{else}}/sources{{end}}" method="post" aria-labelledby="feed-form">
+    {{template "feed-context" $}}
+    {{with .Form.Revision}}<input type="hidden" name="revision" value="{{.}}">{{end}}
+    {{if .Candidates}}
+      <fieldset class="feed-options" aria-describedby="address-hint found-hint">
+        <legend>{{if eq (len .Candidates) 1}}Найденная лента{{else}}Выберите ленту{{end}}</legend>
+        {{range $i, $url := .Candidates}}
+          <div class="check"><input id="url-{{$i}}" type="radio" name="feed_url" required value="{{$url}}" {{if eq (len $.Data.Candidates) 1}}checked{{end}}><label for="url-{{$i}}">{{$url}}</label></div>
+        {{end}}
+      </fieldset>
+    {{else if ne .Action "edit"}}{{template "feed-address" .Form}}{{end}}
+    {{if ne .Action "edit"}}<p id="address-hint" class="hint">Полный адрес хранится в базе до отписки и может остаться в резервных копиях. В списке виден только хост.{{if $.Installed}} Проверка ленты обращается к издателю.{{end}}</p>{{end}}
+    {{if ne .Action "restore"}}{{template "feed-settings" .Form}}{{end}}
+    {{if eq .Action "edit"}}<button class="btn primary" type="submit">{{template "icon" "check"}}Сохранить</button>
+    {{else if eq .Action "restore"}}<button class="btn primary" type="submit">{{template "icon" "link"}}Восстановить</button>
+    {{else}}
+      <p class="hint" id="start-hint">«Добавить и проверить» включит подписку и запросит ленту. Ссылки из текущего выпуска появятся в «Найдено». Сами статьи не скачиваются.</p>
+      <footer class="row">
+        <button class="btn primary" type="submit" name="start" value="1" aria-describedby="start-hint">{{template "icon" "rss"}}Добавить и проверить</button>
+        <button class="btn outline" type="submit">{{template "icon" "pause"}}Добавить на паузе</button>
+      </footer>
+    {{end}}
+  </form>
+</div>
+{{end}}{{end}}
+{{define "blog-form"}}
+<div class="feed-fields">
+  <h2 id="blog-form">Поиск ленты по адресу блога</h2>
+  {{with .Data.BlogProblem}}<p class="error" id="blog-error" role="alert" tabindex="-1" autofocus>{{.}}</p>{{end}}
+  <form class="feed-fields" action="/sources/discover" method="post" aria-labelledby="blog-form">
+    {{template "feed-context" .}}
+    <label class="field" for="blog-url">Адрес блога (HTTPS)<input id="blog-url" type="url" name="blog_url" maxlength="8192" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="blog-hint{{if .Data.BlogProblem}} blog-error{{end}}"{{if .Data.BlogProblem}} aria-invalid="true"{{end}}></label>
+    <p id="blog-hint" class="hint">Укажите публичную страницу без параметров, например https://example.org/blog или https://example.org/blog/*. Поиск запросит только эту страницу без <code>/*</code>. Подписка не создаётся.</p>
+    <button class="btn primary" type="submit">{{template "icon" "search"}}Найти ленту</button>
+  </form>
+</div>
+{{end}}
+{{define "feed-state"}}{{if .URLMask}}Опрос невозможен{{else if eq .State "priming"}}Ожидает первой проверки{{else if eq .State "active"}}Включена{{else if eq .State "paused"}}На паузе{{else}}В архиве{{end}}{{end}}
+{{define "feed-about"}}
+  <div class="feed-pop" popover id="about-{{.ID}}" aria-labelledby="title-{{.ID}}">
+    <div class="feed-fields">
+      <h3>{{or .Name .Host}} · №{{.ID}}</h3>
+      <dl>
+        <dt>Состояние</dt><dd>{{template "feed-state" .}}</dd>
+        <dt>Хост</dt><dd>{{.Host}}</dd>
+        {{with .Format}}<dt>Формат</dt><dd>{{.}}</dd>{{end}}
+        <dt>Интервал</dt><dd>Каждые {{.IntervalMinutes}} мин</dd>
+        <dt>Последний успех:</dt><dd>{{if .LastSuccessAt}}{{date .LastSuccessAt}}{{else}}не было{{end}}</dd>
+        {{with .EnabledAt}}<dt>Включение:</dt><dd>{{date .}}</dd>{{end}}
+        {{with .BaselineAt}}<dt>Первый выпуск:</dt><dd>{{date .}}</dd>{{end}}
+        {{if and (ne .State "retired") (ne .State "paused") (not .URLMask)}}
+          {{with .NextPollAt}}<dt>Плановый срок:</dt><dd>{{date .}}</dd>{{end}}
+        {{end}}
+      </dl>
+      {{if and (ne .State "retired") (ne .State "paused") (not .URLMask)}}<div id="pause-hint-{{.ID}}" class="hint">На паузе лента не опрашивается.</div>{{end}}
+    </div>
+  </div>
+{{end}}
+{{define "content"}}
+{{with .Data}}
+<header class="heading">
+  <h1>{{$.Title}}</h1>
+  <div class="row feed-commands">
+    <a class="btn" href="/inbox">{{template "icon" "inbox"}}Найдено</a>
+    {{if not (or .Problem (eq .Action "discover") (eq .State "retired"))}}
+      <details data-modal id="find-feed"><summary class="btn outline">{{template "icon" "search"}}Найти ленту</summary>{{template "blog-form" $}}</details>
+      <details data-modal id="new-feed"><summary class="btn primary">{{template "icon" "plus"}}Подписка</summary>{{template "feed-form" $}}</details>
+    {{end}}
+  </div>
+</header>
+{{if or .Problem (eq .Action "discover")}}
+<div class="stack">
+  {{if .BlogProblem}}<section class="panel padded">{{template "blog-form" $}}</section>{{end}}
+  <section class="panel padded">{{template "feed-form" $}}</section>
+  <a class="btn back" href="{{or $.Back "/sources"}}">{{template "icon" "arrow-left"}}К подпискам</a>
+</div>
+{{else}}
+{{template "subscription-list-header" $}}
+<div class="listing feed-list">
+{{template "subscription-search" $}}
+{{if .Feeds}}<div class="items">{{end}}
+{{range .Feeds}}
+<article class="item" id="feed-{{.ID}}" aria-labelledby="title-{{.ID}}">
+  <span class="tile t1">{{if eq .State "retired"}}{{template "icon" "archive"}}{{else}}{{template "icon" "rss"}}{{end}}</span>
+  <div class="copy">
+    <h2 id="title-{{.ID}}"><button type="button" class="title clickable" popovertarget="about-{{.ID}}">{{template "icon" "info"}}{{or .Name .Host}} · №{{.ID}}</button></h2>
+    <div class="meta">
+      {{if .Name}}<span>{{.Host}}</span>{{end}}{{with .Format}}<span>{{.}}</span>{{end}}<span>Каждые {{.IntervalMinutes}} мин</span>
+      <span>Последняя попытка: {{if .LastAttemptAt}}{{date .LastAttemptAt}}{{else}}не было{{end}}</span>
+    </div>
+    {{if .URLMask}}
+      <div class="error" role="alert">Вместо ленты указан адрес раздела с <code>/*</code>. Опрос остановлен. Найдите RSS или Atom через «Найти ленту» и замените адрес ниже.{{with .Error}} Последний ответ: {{.}}.{{end}}</div>
+    {{else if ne .State "retired"}}
+      {{with .Summary}}<p>{{.}}</p>{{end}}
+      {{if and (ne .State "paused") (gt .LeaseUntil $.Data.Now)}}<p>Идёт проверка. Срок аренды до {{date .LeaseUntil}}</p>{{end}}
+      {{if gt .RetryAt $.Data.Now}}<p>Повтор не раньше {{date .RetryAt}}{{if .Attempts}} · Попыток в серии: {{.Attempts}}{{end}}</p>{{end}}
+      {{if gt .LimitedUntil $.Data.Now}}<p>HTTP 429: общая пауза до {{date .LimitedUntil}}</p>{{end}}
+      {{if or .Error .BlockedReason}}<div class="error" role="alert">{{or .Error .BlockedReason}} · Ошибок подряд: {{.ErrorCount}}</div>{{end}}
+      {{if eq .State "priming"}}<p>После первой успешной проверки ссылки из текущего выпуска появятся в «Найдено».</p>{{end}}
+      {{if eq .State "paused"}}
+        <p id="boundary-{{.ID}}" class="hint">{{if $.Installed}}После включения обработчик запросит ленту при ближайшем обходе. Чтобы не ждать, нажмите «Проверить сейчас».{{else}}После включения нажмите «Проверить сейчас».{{end}} В «Найдено» попадут ещё не встречавшиеся ссылки из текущего выпуска, независимо от даты.</p>
+      {{end}}
+    {{end}}
+  </div>
+  {{if eq .State "retired"}}<span class="badge">В архиве</span>
+  {{else}}<span class="badge {{if or .URLMask .BlockedReason}}red{{else if eq .State "active"}}green{{else}}amber{{end}}">{{if and .BlockedReason (not .URLMask)}}Блокировка{{else}}{{template "feed-state" .}}{{end}}</span>{{end}}
+  <div class="actions">
+    {{if and (ne .State "retired") (not .URLMask)}}
+      {{if .BlockedReason}}
+        <button class="btn" type="button" popovertarget="unblock-feed-{{.ID}}" aria-label="Снять блокировку" data-tip="Снять блокировку">{{template "icon" "lock-open"}}</button>
+      {{else if ne .State "paused"}}
+        <button class="btn extra" type="button" popovertarget="poll-feed-{{.ID}}" aria-label="Проверить сейчас" data-tip="Проверить сейчас">{{template "icon" "refresh-cw"}}</button>
+      {{end}}
+    {{end}}
+    <button class="btn{{if not .URLMask}} extra{{end}}" type="button" popovertarget="edit-feed-{{.ID}}" aria-label="Изменить" data-tip="Изменить">{{template "icon" "pencil"}}</button>
+    <a class="btn" href="/inbox?subscription_id={{.ID}}&amp;state=all" aria-label="Найдено" data-tip="Показать находки" aria-describedby="title-{{.ID}}">{{template "icon" "inbox"}}</a>
+    {{if eq .State "retired"}}
+      <button class="btn" type="button" popovertarget="restore-feed-{{.ID}}" aria-label="Восстановить" data-tip="Восстановить">{{template "icon" "link"}}</button>
+    {{else if not .URLMask}}
+      {{if eq .State "paused"}}
+        <form action="/feeds/{{.ID}}/enable" method="post" aria-label="Включить подписку №{{.ID}}">
+          {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+          <button class="btn" type="submit" aria-label="Включить" data-tip="Включить" aria-describedby="boundary-{{.ID}}">{{template "icon" "play"}}</button>
+        </form>
+      {{else}}
+        <form action="/feeds/{{.ID}}/pause" method="post" aria-label="Приостановить подписку №{{.ID}}">
+          {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+          <button class="btn" type="submit" aria-label="Пауза" data-tip="Пауза" aria-describedby="pause-hint-{{.ID}}">{{template "icon" "pause"}}</button>
+        </form>
+      {{end}}
+    {{end}}
+    {{if not .URLMask}}<button class="btn" type="button" popovertarget="more-feed-{{.ID}}" aria-label="Ещё" data-tip="Ещё">{{template "icon" "ellipsis"}}</button>{{end}}
+  </div>
+  {{template "feed-about" .}}
+  {{if eq .State "retired"}}
+    <div class="feed-pop" popover id="restore-feed-{{.ID}}">
+      <form class="feed-fields" action="/feeds/{{.ID}}/restore" method="post" aria-label="Восстановить подписку №{{.ID}}">
+        <h3>Восстановить подписку №{{.ID}}</h3>
+        <div class="hint">Название и интервал можно изменить без восстановления. Чтобы вернуть подписку на паузу, введите прежний адрес ленты.</div>
+        {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+        {{template "feed-address" .}}<button class="btn primary" type="submit">{{template "icon" "link"}}Восстановить</button>
+      </form>
+    </div>
+  {{else if not .URLMask}}
+    {{if .BlockedReason}}
+      <div class="feed-pop" popover id="unblock-feed-{{.ID}}">
+        <form class="feed-fields" action="/feeds/{{.ID}}/unblock" method="post" aria-label="Разблокировать подписку №{{.ID}}">
+          <h3>Разблокировать подписку №{{.ID}}</h3>
+          <div>Проверки заблокированы. Проверьте адрес и доступ у издателя. Для нового адреса добавьте отдельную подписку.</div>
+          {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+          <label class="check" for="unblock-{{.ID}}"><input id="unblock-{{.ID}}" type="checkbox" name="confirm" value="1" required> Настройки проверены</label>
+          <button class="btn primary" type="submit">{{template "icon" "lock-open"}}Снять блокировку</button>
+        </form>
+      </div>
+    {{else if ne .State "paused"}}
+      <div class="feed-pop" popover id="poll-feed-{{.ID}}">
+        <form class="feed-fields" action="/feeds/{{.ID}}/poll" method="post" aria-label="Проверить подписку №{{.ID}}">
+          <h3>Проверить подписку №{{.ID}}</h3>
+          {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+          <label class="check" for="poll-{{.ID}}"><input id="poll-{{.ID}}" type="checkbox" name="confirm" value="1" required> Подтверждаю запрос ленты</label>
+          <button class="btn primary" type="submit">{{template "icon" "refresh-cw"}}Проверить сейчас</button>
+        </form>
+      </div>
+    {{end}}
+  {{end}}
+  <div class="feed-pop" popover id="edit-feed-{{.ID}}">
+    <form class="feed-fields" action="/feeds/{{.ID}}/edit" method="post" aria-label="Изменить подписку №{{.ID}}">
+      <h3>Изменить подписку №{{.ID}}</h3>
+      {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+      {{template "feed-settings" .}}<button class="btn primary" type="submit">{{template "icon" "check"}}Сохранить</button>
+    </form>
+  </div>
+  <div {{if .URLMask}}class="feed-fix"{{else}}class="feed-pop" popover{{end}} id="more-feed-{{.ID}}" aria-labelledby="title-{{.ID}}">
+    {{if not .URLMask}}<h3>{{or .Name .Host}} · №{{.ID}}</h3>{{end}}
+    <div class="menu">
+      {{if not .URLMask}}
+        <button class="btn" type="button" popovertarget="about-{{.ID}}">{{template "icon" "info"}}Подробности</button>
+        <button class="btn" type="button" popovertarget="edit-feed-{{.ID}}">{{template "icon" "pencil"}}Изменить</button>
+        {{if and (ne .State "retired") (ne .State "paused") (not .BlockedReason)}}
+          <button class="btn" type="button" popovertarget="poll-feed-{{.ID}}">{{template "icon" "refresh-cw"}}Проверить сейчас</button>
+        {{end}}
+      {{end}}
+      {{if and (eq .State "active") (not .URLMask) (not .BlockedReason)}}
+        <details>
+          <summary class="btn">{{template "icon" "download"}}Импортировать текущий выпуск</summary>
+          <form class="feed-fields" action="/feeds/{{.ID}}/import" method="post" aria-label="Импорт текущего выпуска подписки №{{.ID}}">
+            {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+            <div id="import-hint-{{.ID}}" class="hint">В «Найдено» попадут и ранее пропущенные при первом опросе ссылки. Дублей не будет, решения и отметки сохранятся. Ссылки на удалённые статьи могут появиться снова.</div>
+            <label class="check"><input type="checkbox" name="confirm" value="1" required> Запросить весь текущий выпуск</label>
+            <button class="btn primary" type="submit" aria-describedby="import-hint-{{.ID}}">{{template "icon" "download"}}Импортировать текущий выпуск</button>
+          </form>
+        </details>
+      {{end}}
+      {{if ne .State "retired"}}
+        <details{{if .URLMask}} open{{end}}>
+          <summary class="btn">{{template "icon" "replace"}}Заменить адрес</summary>
+          <form class="feed-fields" action="/feeds/{{.ID}}/replace" method="post" aria-label="Заменить адрес подписки №{{.ID}}" aria-describedby="replace-hint-{{.ID}}">
+            {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+            <label class="field" for="replace-{{.ID}}">Новый адрес RSS или Atom (HTTPS)<input id="replace-{{.ID}}" name="feed_url" type="url" required maxlength="8192" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+            <div id="replace-hint-{{.ID}}" class="warning">{{template "icon" "triangle-alert"}}<span>Текущий адрес скрыт. Новый адрес получит отдельную подписку на паузе с тем же названием и интервалом. Если вы уже отписывались от этой ленты, восстановится её подписка на паузе со своими настройками.</span></div>
+            <label class="check"><input type="checkbox" name="confirm" value="1" required> Отписаться от №{{.ID}} с сохранением истории и добавить или восстановить указанную ленту</label>
+            <button class="btn primary" type="submit">{{template "icon" "link"}}Заменить адрес</button>
+          </form>
+        </details>
+        <details>
+          <summary class="btn danger">{{template "icon" "unlink"}}Отписаться</summary>
+          <form class="feed-fields" action="/feeds/{{.ID}}/retire" method="post" aria-label="Отписаться от ленты №{{.ID}}">
+            {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
+            <div id="retire-hint-{{.ID}}" class="warning">{{template "icon" "triangle-alert"}}<span>Подписка перейдёт в архив вместе с историей находок. Адрес удалится из базы. Ссылка у издателя продолжит действовать.</span></div>
+            <button type="submit" class="btn destructive" aria-describedby="retire-hint-{{.ID}}">{{template "icon" "unlink"}}Отписаться</button>
+          </form>
+        </details>
+      {{end}}
+    </div>
+  </div>
+</article>
+{{else}}{{template "subscription-empty" $}}{{end}}
+{{if .Feeds}}</div>{{end}}
+{{if ne .State "retired"}}<p class="hint feed-note">{{if $.Installed}}В Docker отдельный обработчик при запуске и раз в минуту проверяет сроки. Он запрашивает только включённые ленты, для которых пришло время проверки.{{else}}Интервал задаёт срок следующей проверки. На этом стенде автоматического опроса нет.{{end}} Ручная проверка не отменяет ограничения HTTP и сроки повторов.</p>{{end}}
+</div>
+{{end}}{{end}}{{end}}

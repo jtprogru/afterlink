@@ -1,0 +1,49 @@
+{{define "subscription-list-header"}}
+{{with .Data}}
+{{$archive := eq .State "retired"}}
+<nav class="tabs" aria-label="Списки подписок">
+  <a href="/sources" {{if not $archive}}aria-current="page"{{end}}>{{if $.Direct}}{{template "icon" "rss"}}Текущие{{else}}{{template "icon" "globe"}}Все источники{{end}}</a>
+  <a href="/sources?state=retired" {{if $archive}}aria-current="page"{{end}}>{{template "icon" "archive"}}Архив <span>{{.Archived}}</span></a>
+</nav>
+{{if $archive}}
+  {{if $.Direct}}<p class="lead" id="address-hint">Эти ленты больше не проверяются. История находок сохранена. Для восстановления нужен прежний адрес ленты.</p>
+  {{else}}<p class="lead">Здесь только отсоединённые подписки. Чтобы вернуть подписку, нажмите «Подключить ленту» и введите прежний адрес.</p>{{end}}
+{{end}}
+{{end}}
+{{end}}
+
+{{define "subscription-search"}}
+{{with .Data}}
+{{$archive := eq .State "retired"}}
+{{$field := "question"}}{{$label := "Вопрос"}}
+{{if $.Direct}}{{$field = "q"}}{{$label = "Название подписки"}}{{end}}
+<search class="tools row">
+  <form class="row grow" action="/sources" method="get" aria-label="{{if $archive}}Поиск в архиве{{else if $.Direct}}Отбор подписок{{else}}Отбор источников{{end}}">
+    <div class="local grow">
+      {{template "icon" "search"}}
+      <label class="sr" for="{{$field}}">{{$label}}</label><input id="{{$field}}" type="search" name="q" placeholder="{{$label}}" value="{{.Query}}" maxlength="512" autocorrect="off" autocapitalize="none" spellcheck="false">
+      <button class="btn" type="submit" aria-label="Применить" data-tip="Применить">{{template "icon" "arrow-right"}}</button>
+    </div>
+    {{if $archive}}<input type="hidden" name="state" value="retired">
+    {{else}}
+      <label class="field" for="state"><span class="sr">Состояние</span><select id="state" name="state">
+        <option value="">Все состояния</option>
+        <option value="active" {{if eq .State "active"}}selected{{end}}>Включена</option>
+        <option value="priming" {{if eq .State "priming"}}selected{{end}}>Ожидает первой проверки</option>
+        <option value="paused" {{if eq .State "paused"}}selected{{end}}>На паузе</option>
+      </select></label>
+    {{end}}
+    {{if or .Query (and .State (not $archive))}}<a class="btn" href="/sources{{if $archive}}?state=retired{{end}}">{{template "icon" "rotate-ccw"}}Сбросить</a>{{end}}
+  </form>
+  {{template "views"}}
+</search>
+{{end}}
+{{end}}
+
+{{define "subscription-empty"}}
+<section class="empty">
+  {{if eq .Data.State "retired"}}{{template "icon" "archive"}}<h2>{{if .Data.Query}}В архиве ничего не найдено{{else}}Архив пока пуст{{end}}</h2>
+  {{else if .Direct}}{{template "icon" "rss"}}<h2>Подписок не найдено.</h2>
+  {{else}}{{template "icon" "globe"}}<h2>Источников не найдено.</h2>{{end}}
+</section>
+{{end}}

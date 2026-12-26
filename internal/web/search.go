@@ -20,26 +20,32 @@ type searchPage struct {
 	search.Results
 	Query                            url.Values
 	Sites                            []string
-	Subscriptions                    []store.LibrarySubscription
 	Version, Problem, Previous, Next string
-	Invalid, Partial                 bool
+	Invalid, Partial, Missing        bool
 }
 
 func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	v := r.URL.Query()
-	subs, err := store.SearchSubscriptions(ctx, s.store.DB)
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	page := searchPage{Query: v, Sites: source.Domains(), Version: search.MapVersion}
+	var err error
+	page.Results, err = s.reader.Find(ctx, v)
+	if s.store != nil {
+		subs, subErr := store.SearchSubscriptions(ctx, s.store.DB)
+		if subErr != nil {
+			s.fail(w, r, subErr)
+			return
+		}
+		page.Subscriptions = subs
 	}
-	page := searchPage{Query: v, Sites: source.Domains(), Subscriptions: subs, Version: search.MapVersion}
-	page.Results, err = search.Find(ctx, s.store, v)
 	status := http.StatusOK
 	switch {
 	case errors.Is(err, store.ErrInvalid):
 		page.Invalid = true
 		status = 422
+	case err != nil && s.store == nil:
+		page.Problem = "не удалось прочитать индекс"
+		status = http.StatusServiceUnavailable
 	case err != nil:
 		page.Problem = err.Error()
 		if !errors.Is(err, search.ErrMissing) {
@@ -76,14 +82,18 @@ func (s *Server) searchFragment(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	e, err := search.Fragment(r.Context(), s.store, id, int64(snapshot), int(number), q.Get("version"))
+	e, err := s.reader.Fragment(r.Context(), id, int64(snapshot), int(number), q.Get("version"))
 	switch {
 	case err == nil:
 		s.render(w, r, 200, "fragment", "Проверка фрагмента", e)
 	case errors.Is(err, store.ErrNotFound):
 		s.fail(w, r, err)
-	case errors.Is(err, search.ErrChanged), errors.Is(err, search.ErrFile):
-		s.problem(w, r, 409, err.Error())
+	case errors.Is(err, search.ErrChanged):
+		s.problem(w, r, 409, search.ErrChanged.Error())
+	case errors.Is(err, search.ErrFile):
+		s.problem(w, r, 409, search.ErrFile.Error())
+	case s.store == nil:
+		s.problem(w, r, 503, "Индекс недоступен.")
 	default:
 		s.problem(w, r, 503, "Индекс недоступен. Проверьте состояние командой afterlink search status.")
 	}

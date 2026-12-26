@@ -1,17 +1,28 @@
 package web
 
 import (
+	"context"
 	"crypto/hmac"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
+
+type processingStore interface {
+	Processing(context.Context, int64, int64) (store.Processing, error)
+	StartBatch(context.Context, int64, string, int64) (int64, error)
+	RetryBatch(context.Context, map[source.ArticleID]int64, int64) (int64, error)
+	ControlBatch(context.Context, int64, string, int64) error
+	EnableSchedule(context.Context, store.Schedule, int64) error
+	DisableSchedule(context.Context, int64) error
+}
 
 func (s *Server) processingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /processing", func(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +40,7 @@ func (s *Server) processingRoutes(mux *http.ServeMux) {
 				s.fail(w, r, store.ErrInvalid)
 				return
 			}
-			if err := s.store.ControlBatch(r.Context(), id, action, s.now().UnixMilli()); err != nil {
+			if err := s.processing.ControlBatch(r.Context(), id, action, s.now().UnixMilli()); err != nil {
 				s.fail(w, r, err)
 				return
 			}
@@ -43,7 +54,7 @@ func (s *Server) processingRoutes(mux *http.ServeMux) {
 			s.fail(w, r, store.ErrInvalid)
 			return
 		}
-		if err := s.store.DisableSchedule(r.Context(), id); err != nil {
+		if err := s.processing.DisableSchedule(r.Context(), id); err != nil {
 			s.fail(w, r, err)
 			return
 		}
@@ -53,11 +64,65 @@ func (s *Server) processingRoutes(mux *http.ServeMux) {
 
 type processingView struct {
 	store.Processing
+	Status                    string
 	Limit, Expected, Estimate string
 	Plan                      store.Schedule
 	Checked, Conflict         bool
 	Zones                     []string
 	Stages                    map[string]string
+}
+
+type jobFilter struct {
+	Value, Label string
+	Count        int
+}
+
+var jobFilters = []jobFilter{
+	{Label: "Все статусы"},
+	{Value: "queued", Label: "В очереди"}, {Value: "running", Label: "В работе"},
+	{Value: "retry_wait", Label: "Ждут повтора"}, {Value: "succeeded", Label: "Выполнено"},
+	{Value: "failed", Label: "Неудачные задания"}, {Value: "cancelled", Label: "Отменено"},
+}
+
+func validJobStatus(status string) bool {
+	return slices.ContainsFunc(jobFilters, func(f jobFilter) bool { return f.Value == status })
+}
+
+func (p processingView) Filters() []jobFilter {
+	filters := slices.Clone(jobFilters)
+	for i := 1; i < len(filters); i++ {
+		filters[i].Count = p.Counts[filters[i].Value]
+		filters[0].Count += filters[i].Count
+	}
+	return filters
+}
+
+func (p processingView) VisibleHistory() []store.Batch {
+	if p.Status == "" {
+		return p.History
+	}
+	// Журнал может ссылаться на элементы исходного среза истории.
+	var history []store.Batch
+	for _, b := range p.History {
+		if slices.ContainsFunc(b.Jobs, func(j store.BatchJob) bool { return j.State == p.Status }) {
+			history = append(history, b)
+		}
+	}
+	return history
+}
+
+// Сводка и управление относятся ко всей партии, фильтр ограничивает только список заданий.
+func (p processingView) VisibleJobs(b store.Batch) []store.BatchJob {
+	if p.Status == "" {
+		return b.Jobs
+	}
+	var jobs []store.BatchJob
+	for _, j := range b.Jobs {
+		if j.State == p.Status {
+			jobs = append(jobs, j)
+		}
+	}
+	return jobs
 }
 
 var processingLabels = map[string]string{
@@ -70,8 +135,23 @@ var processingLabels = map[string]string{
 
 func (processingView) Label(code string) string { return processingLabels[code] }
 
-func (processingView) Result(b store.Batch) string {
+func (processingView) Tone(b store.Batch) string {
+	if b.Kind == "single" && len(b.Jobs) == 1 && (b.State == "active" || b.State == "done") {
+		return b.Jobs[0].State
+	}
+	if b.State != "done" {
+		return b.State
+	}
+	if b.Failed > 0 {
+		return "failed"
+	}
+	return "succeeded"
+}
+
+func (p processingView) Result(b store.Batch) string {
 	switch {
+	case b.Kind == "single" && len(b.Jobs) == 1:
+		return processingLabels[p.Tone(b)]
 	case b.State != "done":
 		return processingLabels[b.State]
 	case b.Failed == 0:
@@ -101,7 +181,7 @@ func (s *Server) enableSchedule(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
-	if err = s.store.EnableSchedule(r.Context(), plan, s.now().UnixMilli()); err != nil {
+	if err = s.processing.EnableSchedule(r.Context(), plan, s.now().UnixMilli()); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -109,11 +189,12 @@ func (s *Server) enableSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) processingPage(w http.ResponseWriter, r *http.Request, status int, v url.Values, now int64) {
-	if !onlyFields(v, "limit", "period", "zone", "cap") {
+	fields := []string{"limit", "period", "zone", "cap", "status"}
+	if !onlyFields(v, fields...) || !validJobStatus(v.Get("status")) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
-	p := processingView{Limit: v.Get("limit"), Conflict: status == 409, Plan: store.Schedule{Period: 60, Zone: "UTC", Cap: 10}, Stages: articleStages}
+	p := processingView{Status: v.Get("status"), Limit: v.Get("limit"), Conflict: status == 409, Plan: store.Schedule{Period: 60, Zone: "UTC", Cap: 10}, Stages: articleStages}
 	var limit uint64
 	var err error
 	if p.Limit != "" {
@@ -135,7 +216,7 @@ func (s *Server) processingPage(w http.ResponseWriter, r *http.Request, status i
 		}
 		p.Checked = true
 	}
-	p.Processing, err = s.store.Processing(r.Context(), int64(limit), now)
+	p.Processing, err = s.processing.Processing(r.Context(), int64(limit), now)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -186,10 +267,11 @@ func (s *Server) startBatch(w http.ResponseWriter, r *http.Request) {
 		if len(digest) != 64 || !hmac.Equal([]byte(expected), []byte(s.confirmation(r, count, digest))) {
 			err = store.ErrConflict
 		} else {
-			id, err = s.store.StartBatch(r.Context(), count, digest, now)
+			id, err = s.processing.StartBatch(r.Context(), count, digest, now)
 		}
 	case "retry":
-		if len(v) != 3 || len(v["mode"]) != 1 || !v.Has("retry") {
+		fields := 3 // mode, retry и csrf у встроенной формы
+		if len(v) != fields || len(v["mode"]) != 1 || !v.Has("retry") {
 			s.fail(w, r, store.ErrInvalid)
 			return
 		}
@@ -204,7 +286,7 @@ func (s *Server) startBatch(w http.ResponseWriter, r *http.Request) {
 			}
 			selected[article] = job
 		}
-		id, err = s.store.RetryBatch(r.Context(), selected, now)
+		id, err = s.processing.RetryBatch(r.Context(), selected, now)
 	default:
 		err = store.ErrInvalid
 	}

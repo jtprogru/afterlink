@@ -15,7 +15,8 @@ func (tr *sourceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	tr.calls++
 	items := ""
 	if tr.calls > 1 {
-		items = `<item><title>&lt;b&gt;Я&lt;/b&gt;</title><link>https://habr.com/ru/articles/42/</link></item>`
+		items = `<item><title>&lt;b&gt;Я&lt;/b&gt;</title><link>https://habr.com/ru/articles/42/</link></item>
+		<item><title>Статья для API</title><link>https://habr.com/ru/articles/43/</link></item>`
 	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/rss+xml"}}, Body: io.NopCloser(strings.NewReader(`<rss version="2.0"><channel>` + items + `</channel></rss>`))}, nil
 }
@@ -36,14 +37,14 @@ func TestSourcesNoNetwork(t *testing.T) {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		return coreResponse(t, s, r, status).Body.String()
 	}
-	form := url.Values{"name": {"Пример"}, "home_url": {"https://habr.com/"}, "host": {"habr.com"}, "path_prefix": {"/ru/"}, "feed_url": {"https://feed.example/rss?lang=marker"}, "interval_minutes": {"4"}}
-	if !strings.Contains(post("/sources", form, 422), "Пример") {
-		t.Fatal("form lost")
+	form := url.Values{"name": {"Пример"}, "home_url": {"https://habr.com/"}, "host": {"habr.com"}, "path_prefix": {"/ru/"}, "feed_url": {"https://feed.example/path-marker/rss?lang=query-marker"}, "interval_minutes": {"4"}}
+	if body := post("/sources", form, 422); !strings.Contains(body, "Пример") || strings.Contains(body, "marker") || !strings.Contains(body, "заново") {
+		t.Fatal("неверное восстановление формы")
 	}
 	form.Set("interval_minutes", "30")
 	post("/sources", form, 303)
 	get := func(path string) string { return coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String() }
-	if body := get("/sources"); !strings.Contains(body, "Пример") || strings.Contains(body, "marker") {
+	if body := get("/sources"); !strings.Contains(body, "feed.example") || strings.Contains(body, "marker") {
 		t.Fatal("list or privacy")
 	}
 	post("/subscriptions/1/enable", url.Values{"revision": {"1"}}, 303)
@@ -82,7 +83,15 @@ func TestSourcesNoNetwork(t *testing.T) {
 	post("/inbox/1/save", url.Values{"decision": {"new"}}, 409)
 	post("/inbox/1/restore", url.Values{"decision": {"skipped"}}, 303)
 	post("/inbox/1/save", url.Values{"decision": {"new"}}, 303)
-	if !strings.Contains(get("/inbox?state=saved"), "Карточка") {
-		t.Fatal("not saved")
+	post("/inbox/2/skip", url.Values{"decision": {"new"}}, 303)
+	coreResponse(t, s, articleRequest("text/uri-list", "https://habr.com/en/articles/43/"), 200)
+	if err := db.DB.QueryRow(`SELECT count(*) FROM discoveries WHERE discovery_id=2 AND decision='skipped' AND article_id IS NOT NULL`).Scan(&n); err != nil || n != 1 {
+		t.Fatal("решение потеряно при добавлении через API", err)
+	}
+	for _, state := range []string{"new", "skipped", "saved"} {
+		body := get("/inbox?state=" + state)
+		if strings.Contains(body, "Статья для API") != (state == "saved") || state == "saved" && strings.Count(body, "Карточка") != 2 {
+			t.Fatal("неверный список после добавления через API", state)
+		}
 	}
 }

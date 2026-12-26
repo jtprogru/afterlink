@@ -1,0 +1,46 @@
+{{define "icon"}}<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="/static/assets/icons.svg#i-{{.}}"/></svg>{{end}}
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+{{define "return"}}{{if .Back}}<input type="hidden" name="return" value="{{.Back}}">{{end}}{{end}}
+{{define "workerHint"}}Очередь может обрабатывать отдельный процесс <code>worker</code> или сервер с флагом <code>--worker</code>. Для одного задания есть <code>work-once</code>.{{end}}
+{{define "directWorkerHint"}}{{if .Installed}}Для очереди нужен отдельный обработчик. Запуск: <code>make docker-worker-up</code>. Для одного задания: <code>make docker-work-once</code>.{{else}}Этот сервер запущен без обработчика. {{template "workerHint"}}{{end}}{{end}}
+
+{{define "feedLink"}}<a href="/catalog?subscription_id={{.ID}}">{{.Name}} · №{{.ID}}</a>{{end}}
+{{define "feedLinks"}}<ul>{{range .}}<li>{{template "feedLink" .}}</li>{{end}}</ul>{{end}}
+{{define "feedOrigins"}}{{with .}}
+  <div class="feed-origins hint">Из лент:
+    {{if gt (len .) 2}}
+      {{template "feedLinks" (slice . 0 2)}}
+      {{with slice . 2}}<details><summary>Ещё {{len .}}</summary>{{template "feedLinks" .}}</details>{{end}}
+    {{else}}{{template "feedLinks" .}}{{end}}
+  </div>
+{{end}}{{end}}
+
+{{define "views"}}
+  <fieldset class="views">
+    <legend class="sr">Вид списка</legend>
+    <label data-tip="Компактно"><input type="radio" name="view" value="compact" id="compact" aria-label="Компактно">{{template "icon" "align-justify"}}</label>
+    <label data-tip="Расширенный список"><input type="radio" name="view" value="list" id="list" aria-label="Расширенный список" checked>{{template "icon" "list"}}</label>
+    <label data-tip="Плитки"><input type="radio" name="view" value="grid" id="grid" aria-label="Плитки">{{template "icon" "layout-grid"}}</label>
+  </fieldset>
+{{end}}
+
+{{define "filterActions"}}
+  <footer class="row">
+    <a class="btn" href="{{.}}">Сбросить</a>
+    <button class="btn primary" type="submit">{{template "icon" "check"}} Применить</button>
+  </footer>
+{{end}}
+
+{{define "refresh"}}
+  <div class="refresh row live" hidden>
+    <label for="interval">Автообновление</label>
+    <select id="interval">
+      <option value="5">5 с</option><option value="15">15 с</option>
+      <option value="30">30 с</option><option value="60">1 мин</option>
+      <option value="0">Выкл.</option>
+    </select>
+    <button type="button" class="btn" id="sync" aria-label="Обновить сейчас" data-tip="Обновить сейчас">{{template "icon" "refresh-cw"}}</button>
+  </div>
+  <noscript><a class="btn outline" href="{{.Return}}">{{template "icon" "refresh-cw"}} Обновить сейчас</a></noscript>
+  <div id="notice" role="status" class="sr"></div>
+{{end}}

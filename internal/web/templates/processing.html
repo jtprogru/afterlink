@@ -1,22 +1,105 @@
-{{define "batchTitle"}}{{if .Title}}{{.Title}}{{else}}Статья №{{.Seq}}{{end}}{{end}}
 {{define "content"}}
-<h1 class="heading">Обработка</h1>
+<header class="heading">
+  <h1>Обработка</h1>
+  <div class="row processing-actions">
+    {{template "scheduleDialog" .}}
+    {{template "batchDialog" .}}
+  </div>
+</header>
+{{if .Data.Conflict}}<p class="warning" role="alert">{{template "icon" "triangle-alert"}} Состав партии или подтверждение изменились. Проверьте новый расчёт перед запуском.</p>{{end}}
+{{template "processingActivity" .}}
+{{template "processingRetries" .}}
+{{template "processingHistory" .}}
+{{template "scheduleRuns" .Data}}
+{{end}}
+
+{{define "batchDialog"}}
+<details data-modal id="batch-dialog"{{if or .Data.Limit (eq .Return "/processing?limit=")}} open{{end}}>
+  <summary class="btn primary" id="new-batch">{{template "icon" "plus"}} Новая партия</summary>
+  <div class="stack">
+    <form method="get" action="/processing" class="limit-form stack" aria-labelledby="new-batch">
+      <label class="field" for="limit">Первые N (пусто — все ожидающие)
+        <input id="limit" name="limit" inputmode="numeric" pattern="[0-9]*[1-9][0-9]*" value="{{.Data.Limit}}" placeholder="Все ожидающие">
+      </label>
+      <button class="btn outline">{{template "icon" "calculator"}} Рассчитать</button>
+    </form>
+    {{with .Data.Preview}}
+      <p><strong>В партию войдут: {{.Count}}.</strong> Нужна загрузка HTML: {{.Requests}}.</p>
+      <p id="batch-excluded" data-live class="hint">Исключены: сохранены — {{.Saved}}, заняты — {{.Busy}}, требуют проверки — {{.Check}}, с ошибками — {{.Failed}}.</p>
+      {{if .Count}}
+        <p class="hint">{{$.Data.Estimate}}</p>
+        <form id="start-batch" method="post" action="/processing/batches" aria-label="Запуск рассчитанной партии">
+          {{template "csrf" $}}
+          <input type="hidden" name="mode" value="waiting">
+          <input type="hidden" name="limit" value="{{.Count}}">
+          <input type="hidden" name="expected" value="{{$.Data.Expected}}">
+          <button class="btn primary">{{template "icon" "play"}} Обработать ожидающие ({{.Count}})</button>
+        </form>
+      {{end}}
+      <p class="hint" id="recalculate" role="status" hidden>Данные изменились. Нажмите «Рассчитать», чтобы обновить состав партии.</p>
+    {{end}}
+  </div>
+</details>
+{{end}}
+
+{{define "scheduleDialog"}}
+<details data-modal id="schedule-dialog"{{if and .Data.Checked (not .Data.Schedule)}} open{{end}}>
+  <summary class="btn outline" id="schedule-title">{{template "icon" "calendar-clock"}} <span id="schedule-status" data-live>Расписание{{if .Data.Schedule}} включено{{end}}</span></summary>
+  <div class="stack">
+    <div id="schedule" data-live class="stack">
+      {{with .Data.Schedule}}
+        <p>Каждые {{.Period}} мин, до {{.Cap}} статей. Ближайший запуск: {{.LocalTime}} ({{.Zone}}).</p>
+        <form method="post" action="/processing/schedule/disable" aria-label="Отключение расписания">
+          {{template "csrf" $}}
+          <input type="hidden" name="schedule_id" value="{{.ID}}">
+          <button id="disable" class="btn outline">{{template "icon" "power"}} Выключить расписание</button>
+        </form>
+      {{else}}
+        <p>Расписание выключено. В него попадут только статьи, добавленные после включения.</p>
+        <form method="get" action="/processing" class="schedule-form stack" aria-labelledby="schedule-title">
+          <label class="field" for="period">Период, минут <input id="period" type="number" min="1" max="525600" name="period" value="{{.Data.Plan.Period}}" required></label>
+          <label class="field" for="zone">Часовой пояс
+            <select id="zone" name="zone" required>
+              {{range .Data.Zones}}<option{{if eq . $.Data.Plan.Zone}} selected{{end}}>{{.}}</option>{{end}}
+            </select>
+          </label>
+          <label class="field" for="cap">Лимит статей <input id="cap" name="cap" inputmode="numeric" pattern="[0-9]*[1-9][0-9]*" value="{{.Data.Plan.Cap}}" required></label>
+          <button class="btn {{if .Data.Checked}}outline{{else}}primary{{end}}" id="check-schedule">{{template "icon" "calendar-clock"}} Проверить расписание</button>
+        </form>
+        {{if .Data.Checked}}
+          {{with .Data.Plan}}
+            <p>Каждые {{.Period}} мин. Ближайший запуск при включении сейчас: {{.LocalTime}} ({{.Zone}}). Сейчас попадут: 0. Лимит: {{.Cap}}.</p>
+            <p class="hint" id="recheck" role="status" hidden>Параметры изменились. Проверьте расписание ещё раз.</p>
+            <form method="post" action="/processing/schedule" aria-label="Включение расписания">
+              {{template "csrf" $}}
+              <input type="hidden" name="period" value="{{.Period}}">
+              <input type="hidden" name="zone" value="{{.Zone}}">
+              <input type="hidden" name="cap" value="{{.Cap}}">
+              <button id="enable" class="btn primary">{{template "icon" "check"}} Включить расписание</button>
+            </form>
+          {{end}}
+        {{end}}
+      {{end}}
+    </div>
+    <p class="hint">Внешний таймер должен вызывать <code>{{if .Installed}}make docker-schedule-once{{else}}afterlink schedule-once{{if not .Direct}} --data-dir DIR{{end}}{{end}}</code>. Команда только ставит задания в очередь.</p>
+  </div>
+</details>
+{{end}}
+
+{{define "batchTitle"}}{{if .Title}}{{.Title}}{{else}}Статья №{{.Seq}}{{end}}{{end}}
+
+{{define "processingActivity"}}
 {{with .Data}}
-  {{$page := .}}
-  {{if .Conflict}}<p class="panel stale" role="alert">Состав партии или подтверждение изменились. Проверьте новый расчёт перед запуском.</p>{{end}}
-  <div id="activity" class="surface" data-live>
-    <h2>Сводка заданий</h2>
+  <section id="activity" data-live>
+    <h2 class="sr">Сводка заданий</h2>
     {{$counts := .Counts}}
-    <dl class="stats">
-      <div class="queued"><dt>В очереди</dt><dd>{{index $counts "queued"}}</dd></div>
-      <div class="running"><dt>В работе</dt><dd>{{index $counts "running"}}</dd></div>
-      <div class="retry_wait"><dt>Ждут повтора</dt><dd>{{index $counts "retry_wait"}}</dd></div>
-      <div class="succeeded"><dt>Выполнено</dt><dd>{{index $counts "succeeded"}}</dd></div>
-      <div class="failed"><dt>Неудачные задания</dt><dd>{{index $counts "failed"}}</dd></div>
-      <div class="cancelled"><dt>Отменено</dt><dd>{{index $counts "cancelled"}}</dd></div>
-    </dl>
+    <nav class="tabs quick-filters" aria-label="Фильтр по статусу">
+      {{range .Filters}}
+        <a href="/processing{{if .Value}}?status={{.Value}}{{end}}"{{if eq $.Data.Status .Value}} aria-current="true"{{end}}>{{.Label}} <span>{{.Count}}</span></a>
+      {{end}}
+    </nav>
     <span class="sr" data-announce>В очереди: {{index $counts "queued"}}. В работе: {{index $counts "running"}}. Ожидают повтора: {{index $counts "retry_wait"}}. Выполнено: {{index $counts "succeeded"}}. Неудачных заданий: {{index $counts "failed"}}. Отменено: {{index $counts "cancelled"}}.{{if .RateLimited}} HTTP 429: {{join .RateLimited ", "}}.{{end}}</span>
-    <div class="activity">
+    <div class="activity hint">
       {{range .Running}}<div>Активная статья: <a id="running-{{.ArticleID}}" href="{{withReturn (articleURL .ArticleID) $.Return}}">{{template "batchTitle" .}}</a></div>{{end}}
       {{with .NextRetry}}<div>Ближайшая попытка: {{date .}}.</div>{{end}}
       {{if .Limits}}
@@ -25,145 +108,126 @@
           <li><strong>{{.Key}}</strong> — {{if eq .Reason "rate_limit"}}HTTP 429: сайт ограничил запросы{{else}}интервал между запросами{{end}} до {{date .Until}} (ещё {{.Remaining}} с).</li>
         {{end}}</ul>
       {{end}}
-      <div {{if not .Recent}}class="stale"{{end}}><strong id="worker">{{if .Recent}}Обработчик активен{{else}}Нет свежего сигнала обработчика{{end}}</strong>. Последний сигнал: {{with .Heartbeat}}{{date .}}{{else}}нет данных{{end}}.{{if not .Recent}} Для постоянной обработки запустите сервер с <code>--worker</code>.{{end}}</div>
-    </div>
-  </div>
-  <div class="columns">
-    <section class="panel">
-      <h2 id="new-batch">{{template "icon" "M12 5v14M5 12h14"}} Новая партия</h2>
-      <form method="get" action="/processing" class="limit-form" aria-labelledby="new-batch">
-        <label for="limit">Первые N (пусто — все ожидающие)</label>
-        <input id="limit" name="limit" inputmode="numeric" pattern="[0-9]*[1-9][0-9]*" value="{{.Limit}}">
-        <button class="secondary">Рассчитать</button>
-      </form>
-      {{with .Preview}}
-        <p><strong>В партию войдут: {{.Count}}.</strong> Нужна загрузка HTML: {{.Requests}}. Исключены: сохранены — {{.Saved}}, заняты — {{.Busy}}, требуют проверки — {{.Check}}, с ошибками — {{.Failed}}.</p>
-        {{if .Count}}
-          <p class="hint">{{$page.Estimate}}</p>
-          <form id="start-batch" method="post" action="/processing/batches" aria-label="Запуск рассчитанной партии">
-            {{template "csrf" $}}
-            <input type="hidden" name="mode" value="waiting">
-            <input type="hidden" name="limit" value="{{.Count}}">
-            <input type="hidden" name="expected" value="{{$page.Expected}}">
-            <button>{{template "icon" "M6 4l13 8-13 8z"}} Обработать ожидающие ({{.Count}})</button>
-          </form>
-        {{end}}
-        <p class="hint" id="recalculate" role="status" hidden>Данные изменились. Нажмите «Рассчитать», чтобы обновить состав партии.</p>
-        <div id="retries" data-live>
-          {{if .Retries}}
-            <form method="post" action="/processing/batches" aria-label="Повтор выбранных заданий">
-              {{template "csrf" $}}
-              <input type="hidden" name="mode" value="retry">
-              {{range .Retries}}
-                <label for="retry-{{.FailedJobID}}"><input id="retry-{{.FailedJobID}}" type="checkbox" name="retry" value="{{.ArticleID}}:{{.FailedJobID}}"> {{template "batchTitle" .}} · задание №{{.FailedJobID}}</label>
-              {{end}}
-              <button id="retry" class="secondary">Повторить ошибки</button>
-            </form>
-          {{end}}
-        </div>
+      {{if $.Direct}}
+        <div id="worker">{{if $.WorkerEnabled}}Этот сервер запущен с обработчиком.{{else}}{{template "directWorkerHint" $}}{{end}}</div>
+      {{else}}
+        <div {{if not .Recent}}class="stale"{{end}}><strong id="worker">{{if .Recent}}Обработчик активен{{else}}Нет свежего сигнала обработчика{{end}}</strong>. Последний сигнал: {{with .Heartbeat}}{{date .}}{{else}}нет данных{{end}}.{{if not .Recent}} {{template "workerHint"}}{{end}}</div>
       {{end}}
-    </section>
-    <section class="panel">
-      <h2 id="schedule-title">{{template "icon" "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2"}} Расписание</h2>
-      <div id="schedule" data-live>
-        {{with .Schedule}}
-          <p>Каждые {{.Period}} мин, до {{.Cap}} статей. Ближайший запуск: {{.LocalTime}} ({{.Zone}}).</p>
-          <form method="post" action="/processing/schedule/disable" aria-label="Отключение расписания">
-            {{template "csrf" $}}
-            <input type="hidden" name="schedule_id" value="{{.ID}}">
-            <button id="disable" class="secondary">Выключить расписание</button>
-          </form>
-        {{else}}
-          <p>Расписание выключено. В него попадут только статьи, добавленные после включения.</p>
-          <form method="get" action="/processing" class="schedule-form" aria-labelledby="schedule-title">
-            <label for="period">Период, минут <input id="period" type="number" min="1" max="525600" name="period" value="{{.Plan.Period}}" required></label>
-            <label for="zone">Часовой пояс
-              <select id="zone" name="zone" required>
-                {{range .Zones}}<option{{if eq . $page.Plan.Zone}} selected{{end}}>{{.}}</option>{{end}}
-              </select>
-            </label>
-            <label for="cap">Лимит статей <input id="cap" name="cap" inputmode="numeric" pattern="[0-9]*[1-9][0-9]*" value="{{.Plan.Cap}}" required></label>
-            <button class="secondary" id="check-schedule">Проверить расписание</button>
-          </form>
-          {{if .Checked}}
-            {{with .Plan}}
-              <p>Каждые {{.Period}} мин. Ближайший запуск при включении сейчас: {{.LocalTime}} ({{.Zone}}). Сейчас попадут: 0. Лимит: {{.Cap}}.</p>
-              <p class="hint" id="recheck" role="status" hidden>Параметры изменились. Проверьте расписание ещё раз.</p>
-              <form method="post" action="/processing/schedule" aria-label="Включение расписания">
-                {{template "csrf" $}}
-                <input type="hidden" name="period" value="{{.Period}}">
-                <input type="hidden" name="zone" value="{{.Zone}}">
-                <input type="hidden" name="cap" value="{{.Cap}}">
-                <button id="enable">Включить расписание</button>
-              </form>
+    </div>
+  </section>
+{{end}}
+{{end}}
+
+{{define "processingRetries"}}
+<div id="retries" data-live>
+  {{with .Data.Preview}}
+    {{if .Missing}}<p class="hint"><a href="/catalog?missing=1">Недоступны без копии: {{.Missing}}</a>. Повторить загрузку можно в карточке статьи.</p>{{end}}
+    {{if .Retries}}
+      <details id="retry-selection"{{if and $.Data.Conflict (not $.Data.Limit)}} open{{end}}>
+        <summary id="retry-summary" class="btn outline">{{template "icon" "rotate-ccw"}} Повторить ошибки</summary>
+        <form class="panel padded" method="post" action="/processing/batches" aria-label="Повтор выбранных заданий">
+          {{template "csrf" $}}
+          <input type="hidden" name="mode" value="retry">
+          <fieldset class="checks">
+            <legend>Выберите статьи из неудачных запусков.</legend>
+            {{range .Retries}}
+              <label class="check" for="retry-{{.FailedJobID}}"><input id="retry-{{.FailedJobID}}" type="checkbox" name="retry" value="{{.ArticleID}}:{{.FailedJobID}}"> {{template "batchTitle" .}} · задание №{{.FailedJobID}}</label>
             {{end}}
-          {{end}}
+          </fieldset>
+          <button id="retry" class="btn primary">{{template "icon" "rotate-ccw"}} Повторить ошибки</button>
+        </form>
+      </details>
+    {{end}}
+  {{end}}
+</div>
+{{end}}
+
+{{define "processingTone"}}{{if eq . "succeeded"}}green{{else if eq . "failed"}}red{{else if eq . "active" "running"}}blue{{else if eq . "paused" "queued" "retry_wait"}}amber{{end}}{{end}}
+
+{{define "processingHistory"}}
+<section class="listing">
+  <div class="tools row">
+    <h2 class="grow">{{template "icon" "activity"}} История обработки</h2>
+    {{template "views"}}
+  </div>
+  <div id="batches" data-live>
+    {{with .Data.VisibleHistory}}
+      <div class="items">
+        {{range .}}
+          {{$tone := $.Data.Tone .}}
+          {{$single := eq .Kind "single"}}
+          <article class="item batch {{.State}}" id="batch-{{.ID}}">
+            {{if $single}}<span class="tile t0">{{template "icon" "file-cog"}}</span>{{else}}<span class="tile t2">{{template "icon" "layers"}}</span>{{end}}
+            <details class="copy" id="details-{{.ID}}">
+              <summary id="summary-{{.ID}}">
+                <span class="title clickable" id="batch-title-{{.ID}}">{{template "icon" "info"}}{{if $single}}{{template "batchTitle" (index .Jobs 0)}}{{else}}Партия №{{.ID}}{{end}}</span>
+                <span class="meta">
+                  {{if $single}}<span>{{$.Data.Label (index .Jobs 0).Operation}}</span>{{end}}
+                  <span>{{$.Data.Label .Kind}}</span><span>{{date .CreatedAt}}</span><span>Всего: {{len .Jobs}}</span>
+                </span>
+                <span class="meta job-meta"><span>Выполнено: {{.Succeeded}}</span><span>Ошибок: {{.Failed}}</span><span>Отменено: {{.Cancelled}}</span></span>
+                <progress value="{{.Finished}}" max="{{len .Jobs}}" aria-labelledby="batch-title-{{.ID}}"></progress>
+              </summary>
+              <h3>{{template "icon" "list-tree"}} {{if $single}}Подробности задания №{{(index .Jobs 0).ID}}{{else}}Состав партии №{{.ID}}{{end}}</h3>
+              {{if and $.Data.Status (not $single)}}<p class="hint">Показаны только задания с выбранным статусом. Итоги и действия относятся ко всей партии.</p>{{end}}
+              <ul class="job-list" role="list">
+                {{range $.Data.VisibleJobs .}}
+                  <li>
+                    <div class="row">
+                      <a id="job-{{.ID}}" href="{{withReturn (articleURL .ArticleID) $.Return}}">{{template "batchTitle" .}}</a>
+                      <small>Задание №{{.ID}}</small>
+                      <span class="badge {{.State}} {{template "processingTone" .State}}">{{$.Data.Label .State}}</span>
+                    </div>
+                    <div class="job-meta row hint">
+                      <span>{{$.Data.Label .Operation}}</span>{{with .UpdatedAt}}<span>{{date .}}</span>{{end}}
+                      {{if and .Stage (eq .State "running" "failed" "retry_wait")}}<span>{{index $.Data.Stages .Stage}}</span>{{end}}
+                      {{if .Attempts}}<span>Попыток HTTP: {{.Attempts}}</span>{{end}}
+                      {{if eq .State "retry_wait"}}<span>Повтор: {{date .NextAt}}</span>{{end}}
+                    </div>
+                    {{if .Error}}<div class="job-note {{.State}}">{{.Error}}</div>{{end}}
+                    {{if .Warning}}<div class="job-note">Предупреждение: {{.Warning}}</div>{{end}}
+                  </li>
+                {{end}}
+              </ul>
+            </details>
+            <span class="badge {{$tone}} {{template "processingTone" $tone}}">{{$.Data.Result .}}</span>
+            {{if or (eq .State "paused") (and (eq .State "active") (or (not $.Direct) (not $single)))}}
+              <form class="actions" method="post" action="/processing/batches/{{.ID}}/{{if eq .State "active"}}pause{{else}}resume{{end}}" aria-labelledby="batch-title-{{.ID}}">
+                {{template "csrf" $}}
+                {{$action := "Продолжить"}}{{if eq .State "active"}}{{$action = "Пауза"}}{{end}}
+                <button class="btn" id="control-{{.ID}}" aria-label="{{$action}}" data-tip="{{$action}}" aria-describedby="batch-title-{{.ID}}">
+                  {{if eq .State "active"}}{{template "icon" "pause"}}{{else}}{{template "icon" "play"}}{{end}}
+                </button>
+                <button class="btn" id="stop-{{.ID}}" formaction="/processing/batches/{{.ID}}/stop" aria-label="Остановить" data-tip="Остановить" aria-describedby="batch-title-{{.ID}}">{{template "icon" "square"}}</button>
+              </form>
+            {{else if $single}}
+              <div class="actions">
+                <a class="btn" href="{{withReturn (articleURL (index .Jobs 0).ArticleID) $.Return}}" aria-label="Карточка статьи" data-tip="Карточка статьи" aria-describedby="batch-title-{{.ID}}">{{template "icon" "file-text"}}</a>
+              </div>
+            {{end}}
+          </article>
         {{end}}
       </div>
-      <p class="hint">Внешний таймер должен вызывать <code>afterlink schedule-once --data-dir DIR</code>. Команда только ставит задания в очередь.</p>
-    </section>
+    {{else}}<div class="empty">{{template "icon" "inbox"}}<p>{{if .Data.Status}}Нет заданий с таким статусом.{{else}}Запусков ещё нет.{{end}}</p></div>{{end}}
   </div>
-  <h2>История обработки</h2>
-  <div id="batches" data-live>
-    {{range .History}}
-      {{$tone := .State}}{{if eq .State "done"}}{{if .Failed}}{{$tone = "failed"}}{{else}}{{$tone = "succeeded"}}{{end}}{{end}}
-      {{$single := eq .Kind "single"}}
-      <article class="panel batch {{$tone}}" id="batch-{{.ID}}">
-        <header class="row">
-          <h3 id="batch-title-{{.ID}}">{{if $single}}{{template "batchTitle" (index .Jobs 0)}}{{else}}Партия №{{.ID}}{{end}}</h3>
-          <span class="badge {{$tone}}">{{$page.Result .}}</span>
-          <small>{{$page.Label .Kind}} · {{date .CreatedAt}}</small>
-        </header>
-        <p class="job-meta">
-          <span>Всего: {{len .Jobs}}</span><span>Выполнено: {{.Succeeded}}</span>
-          <span>Ошибок: {{.Failed}}</span><span>Отменено: {{.Cancelled}}</span>
-        </p>
-        <progress value="{{.Finished}}" max="{{len .Jobs}}" aria-labelledby="batch-title-{{.ID}}"></progress>
-        {{if or (eq .State "active") (eq .State "paused")}}
-          <form method="post" action="/processing/batches/{{.ID}}/{{if eq .State "active"}}pause{{else}}resume{{end}}" aria-labelledby="batch-title-{{.ID}}">
-            {{template "csrf" $}}
-            <button id="control-{{.ID}}" aria-describedby="batch-title-{{.ID}}">{{if eq .State "active"}}Пауза{{else}}Продолжить{{end}}</button>
-            <button id="stop-{{.ID}}" class="secondary" formaction="/processing/batches/{{.ID}}/stop" aria-describedby="batch-title-{{.ID}}">Остановить</button>
-          </form>
-        {{end}}
-        <details id="details-{{.ID}}">
-          <summary id="summary-{{.ID}}">{{if $single}}Подробности задания №{{(index .Jobs 0).ID}}{{else}}Состав партии №{{.ID}}{{end}}</summary>
-          <ul class="job-list" role="list">
-            {{range .Jobs}}
-              <li>
-                <a id="job-{{.ID}}" href="{{withReturn (articleURL .ArticleID) $.Return}}">{{template "batchTitle" .}}</a>
-                <small>Задание №{{.ID}}</small>
-                <span class="badge {{.State}}">{{$page.Label .State}}</span>
-                <div class="job-meta hint">
-                  <span>{{$page.Label .Operation}}</span><span>{{date .UpdatedAt}}</span>
-                  {{if or (eq .State "running") (eq .State "failed") (eq .State "retry_wait")}}<span>{{index $page.Stages .Stage}}</span>{{end}}
-                  {{if .Attempts}}<span>Попыток HTTP: {{.Attempts}}</span>{{end}}
-                  {{if eq .State "retry_wait"}}<span>Повтор: {{date .NextAt}}</span>{{end}}
-                </div>
-                {{if .Error}}<div class="job-note {{.State}}">{{.Error}}</div>{{end}}
-                {{if .Warning}}<div class="job-note">Предупреждение: {{.Warning}}</div>{{end}}
-              </li>
-            {{end}}
-          </ul>
-        </details>
-      </article>
-    {{else}}<p class="panel hint">Запусков ещё нет.</p>{{end}}
-  </div>
-  <div id="runs" data-live>
-    {{if .Runs}}
-      <h2>Журнал запусков</h2>
-      <ul class="panel runs">
-        {{range .Runs}}
-          <li>{{date .RunAt}} (план: {{date .ScheduledAt}}) · {{$page.Label .Reason}}
-            {{if .Batch}}
-              · <a id="run-{{.Batch.ID}}" href="#batch-{{.Batch.ID}}">Партия №{{.Batch.ID}}</a>
-              · Поступления: {{.FirstSeq}}–{{.LastSeq}}
-              · Выполнено: {{.Batch.Succeeded}} · Ошибок: {{.Batch.Failed}} · Отменено: {{.Batch.Cancelled}}
-            {{end}}
-          </li>
-        {{end}}
-      </ul>
-    {{end}}
-  </div>
+</section>
 {{end}}
+
+{{define "scheduleRuns"}}
+<div id="runs" data-live>
+  {{if .Runs}}
+    <h2>Журнал запусков</h2>
+    <ul class="panel runs" role="list">
+      {{range .Runs}}
+        <li>{{date .RunAt}} (план: {{date .ScheduledAt}}) · {{$.Label .Reason}}
+          {{if .Batch}}
+            · <a id="run-{{.Batch.ID}}" href="{{if $.Status}}/processing{{end}}#batch-{{.Batch.ID}}">Партия №{{.Batch.ID}}</a>
+            · Поступления: {{.FirstSeq}}–{{.LastSeq}}
+            · Выполнено: {{.Batch.Succeeded}} · Ошибок: {{.Batch.Failed}} · Отменено: {{.Batch.Cancelled}}
+          {{end}}
+        </li>
+      {{end}}
+    </ul>
+  {{end}}
+</div>
 {{end}}

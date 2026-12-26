@@ -1,0 +1,89 @@
+{{define "brand"}}
+  <a class="brand" href="/" aria-label="Afterlink">
+    <svg aria-hidden="true" width="26" height="32" viewBox="0 0 30 36"><path fill="#ed5b27" d="M1 5Q1 1 5 1H25Q29 1 29 5V33Q29 36 26 34L15 27 4 34Q1 36 1 33Z"/><path d="M7.5 22 14 7h2l6.5 15m-12-5h9" fill="none" stroke="#fff" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Afterlink</span>
+  </a>
+{{end}}
+
+{{define "sidebar"}}
+<aside id="sidebar">
+  {{template "brand"}}
+  <nav aria-label="Разделы">
+    <small>Библиотека</small>
+    <a href="/" {{if eq .Section "/"}}aria-current="page"{{end}}>{{template "icon" "layout-dashboard"}}<span>Обзор</span></a>
+    <a href="/catalog" {{if eq .Section "/catalog"}}aria-current="page"{{end}}>{{template "icon" "library-big"}}<span>Каталог</span></a>
+    <a href="/collection" {{if eq .Section "/collection"}}aria-current="page"{{end}}>{{template "icon" "book-marked"}}<span>Подборка</span></a>
+    <a href="/search" {{if eq .Section "/search"}}aria-current="page"{{end}}>{{template "icon" "search"}}<span>По тексту</span></a>
+    {{if or .HasInbox (not .ReadOnly)}}<small>Ленты</small>{{end}}
+    {{if .HasInbox}}<a href="/inbox" {{if eq .Section "/inbox"}}aria-current="page"{{end}}>{{template "icon" "inbox"}}<span>Найдено</span></a>{{end}}
+    {{if not .ReadOnly}}
+      <a href="/sources" {{if eq .Section "/sources"}}aria-current="page"{{end}}>{{if .Direct}}{{template "icon" "rss"}}<span>Подписки</span>{{else}}{{template "icon" "globe"}}<span>Источники</span>{{end}}</a>
+    {{end}}
+    {{if .CanProcess}}
+      <small>Система</small>
+      <a href="/processing" {{if eq .Section "/processing"}}aria-current="page"{{end}}>{{template "icon" "activity"}}<span>Обработка</span></a>
+    {{end}}
+  </nav>
+  <details class="below" data-modal>
+    <summary class="btn">{{template "icon" "circle-help"}} Справка</summary>
+    <div class="stack">
+      <p>Поиск в верхней панели ищет по названию и автору. Для поиска внутри сохранённых статей откройте «По тексту».</p>
+      {{if not .ReadOnly}}<p>«Добавить статью» сохраняет ссылку.{{if .CanProcess}} Чтобы скачать статью, откройте её карточку и выберите «Обработать».{{end}}</p>{{end}}
+      <p>В «Подборку» попадают статьи с локальными копиями HTML и Markdown.</p>
+      <p class="hint">Шрифт <a href="/static/assets/fonts/OFL.txt">Onest</a> · Значки <a href="/static/assets/Lucide-LICENSE.txt">Lucide</a></p>
+    </div>
+  </details>
+</aside>
+{{end}}
+
+{{define "theme"}}
+  <form id="theme" method="post" action="/theme" aria-label="Тема оформления">
+    {{template "csrf" .}}
+    <input type="hidden" name="return" value="{{.Return}}">
+    {{$auto := "Тема: системная. Переключить на светлую"}}
+    {{$light := "Тема: светлая. Переключить на тёмную"}}
+    {{$dark := "Тема: тёмная. Переключить на системную"}}
+    {{$next := "light"}}{{$label := $auto}}
+    {{if eq .Theme "light"}}{{$next = "dark"}}{{$label = $light}}{{else if eq .Theme "dark"}}{{$next = "auto"}}{{$label = $dark}}{{end}}
+    <button class="btn" type="submit" name="theme" value="{{$next}}" data-tip="{{$label}}" aria-label="{{$label}}">
+      <span class="theme-auto">{{template "icon" "monitor"}}</span>
+      <span class="theme-light">{{template "icon" "sun"}}</span>
+      <span class="theme-dark">{{template "icon" "moon"}}</span>
+      <span hidden data-mode="auto" data-next="light" data-label="{{$auto}}"></span>
+      <span hidden data-mode="light" data-next="dark" data-label="{{$light}}"></span>
+      <span hidden data-mode="dark" data-next="auto" data-label="{{$dark}}"></span>
+    </button>
+  </form>
+{{end}}
+
+{{define "addArticle"}}
+  {{$invalid := and (eq .Name "dashboard") .Data.Invalid}}
+  <details id="add" data-modal {{if $invalid}}open{{end}}>
+    <summary class="btn primary">{{template "icon" "plus"}} Добавить статью</summary>
+    <form method="post" action="/articles" class="link-form stack" aria-labelledby="url-label">
+      {{template "csrf" .}}
+      <label id="url-label" class="field" for="url">Ссылка на статью
+        <input id="url" name="url" type="url" placeholder="https://…" required autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="none" aria-describedby="link-help{{if $invalid}} link-error{{end}}" {{if $invalid}}value="{{.Data.Input}}" aria-invalid="true" autofocus{{end}}>
+      </label>
+      {{if $invalid}}<p role="alert" id="link-error">Укажите одну полную HTTPS-ссылку на статью с поддерживаемого сайта.</p>{{end}}
+      <p class="hint" id="link-help">{{join domains " · "}}. Сохранится только ссылка. {{if .Direct}}Добавление не запускает загрузку.{{else}}При включённом расписании её может подобрать следующая партия.{{end}}</p>
+      <footer class="row"><button class="btn primary" type="submit">{{template "icon" "plus"}} Добавить</button></footer>
+    </form>
+  </details>
+{{end}}
+
+{{define "topbar"}}
+<header class="topbar">
+  <div class="wrap row">
+    {{template "brand"}}
+    <button hidden class="btn" type="button" data-action="nav" aria-controls="sidebar" aria-expanded="true" data-tip="Скрыть или показать меню" aria-label="Скрыть или показать меню">{{template "icon" "panel-left"}}</button>
+    <form action="/catalog" method="get" class="global" role="search" aria-label="По названию и автору">
+      <button class="btn" type="submit" aria-label="Найти в каталоге">{{template "icon" "search"}}</button>
+      <input type="search" aria-label="Поиск по названию или автору" name="q" placeholder="Поиск по библиотеке" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off">
+      <kbd hidden>Ctrl K</kbd>
+    </form>
+    <div class="grow"></div>
+    {{if .Return}}{{template "theme" .}}{{end}}
+    {{if and (not .ReadOnly) (ne .Name "base")}}<i class="divider"></i>{{template "addArticle" .}}{{end}}
+  </div>
+</header>
+{{end}}

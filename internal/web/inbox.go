@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +13,10 @@ import (
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
+type inboxReader interface {
+	Inbox(context.Context, store.InboxFilter) (store.InboxPage, error)
+}
+
 type inboxPage struct {
 	store.InboxPage
 	Filter         store.InboxFilter
@@ -19,8 +24,10 @@ type inboxPage struct {
 }
 
 func parseInbox(q url.Values) (store.InboxFilter, bool) {
-	f := store.InboxFilter{Query: q.Get("q"), State: cmp.Or(q.Get("state"), "new"), Sort: cmp.Or(q.Get("sort"), "seen"), Page: 1}
-	if !onlyFields(q, "q", "state", "sort", "page", "subscription_id") || len(f.Query) > 512 || !slices.Contains([]string{"new", "skipped", "saved", "all"}, f.State) || !slices.Contains([]string{"seen", "published", "source"}, f.Sort) {
+	f := store.InboxFilter{Query: q.Get("q"), State: cmp.Or(q.Get("state"), "new"), Sort: cmp.Or(q.Get("sort"), "seen"), Reaction: q.Get("reaction"), Page: 1}
+	if !onlyFields(q, "q", "state", "sort", "page", "subscription_id", "reaction") || len(f.Query) > 512 ||
+		!slices.Contains([]string{"new", "skipped", "saved", "all"}, f.State) || !slices.Contains([]string{"seen", "published", "source"}, f.Sort) ||
+		f.Reaction != "" && !store.ValidReaction(f.Reaction) {
 		return f, false
 	}
 	if q.Has("page") {
@@ -46,13 +53,18 @@ func inboxURL(q url.Values, page int) string {
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filter, ok := parseInbox(q)
-	if !ok {
+	if !ok || filter.PageSize() == 0 {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
-	rows, err := s.store.Inbox(r.Context(), filter)
+	rows, err := s.inboxReader.Inbox(r.Context(), filter)
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	rows.Reactions = rows.Reactions && (s.readOnly() || s.reactions != nil)
+	if filter.Reaction != "" && !rows.Reactions {
+		s.fail(w, r, store.ErrInvalid)
 		return
 	}
 	if rows.Page != filter.Page {
@@ -79,19 +91,36 @@ func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {
 	v := r.PostForm
 	target := cmp.Or(back(r), "/inbox")
 	u, err := url.Parse(target)
-	if err != nil || u.Path != "/inbox" || !onlyFields(v, "csrf", "return", "decision") || !positiveID(r.PathValue("id")) {
+	if err != nil || u.Path != "/inbox" || !positiveID(r.PathValue("id")) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
-	if _, ok := parseInbox(u.Query()); !ok {
+	if filter, ok := parseInbox(u.Query()); !ok || filter.Reaction != "" && s.reactions == nil {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	action := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
-	if err := s.store.DecideDiscovery(r.Context(), id, v.Get("decision"), action, s.now().UnixMilli()); err != nil {
+	var flash string
+	if action == "reaction" {
+		expected, reaction := v.Get("expected"), v.Get("reaction")
+		if !onlyFields(v, "csrf", "return", "expected", "reaction") || !store.ValidReaction(expected) || !store.ValidReaction(reaction) {
+			s.fail(w, r, store.ErrInvalid)
+			return
+		}
+		err = s.reactions.SetReaction(r.Context(), id, expected, reaction)
+		flash = map[string]string{"like": "Отметка: Нравится.", "dislike": "Отметка: Не нравится.", "none": "Отметка снята."}[reaction]
+	} else {
+		if !onlyFields(v, "csrf", "return", "decision") {
+			s.fail(w, r, store.ErrInvalid)
+			return
+		}
+		err = s.intake.DecideDiscovery(r.Context(), id, v.Get("decision"), action, s.now().UnixMilli())
+		flash = map[string]string{"save": "Ссылка в библиотеке.", "skip": "Ссылка пропущена.", "restore": "Ссылка возвращена в новые."}[action]
+	}
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.redirect(w, r, target, map[string]string{"save": "Ссылка в библиотеке.", "skip": "Ссылка пропущена.", "restore": "Ссылка возвращена в новые."}[action])
+	s.redirect(w, r, target, flash)
 }

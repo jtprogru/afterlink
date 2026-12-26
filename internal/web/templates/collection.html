@@ -1,14 +1,18 @@
 {{define "content"}}
-  <h1 class="heading">Подборка</h1>
-  <section id="collection" class="panel">
-    {{if .Data}}<a class="button secondary" href="/collection">Перемешать</a>{{end}}
-    {{range .Data}}
-      <p class="row">
-        <a href="{{withReturn (articleURL .ID) $.Return}}">{{.Name}}</a>
-        <a class="button" href="{{withReturn (printf "%s/read" (articleURL .ID)) $.Return}}" aria-label="Читать: {{.Name}}">{{template "icon" "M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4z"}} Читать</a>
-      </p>
-    {{else}}
-      <p>Пока нет готовых статей.</p><a href="/processing">К обработке →</a>
-    {{end}}
-  </section>
+<header class="heading">
+  <h1>Подборка</h1>
+  {{if .Data.Items}}<a class="btn outline" href="/collection">{{template "icon" "shuffle"}} Перемешать</a>{{end}}
+</header>
+<section id="collection" class="listing" aria-label="Статьи для чтения">
+  {{if .Data.Items}}
+    <div class="tools row"><p class="hint grow">До пяти статей с локальной копией HTML и Markdown.</p>{{template "views"}}</div>
+    {{template "articleList" .}}
+  {{else}}
+    <div class="empty">
+      {{template "icon" "book-marked"}}
+      {{if .Postgres}}<p>В этой подборке нет статей. Для подборки нужны HTML и Markdown. Статьи с недоступным оригиналом в неё не попадают.</p>
+      {{else}}<p>Пока нет готовых статей.</p><a class="btn outline" href="/processing">К обработке {{template "icon" "arrow-right"}}</a>{{end}}
+    </div>
+  {{end}}
+</section>
 {{end}}
