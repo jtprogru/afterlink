@@ -119,6 +119,7 @@ func TestAfterlinkEndToEnd(t *testing.T) {
 		t.Fatal("индекс до явной сборки", err)
 	}
 	f.versions(b)
+	f.restoreColdCopy()
 	f.history(a, b)
 	status, err := f.Status(t.Context())
 	check(t, err)

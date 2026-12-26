@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/migrate"
+	"github.com/jtprogru/afterlink/internal/search"
 	"github.com/jtprogru/afterlink/internal/store"
 	"github.com/jtprogru/afterlink/internal/web"
 	"github.com/jtprogru/afterlink/internal/worker"
@@ -62,14 +64,15 @@ func tree(t *testing.T, parent string) map[string]string {
 		if err != nil {
 			return err
 		}
-		state[path] = d.Type().String()
+		key := strings.TrimPrefix(path, parent)
+		state[key] = d.Type().String()
 		if d.Type().IsRegular() {
 			b, err := os.ReadFile(path)
-			state[path] = fmt.Sprintf("%x", sha256.Sum256(b))
+			state[key] = fmt.Sprintf("%x", sha256.Sum256(b))
 			return err
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			state[path], err = os.Readlink(path)
+			state[key], err = os.Readlink(path)
 		}
 		return err
 	}))
@@ -108,6 +111,9 @@ func refusedRoots(t *testing.T) {
 				check(t, os.Rename(filepath.Join(dir, ".afterlink"), filepath.Join(dir, ".afterlink-init")))
 			}
 			before := tree(t, parent)
+			if _, err := migrate.CheckSource(t.Context(), dir); err == nil {
+				t.Fatal("мигратор принял недопустимый корень")
+			}
 			for _, ro := range []bool{false, true} {
 				if s, err := store.Open(t.Context(), dir, ro); err == nil {
 					check(t, s.Close())
@@ -169,6 +175,56 @@ func (f *installation) open(dir string) {
 		f.Fatal("нет сессии")
 	}
 	f.csrf = f.attribute(w.Body.String(), "input", "value", "", "csrf")
+}
+
+// Проверки истории и порчи файлов продолжаются на независимой копии закрытой установки.
+func (f *installation) restoreColdCopy() {
+	f.Helper()
+	src, dst, id := f.Dir, root(f.T), f.InstanceID
+	want := migrate.Summary{
+		Articles: f.number(`SELECT count(*) FROM articles`), Snapshots: f.number(`SELECT count(*) FROM snapshots`),
+		Objects: f.number(`SELECT count(*) FROM artifacts`), Bytes: f.number(`SELECT sum(size) FROM artifacts`),
+	}
+	check(f.T, f.Close())
+	f.Store = nil
+	before := tree(f.T, src)
+	check(f.T, fs.WalkDir(os.DirFS(src), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, name)
+		if d.IsDir() {
+			return os.Mkdir(target, 0700)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("неожиданный файл %s", name)
+		}
+		data, err := os.ReadFile(filepath.Join(src, name))
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0600)
+	}))
+	if !maps.Equal(tree(f.T, dst), before) {
+		f.Fatal("неполная копия")
+	}
+	got, err := migrate.CheckSource(f.Context(), dst)
+	check(f.T, err)
+	if got != want || !maps.Equal(tree(f.T, dst), before) {
+		f.Fatalf("проверка изменила копию или потеряла данные: %+v вместо %+v", got, want)
+	}
+	f.Logf("Проверка холодной копии: %+v", got)
+	// Индекс привязан к прежним файлам. Изолируем весь комплект в копии.
+	for _, name := range []string{"search.sqlite3", "search.writer.lock", "search.generation.lock"} {
+		check(f.T, os.Rename(filepath.Join(dst, name), filepath.Join(filepath.Dir(dst), name)))
+	}
+	f.open(dst)
+	if f.InstanceID != id {
+		f.Fatal("изменился идентификатор библиотеки")
+	}
+	_, err = search.Rebuild(f.Context(), f.Store)
+	check(f.T, err)
+	f.find("последняя редакция", f.number(`SELECT current_snapshot_id FROM articles WHERE id=?`, bID))
 }
 
 func (f *installation) restart() {
