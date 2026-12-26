@@ -97,12 +97,12 @@ func processPublication(ctx context.Context, s DownloadStore, w store.Work, c *h
 	if fromSite {
 		r, err := fetchPage(ctx, s, &w, c, addr)
 		retry := r.Temporary && w.Attempts < c.Policy.MaxAttempts
-		if err != nil && !siteError(err) {
+		if err != nil && !siteError(err) && !retry {
 			return publicationResult{}, err
 		}
 		if r.Sent && (err != nil || r.Status != 200) {
 			check = &store.PageCheck{Message: httpclient.ErrTransport.Error()}
-			if err == nil {
+			if err == nil || retry && r.Status != 0 {
 				check.Message = fmt.Sprintf("HTTP %d", r.Status)
 				check.Unavailable = unavailableStatus(r.Status)
 			} else if !r.Temporary {
@@ -112,7 +112,9 @@ func processPublication(ctx context.Context, s DownloadStore, w store.Work, c *h
 		if retry {
 			// Новая попытка начинается с оригинала, а не с последнего перехода.
 			pause := fmt.Errorf("повтор в %s", deadline(r.RetryAt))
-			return publicationResult{problem: pause}, s.DeferDownload(ctx, j, r.RetryAt, "", 0, check)
+			return publicationResult{problem: pause}, httpclient.SaveRetry(ctx, func(write context.Context) error {
+				return s.DeferDownload(write, j, r.RetryAt, "", 0, check)
+			})
 		}
 		if r.Until != 0 {
 			pause := fmt.Errorf("пауза HTTP для %s до %s", addr.Adapter, deadline(r.Until))

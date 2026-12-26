@@ -58,6 +58,17 @@ type Response struct {
 	Sent           bool
 }
 
+// SaveRetry даёт владельцу время записать срок уже полученного ответа при остановке.
+// Проверка аренды остаётся обязательной, саму отмену возвращаем вызывающему коду.
+func SaveRetry(ctx context.Context, save func(context.Context) error) error {
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := save(write); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func (c *Client) now() int64 {
 	if c.Now != nil {
 		return c.Now().UnixMilli()
@@ -209,6 +220,9 @@ func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
 		}
 	}
 	if ctx.Err() != nil {
+		if out.Temporary {
+			return out, ctx.Err()
+		}
 		return Response{Sent: true}, ctx.Err()
 	}
 	if err == nil && (deadline.Err() == nil || out.Status != 200) {

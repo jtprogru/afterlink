@@ -252,7 +252,7 @@ func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revisio
 			}
 		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !resp.Temporary {
 		return "", ctx.Err()
 	}
 	if resp.Until > 0 && resp.Status == 0 && err == nil {
@@ -261,6 +261,8 @@ func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revisio
 	var reason string
 	var blocked bool
 	switch {
+	case resp.Temporary && resp.Status != 0:
+		reason = fmt.Sprintf("HTTP %d", resp.Status)
 	case errors.Is(err, httpclient.ErrUnsafe):
 		reason = "небезопасный адрес или соединение"
 		blocked = true
@@ -315,11 +317,21 @@ func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revisio
 	if resp.Temporary && f.Attempts+1 < c.Policy.MaxAttempts {
 		attempts = f.Attempts + 1
 	}
-	due, err := s.FailFeed(ctx, f, clock, reason, blocked, resp.RetryAt, attempts)
+	var due int64
+	fail := func(write context.Context) error {
+		var failure error
+		due, failure = s.FailFeed(write, f, clock, reason, blocked, resp.RetryAt, attempts)
+		released = failure == nil
+		return failure
+	}
+	if resp.Temporary {
+		err = httpclient.SaveRetry(ctx, fail)
+	} else {
+		err = fail(ctx)
+	}
 	if err != nil {
 		return "", err
 	}
-	released = true
 	if blocked {
 		return reason + "; заблокировано до ручной проверки", ErrPollFailed
 	}

@@ -261,6 +261,32 @@ func TestCancellationDuringGET(t *testing.T) {
 	}
 }
 
+func TestRetryAfterCancelledResponse(t *testing.T) {
+	f := setup(t)
+	id := f.enqueue("process")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.send = func(*http.Request) (*http.Response, error) {
+		r := reply(503, "", "")
+		r.Header.Set("Retry-After", "3600")
+		cancel()
+		return r, nil
+	}
+	if _, err := New(f.Store, f.client).Once(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	f.restart()
+	if f.job(id, "retry_wait", 1) != 3_700_000 || f.number(`SELECT until FROM http_limits`) != 104_200 {
+		t.Fatal("503 должен отложить только задание")
+	}
+	f.ms, f.send = 3_699_999, nil
+	f.once()
+	f.ms++
+	f.send = func(*http.Request) (*http.Response, error) { return reply(200, "text/html", page), nil }
+	f.once()
+	f.job(id, "succeeded", 2)
+}
+
 func TestRetrySourceFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string

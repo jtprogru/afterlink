@@ -98,6 +98,8 @@ func (t *task) download(ctx context.Context) ([]byte, string, error) {
 		var reason string
 		var unavailable bool
 		switch {
+		case r.Temporary && r.Status != 0 && j.Attempts < t.client.Policy.MaxAttempts:
+			reason = fmt.Sprintf("HTTP %d", r.Status)
 		case err != nil:
 			if !siteError(err) {
 				return nil, "", err
@@ -140,7 +142,9 @@ func unavailableStatus(status int) bool {
 
 func (t *task) reject(ctx context.Context, reason string, unavailable, temporary bool, retryAt int64) (string, error) {
 	if temporary && t.j.Attempts < t.client.Policy.MaxAttempts {
-		return reason + ", повтор в " + deadline(retryAt), t.s.Retry(ctx, t.j, reason, retryAt, t.now)
+		return reason + ", повтор в " + deadline(retryAt), httpclient.SaveRetry(ctx, func(write context.Context) error {
+			return t.s.Retry(write, t.j, reason, retryAt, t.now)
+		})
 	}
 	return "Ошибка: " + reason, t.s.FailDownload(ctx, t.j, reason, unavailable, temporary, t.now)
 }

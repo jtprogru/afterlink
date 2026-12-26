@@ -199,6 +199,21 @@ func TestWorkOnceRetry(t *testing.T) {
 	}
 }
 
+func TestWorkOnceRetryAfterCancellation(t *testing.T) {
+	q := newPublicationQueue(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	q.send = func(*http.Request) (*http.Response, error) {
+		r := reply(503, "", "")
+		r.Header.Set("Retry-After", "3600")
+		cancel()
+		return r, nil
+	}
+	if _, err := WorkOnce(ctx, q, q.client); !errors.Is(err, context.Canceled) || q.deferred != 3_700_000 || q.extended != 0 || q.check == nil || q.check.Message != "HTTP 503" {
+		t.Fatal("потерян срок повтора задания", err, q.deferred, q.check)
+	}
+}
+
 func TestWorkOnceRedirectAfterPause(t *testing.T) {
 	q := newPublicationQueue(t)
 	q.client.Policy.MaxAttempts = 1

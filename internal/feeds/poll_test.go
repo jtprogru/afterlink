@@ -546,6 +546,30 @@ func TestFeedStaleOrFailedWrite(t *testing.T) {
 	}
 }
 
+func TestFeedRetryAfterCancellation(t *testing.T) {
+	s, f := setup(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.before, f.status = cancel, 503
+	f.headers.Set("Retry-After", "3600")
+	if err := PollDue(ctx, s, f.client(s), io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	s = openStore(t, s.Dir)
+	f.before, f.status, f.now = nil, 200, 3_699_999
+	f.poll(t, s)
+	_, err := PollOne(t.Context(), s, f.client(s), 1, number(t, s, "select revision from feeds"))
+	must(t, err)
+	if len(f.requests) != 1 || number(t, s, "select max(until) from http_limits") != 104_200 {
+		t.Fatal("ранний опрос или общая пауза после 503")
+	}
+	f.now++
+	f.poll(t, s)
+	if len(f.requests) != 2 || number(t, s, "select attempts from feeds") != 0 {
+		t.Fatal("нет успешного повтора")
+	}
+}
+
 func TestLastAttemptCancellationKeepsOriginalInterval(t *testing.T) {
 	s, f := setup(t)
 	ctx, cancel := context.WithCancel(t.Context())
