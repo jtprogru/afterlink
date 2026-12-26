@@ -175,6 +175,42 @@ func TestGetBodyCloseError(t *testing.T) {
 	}
 }
 
+func TestFeedTokenOnlyAtDelivery(t *testing.T) {
+	const raw = "https://news.example/marker%2Dpath/rss?hub=a&token=query%2Fmarker&hub=b"
+	calls := 0
+	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != "GET" || r.URL.String() != raw || r.Header.Get("Cookie")+r.Header.Get("Referer")+r.Header.Get("Authorization") != "" {
+			t.Fatal("изменился запрос к ленте")
+		}
+		h := response(302, "text/html", "")
+		h.Header.Set("Location", "https://other.example/")
+		return h, nil
+	})
+	for _, bad := range []string{"https://localhost/rss?token=x", "https://news.example:443/rss?token=x", "https://news.example/%2e%2e/rss?token=x", "https://other.example/rss?token=x", raw + "&Pass%77ord=x", raw + "#x", raw + "%0a", raw + "%"} {
+		r := testRequest("feed")
+		r.URL = bad
+		if resp, err := c.Get(t.Context(), r); !errors.Is(err, ErrUnsafe) || resp.Sent {
+			t.Fatal("разрешена небезопасная цель ленты")
+		}
+	}
+	if _, err := ValidateURL(raw); !errors.Is(err, ErrUnsafe) {
+		t.Fatal("расширена общая политика URL")
+	}
+	img := testRequest("img")
+	img.URL += "?token=query-marker"
+	if resp, err := c.Get(t.Context(), img); !errors.Is(err, ErrUnsafe) || resp.Sent {
+		t.Fatal("токен разрешён для иллюстраций")
+	}
+	r := testRequest("feed")
+	r.URL = raw
+	r.Headers = http.Header{"Authorization": {"secret"}, "Cookie": {"secret"}, "Referer": {raw}}
+	resp, err := c.Get(t.Context(), r)
+	if err != nil || resp.Status != 302 || calls != 1 || resp.Headers.Get("Location") != "" {
+		t.Fatal(resp.Status, calls, err)
+	}
+}
+
 func TestGetReservation(t *testing.T) {
 	calls := 0
 	c := testClient(t, func(r *http.Request) (*http.Response, error) {

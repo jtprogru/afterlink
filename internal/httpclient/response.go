@@ -12,13 +12,15 @@ import (
 
 var mediaTypes = map[string][]string{
 	"html": {"text/html"},
+	"blog": {"text/html"},
 	"feed": {"application/rss+xml", "application/atom+xml", "application/xml", "text/xml"},
 	"img":  {"image/png", "image/jpeg", "image/gif", "image/webp"},
 }
 
 var entityTag = regexp.MustCompile(`^(?:W/)?"[!#-~]*"$`)
 
-func copyValidators(dst, src http.Header, tag, date string) {
+// CopyValidators copies only valid conditional request or response headers.
+func CopyValidators(dst, src http.Header, tag, date string) {
 	if values := src.Values(tag); len(values) == 1 && len(values[0]) <= 1024 && entityTag.MatchString(values[0]) {
 		dst.Set(tag, values[0])
 	}
@@ -34,10 +36,13 @@ func (out *Response) read(kind string, request http.Header, resp *http.Response)
 		return ErrResponse
 	}
 	limit := int64(8 << 20)
-	if kind == "feed" {
+	switch kind {
+	case "blog":
+		limit = 2 << 20
+	case "feed":
 		limit = 5 << 20
 		out.Headers = make(http.Header)
-		copyValidators(out.Headers, resp.Header, "ETag", "Last-Modified")
+		CopyValidators(out.Headers, resp.Header, "ETag", "Last-Modified")
 		if out.Status == 304 {
 			if request.Get("If-None-Match") == "" && request.Get("If-Modified-Since") == "" {
 				return ErrResponse

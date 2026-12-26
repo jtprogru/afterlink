@@ -30,6 +30,13 @@ type Client struct {
 	Random    func(min, max int64) int64
 }
 
+// Gate атомарно проверяет допуск и резервирует группы. Сроки — Unix-миллисекунды.
+// Extend сохраняет паузу после 429 даже при потере аренды.
+type Gate interface {
+	Reserve(ctx context.Context, groups []string, now func() int64, spacing int64) (until int64, err error)
+	Extend(ctx context.Context, groups []string, until int64) error
+}
+
 type Request struct {
 	Kind      string
 	URL       string
@@ -37,6 +44,7 @@ type Request struct {
 	Groups    []string
 	Headers   http.Header
 	Attempt   int
+	Gate      Gate
 	Authorize func(context.Context, *sql.Tx, int64) error
 }
 
@@ -60,6 +68,7 @@ func (c *Client) now() int64 {
 func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 	groups := []string{r.Address.Adapter}
 	raw := r.URL
+	validate := ValidateURL
 	switch r.Kind {
 	case "html":
 		addr, err := source.Resolve(raw)
@@ -73,17 +82,24 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 		}
 	case "feed":
 		groups = r.Groups
+		validate = ValidateFeedURL
+	case "blog":
+		if r.Gate == nil || len(r.Groups) != 1 {
+			return nil, nil, ErrUnsafe
+		}
+		groups = r.Groups
+		validate = ValidateBlogURL
 	default:
 		return nil, nil, ErrUnsafe
 	}
-	u, err := ValidateURL(raw)
+	u, err := validate(raw)
 	if err != nil {
 		return nil, nil, err
 	}
 	if r.Kind == "img" && !slices.Contains(source.ImageHosts(r.Address.Adapter), u.Host) {
 		return nil, nil, ErrUnsafe
 	}
-	if r.Kind == "feed" {
+	if r.Kind == "feed" || r.Kind == "blog" {
 		delivery := u.Host
 		for _, domain := range source.Domains() {
 			if strings.HasSuffix(delivery, "."+domain) {
@@ -108,33 +124,41 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 	req.Header.Set("Accept", strings.Join(mediaTypes[r.Kind], ", "))
 	req.Header.Set("Accept-Encoding", "identity")
 	if r.Kind == "feed" {
-		copyValidators(req.Header, r.Headers, "If-None-Match", "If-Modified-Since")
+		CopyValidators(req.Header, r.Headers, "If-None-Match", "If-Modified-Since")
 	}
 	return req, groups, nil
+}
+
+func (c *Client) reserve(ctx context.Context, r Request, groups []string) (int64, error) {
+	if r.Gate != nil {
+		return r.Gate.Reserve(ctx, groups, c.now, c.spacing())
+	}
+	var until int64
+	err := c.Store.Write(ctx, func(tx *sql.Tx) error {
+		now := c.now()
+		var err error
+		until, err = store.ReserveHTTPTx(ctx, tx, groups, now, now+c.spacing())
+		if err != nil || until > 0 {
+			return err
+		}
+		return r.Authorize(ctx, tx, now)
+	})
+	return until, err
 }
 
 // Get reserves before one GET. A positive Until with no status means no attempt was spent.
 func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
 	var out Response
-	if r.Authorize == nil || r.Attempt < 1 || r.Attempt > c.Policy.MaxAttempts {
+	if r.Attempt < 1 || r.Attempt > c.Policy.MaxAttempts ||
+		r.Gate == nil && (r.Authorize == nil || c.Store == nil) ||
+		r.Gate != nil && r.Authorize != nil {
 		return out, store.ErrInvalid
 	}
 	req, groups, err := r.prepare(ctx)
 	if err != nil {
 		return out, err
 	}
-	err = c.Store.Write(ctx, func(tx *sql.Tx) error {
-		now := c.now()
-		until, err := store.ReserveHTTPTx(ctx, tx, groups, now, now+c.spacing())
-		if err != nil {
-			return err
-		}
-		if until > 0 {
-			out.Until = until
-			return nil
-		}
-		return r.Authorize(ctx, tx, now)
-	})
+	out.Until, err = c.reserve(ctx, r, groups)
 	if err != nil || out.Until > 0 {
 		return out, err
 	}
@@ -172,9 +196,16 @@ func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
 	}
 	if out.Status == 429 {
 		// The limit belongs to the site, even when the owner of the response has gone away.
-		save := context.WithoutCancel(ctx)
-		if err := c.Store.Write(save, func(tx *sql.Tx) error { return store.ExtendHTTPTx(save, tx, groups, out.RetryAt) }); err != nil {
-			return Response{Sent: true}, err
+		save, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancelSave()
+		var saveErr error
+		if r.Gate != nil {
+			saveErr = r.Gate.Extend(save, groups, out.RetryAt)
+		} else {
+			saveErr = c.Store.Write(save, func(tx *sql.Tx) error { return store.ExtendHTTPTx(save, tx, groups, out.RetryAt) })
+		}
+		if saveErr != nil {
+			return Response{Sent: true}, saveErr
 		}
 	}
 	if ctx.Err() != nil {

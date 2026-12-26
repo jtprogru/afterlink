@@ -37,6 +37,24 @@ func publicName(host string) bool {
 
 // ValidateURL performs no DNS lookup and keeps query order and escaping intact.
 func ValidateURL(raw string) (*url.URL, error) {
+	return validateURL(raw, false)
+}
+
+// ValidateBlogURL принимает только адрес публичной страницы, без маски или параметров.
+func ValidateBlogURL(raw string) (*url.URL, error) {
+	u, err := ValidateURL(raw)
+	if err != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(u.Path, "*") {
+		return nil, ErrUnsafe
+	}
+	return u, nil
+}
+
+// ValidateFeedURL разрешает персональные параметры только у самого адреса ленты, не у ссылок из XML.
+func ValidateFeedURL(raw string) (*url.URL, error) {
+	return validateURL(raw, true)
+}
+
+func validateURL(raw string, feed bool) (*url.URL, error) {
 	if len(raw) > 8192 || strings.Contains(raw, "#") || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
 		return nil, ErrUnsafe
 	}
@@ -65,9 +83,13 @@ func ValidateURL(raw string) (*url.URL, error) {
 	}
 	for key := range query {
 		switch strings.ToLower(key) {
-		case "access_token", "private_token", "auth_token", "oauth_token", "token", "auth", "authorization", "bearer",
-			"key", "api_key", "apikey", "api-key", "password", "secret", "signature", "sig", "x-amz-signature", "x-goog-signature":
+		case "password":
 			return nil, ErrUnsafe
+		case "access_token", "private_token", "auth_token", "oauth_token", "token", "auth", "authorization", "bearer",
+			"key", "api_key", "apikey", "api-key", "secret", "signature", "sig", "x-amz-signature", "x-goog-signature":
+			if !feed {
+				return nil, ErrUnsafe
+			}
 		}
 	}
 	return u, nil

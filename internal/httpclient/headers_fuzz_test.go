@@ -22,7 +22,7 @@ func FuzzHTTPHeaders(f *testing.F) {
 		hdr.Set("ETag", s)
 		hdr.Set("Last-Modified", s)
 		out := make(http.Header)
-		copyValidators(out, hdr, "ETag", "Last-Modified")
+		CopyValidators(out, hdr, "ETag", "Last-Modified")
 		for k, v := range out {
 			if len(v) != 1 || v[0] != s || strings.ContainsAny(s, "\r\n\x00") {
 				t.Fatalf("invalid %s passed through", k)
