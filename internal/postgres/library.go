@@ -69,6 +69,7 @@ type Library struct {
 	id        string
 	deletion  bool // есть расширение схемы 10, независимо от прав текущего клиента
 	reactions bool
+	deleter   objectDeleter
 	outboxNow *time.Time // nil uses PostgreSQL time
 }
 
