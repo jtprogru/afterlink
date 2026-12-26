@@ -17,13 +17,13 @@ type BatchArticle struct {
 }
 
 type BatchPreview struct {
-	Count, Requests            int64
+	Count, Requests, Missing   int64
 	Busy, Check, Failed, Saved int
 	Mixed                      bool
 	Fingerprint                string
 	Retries                    []BatchArticle
-	waiting                    []BatchArticle
-	cursor                     int64
+	Waiting                    []BatchArticle
+	Cursor                     int64
 }
 
 const batchCandidates = `SELECT id,seq,adapter,html_id,busy,status,has_error,retry_id,CASE WHEN retry_id>0 THEN title ELSE '' END
@@ -31,41 +31,52 @@ const batchCandidates = `SELECT id,seq,adapter,html_id,busy,status,has_error,ret
 
 // The timer and manual confirmation use the same eligibility rules as the preview.
 func batchPreview(ctx context.Context, q Queryer, after, limit int64) (BatchPreview, error) {
-	p := BatchPreview{cursor: after}
 	rows, err := q.QueryContext(ctx, batchCandidates, after)
 	if err != nil {
-		return p, err
+		return BatchPreview{Cursor: after}, err
 	}
 	defer closeRows(rows)
+	return BatchCandidates(rows, after, limit)
+}
+
+// BatchCandidates reads the batchCandidates columns in ascending seq order. The caller closes rows.
+func BatchCandidates(rows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+}, after, limit int64) (BatchPreview, error) {
+	p := BatchPreview{Cursor: after}
 	fingerprint := sha256.New()
 	var domain string
 	for rows.Next() {
 		var a BatchArticle
-		var adapter, status string
+		var adapter, category string
 		var busy, failed bool
 		var htmlID int64
-		if err := rows.Scan(&a.ArticleID, &a.Seq, &adapter, &htmlID, &busy, &status, &failed, &a.FailedJobID, &a.Title); err != nil {
+		if err := rows.Scan(&a.ArticleID, &a.Seq, &adapter, &htmlID, &busy, &category, &failed, &a.FailedJobID, &a.Title); err != nil {
 			return p, err
 		}
 		if limit == 0 || p.Count < limit {
-			p.cursor = a.Seq
+			p.Cursor = a.Seq
 		}
 		switch {
 		case busy:
 			p.Busy++
-		case status == "check":
+		case category == "check":
 			p.Check++
+		case category == "missing":
+			p.Missing++
 		case failed:
 			p.Failed++
 			if a.FailedJobID != 0 {
 				p.Retries = append(p.Retries, a)
 			}
-		case status == "saved":
+		case category == "saved":
 			p.Saved++
 		case limit == 0 || p.Count < limit:
 			p.Count++
-			p.waiting = append(p.waiting, a)
-			if _, err := fmt.Fprintf(fingerprint, "process:%s:%d\n", a.ArticleID, htmlID); err != nil {
+			p.Waiting = append(p.Waiting, a)
+			if _, err := fmt.Fprintf(fingerprint, "process:%s:%d:%d\n", a.ArticleID, a.Seq, htmlID); err != nil {
 				return p, err
 			}
 			if htmlID == 0 {
@@ -112,13 +123,29 @@ func (s *Store) StartBatch(ctx context.Context, count int64, fingerprint string,
 		if p.Count != count || p.Fingerprint != fingerprint {
 			return ErrConflict
 		}
-		id, err = createBatch(ctx, tx, "manual", p.waiting, now)
+		id, err = createBatch(ctx, tx, "manual", p.Waiting, now)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	return id, nil
+}
+
+func (p BatchPreview) SelectedRetries(selected map[source.ArticleID]int64) ([]BatchArticle, error) {
+	if len(selected) == 0 {
+		return nil, ErrInvalid
+	}
+	var retry []BatchArticle
+	for _, a := range p.Retries {
+		if selected[a.ArticleID] == a.FailedJobID {
+			retry = append(retry, a)
+		}
+	}
+	if len(retry) != len(selected) {
+		return nil, ErrConflict
+	}
+	return retry, nil
 }
 
 func (s *Store) RetryBatch(ctx context.Context, selected map[source.ArticleID]int64, now int64) (int64, error) {
@@ -131,14 +158,9 @@ func (s *Store) RetryBatch(ctx context.Context, selected map[source.ArticleID]in
 		if err != nil {
 			return err
 		}
-		var retry []BatchArticle
-		for _, a := range p.Retries {
-			if selected[a.ArticleID] == a.FailedJobID {
-				retry = append(retry, a)
-			}
-		}
-		if len(retry) != len(selected) {
-			return ErrConflict
+		retry, err := p.SelectedRetries(selected)
+		if err != nil {
+			return err
 		}
 		id, err = createBatch(ctx, tx, "retry", retry, now)
 		return err

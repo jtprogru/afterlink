@@ -112,15 +112,15 @@ func (s *Store) Tick(ctx context.Context, now int64) (string, error) {
 			if err != nil {
 				return err
 			}
-			p.Cursor = preview.cursor
+			p.Cursor = preview.Cursor
 			reason = "empty"
-			if len(preview.waiting) > 0 {
-				id, err = createBatch(ctx, tx, "timer", preview.waiting, now)
+			if len(preview.Waiting) > 0 {
+				id, err = createBatch(ctx, tx, "timer", preview.Waiting, now)
 				if err != nil {
 					return err
 				}
-				first = preview.waiting[0].Seq
-				last = preview.waiting[len(preview.waiting)-1].Seq
+				first = preview.Waiting[0].Seq
+				last = preview.Waiting[len(preview.Waiting)-1].Seq
 				reason = "scheduled"
 				if due > p.NextAt {
 					reason = "catchup"

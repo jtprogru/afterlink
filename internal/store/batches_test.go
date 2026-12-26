@@ -56,6 +56,24 @@ func batchPage(t *testing.T, s *Store) Processing {
 	return p
 }
 
+func TestBatchCandidatesLimitedCursor(t *testing.T) {
+	s := batchDB(t)
+	ids := batchArticles(t, s, 15, 11, 10, 19, 20)
+	batchSQL(t, s, `UPDATE articles SET status='check' WHERE seq IN (2,5)`)
+	rows, err := s.DB.QueryContext(t.Context(), batchCandidates, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeRows(rows)
+	p, err := BatchCandidates(rows, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Cursor != 3 || len(p.Waiting) != 1 || p.Waiting[0].ArticleID != ids[2] || p.Check != 2 {
+		t.Fatalf("preview: %+v", p)
+	}
+}
+
 func TestBatchConfirmedPrefixAndStop(t *testing.T) {
 	ctx := t.Context()
 	s := batchDB(t)
@@ -127,6 +145,13 @@ func TestBatchRetryExactFailures(t *testing.T) {
 	p := batchPage(t, s).Preview
 	if p.Count != 0 || len(p.Retries) != 2 || p.Failed != 3 || p.Check != 1 || p.Saved != 1 {
 		t.Fatalf("preview: %+v", p)
+	}
+	if _, err := p.SelectedRetries(nil); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	retry, err := p.SelectedRetries(map[source.ArticleID]int64{ids[1]: failures[ids[1]]})
+	if err != nil || len(retry) != 1 || retry[0] != p.Retries[1] {
+		t.Fatalf("selected retries: %+v, %v", retry, err)
 	}
 	if _, err := s.RetryBatch(ctx, nil, 101); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
