@@ -96,7 +96,7 @@ override AFTERLINK_API_PORT := $(if $(UI_SERVICE),$(or $(AFTERLINK_API_PORT),180
 export AFTERLINK_API_PORT
 endif
 
-.PHONY: docker-config docker-build docker-init docker-up docker-check docker-logs docker-stop docker-ports
+.PHONY: docker-config docker-build docker-init docker-up docker-check docker-logs docker-stop docker-smoke docker-ports
 docker-ports:
 ifneq ($(UI_SERVICE),)
 	@AFTERLINK_PORT="$${AFTERLINK_PORT:-18000}" sh frontend/nginx-start.sh --check-ports
@@ -233,6 +233,16 @@ docker-worker-logs: ## Показать последние 100 строк жур
 docker-worker-stop: ## Остановить только отдельный обработчик, не трогая сервер
 	$(COMPOSE) stop worker
 
+.PHONY: docker-pg-smoke docker-backup-rehearse
+docker-pg-smoke: ## Проверить образы Compose и обработку на одноразовых PostgreSQL и RustFS
+	COMPOSE_FILE=compose.yaml ./tests/storage/slice.sh --compose
+
+docker-backup-rehearse: build-backup build-migrate ## Восстановить доверенный BACKUP_DIR в одноразовую пару и проверить результат
+	./tests/storage/slice.sh --recover
+
+docker-smoke: docker-pg-smoke ## Проверить Compose на PostgreSQL и прежнюю сборку на SQLite
+	./tests/docker/smoke.sh $(COMPOSE)
+
 .PHONY: docker-status docker-work-once docker-schedule-once docker-feeds-poll docker-verify
 docker-status: ## Показать состояние библиотеки и очереди в запущенном контейнере
 	$(APP_CLI) status $(APP_DIR)
@@ -343,7 +353,7 @@ docker-backup-create docker-backup-restore:
 
 docker-backup-verify: storage-backup-verify ## Проверить BACKUP_DIR без подключения к службам
 
-.PHONY: storage-backup-create storage-backup-verify storage-backup-restore build-backup
+.PHONY: storage-backup storage-backup-create storage-backup-verify storage-backup-restore build-backup
 build-backup: ## Собрать утилиту холодной копии без SQLite
 	mkdir -p dist
 	CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags '-X main.version=$(VERSION)' -o dist/afterlink-backup ./cmd/afterlink-backup
@@ -358,6 +368,63 @@ storage-backup-verify: build-backup ## Проверить комплект BACKU
 storage-backup-restore: build-backup ## Восстановить BACKUP_DIR в пустую тестовую пару (OFFLINE=1)
 	@test "$$OFFLINE" = 1 || { echo 'Нужна новая пустая пара и OFFLINE=1' >&2; exit 2; }
 	@AFTERLINK_INSTALLATION= dist/afterlink-backup restore --dir "$$BACKUP_DIR" --offline
+
+storage-backup: ## Снять, проверить и восстановить комплект после переноса 501 статьи
+	AFTERLINK_BUILD='$(VERSION)' ./tests/storage/slice.sh --backup
+
+.PHONY: storage-compare storage-migrate storage-search storage-processing storage-app storage-app-web storage-index storage-preview storage-web storage-feeds storage-feeds-web storage-feed-poll storage-feed-load storage-slice storage-failures storage-restore storage-corpus check-storage
+storage-compare: ## Сверить копию SQLite с перенесённой библиотекой без записи
+	./tests/storage/slice.sh --compare
+
+storage-migrate: ## Репетиция переноса синтетической SQLite в пустые PostgreSQL и RustFS
+	./tests/storage/slice.sh --migrate
+
+storage-search: ## Проверить выдачу, пересборку и обслуживание GIN на 5000 статьях
+	./tests/storage/slice.sh --search
+
+storage-processing: ## Проверить обработку из карточки, историю, партии и ручной HTML
+	./tests/storage/slice.sh --processing
+
+storage-app: ## Проверить сборку pgapp, CLI и обработчик без внешней сети на macOS
+	./tests/storage/slice.sh --app
+
+storage-app-web: ## Проверить pgapp в Chromium на временной библиотеке без внешней сети
+	./tests/storage/slice.sh --app-web
+
+storage-index: ## Проверить полную пересборку PostgreSQL FTS, отказы и аренды
+	./tests/storage/slice.sh --index
+
+storage-preview: ## Запустить просмотр одноразовой библиотеки до Ctrl-C
+	./tests/storage/slice.sh --preview
+
+storage-web: ## Проверить просмотр одноразовой библиотеки в Chromium
+	./tests/storage/slice.sh --web
+
+storage-feeds: ## Открыть одноразовые подписки с имитацией RSS и Atom до Ctrl-C
+	./tests/storage/slice.sh --feeds
+
+storage-feeds-web: ## Проверить управление подписками в Chromium без внешней сети
+	./tests/storage/slice.sh --feeds-web
+
+storage-feed-poll: ## Проверить одновременные опросы, добавление ссылок и повторы после перезапуска
+	./tests/storage/slice.sh --feed-poll
+
+storage-feed-load: ## Проверить рост истории подписок и планы SQL на одноразовых данных
+	./tests/storage/slice.sh --feed-load
+
+storage-slice: ## Проверить публикацию на одноразовых PostgreSQL и RustFS
+	./tests/storage/slice.sh
+
+storage-failures: ## Проверить остановку и перезапуск одноразовых служб
+	./tests/storage/slice.sh --failures
+
+storage-restore: ## Восстановить холодную копию на одноразовом стенде
+	./tests/storage/slice.sh --restore
+
+storage-corpus: ## Проверить поисковый корпус на одноразовом PostgreSQL
+	./tests/storage/corpus.sh
+
+check-storage: storage-app storage-processing storage-failures storage-restore storage-feed-poll storage-feed-load storage-index storage-corpus storage-migrate storage-compare storage-backup ## Одноразовые PostgreSQL и RustFS: отказы, восстановление, ленты, поиск и перенос
 
 .PHONY: help
 help: ## Показать команды
