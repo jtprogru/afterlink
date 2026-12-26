@@ -70,6 +70,7 @@
           <p>Каждые {{.Period}} мин, до {{.Cap}} статей. Ближайший запуск: {{.LocalTime}} ({{.Zone}}).</p>
           <form method="post" action="/processing/schedule/disable" aria-label="Отключение расписания">
             {{template "csrf" $}}
+            <input type="hidden" name="schedule_id" value="{{.ID}}">
             <button id="disable" class="secondary">Выключить расписание</button>
           </form>
         {{else}}

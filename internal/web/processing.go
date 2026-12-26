@@ -38,11 +38,12 @@ func (s *Server) processingRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /processing/schedule", s.enableSchedule)
 	mux.HandleFunc("POST /processing/schedule/disable", func(w http.ResponseWriter, r *http.Request) {
-		if !onlyFields(r.PostForm, "csrf") {
+		id, ok := articleNumber(r.PostForm.Get("schedule_id"))
+		if !ok || !onlyFields(r.PostForm, "csrf", "schedule_id") {
 			s.fail(w, r, store.ErrInvalid)
 			return
 		}
-		if err := s.store.DisableSchedule(r.Context()); err != nil {
+		if err := s.store.DisableSchedule(r.Context(), id); err != nil {
 			s.fail(w, r, err)
 			return
 		}

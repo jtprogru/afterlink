@@ -42,8 +42,12 @@ func TestTimerOnlyNew(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].ArticleID != ids[2] || page.Runs[0].FirstSeq != 5 || page.Runs[0].LastSeq != 5 {
 		t.Fatalf("second tick: %+v", page)
 	}
-	if err := s.DisableSchedule(ctx); err != nil {
+	first := page.Schedule.ID
+	if err := s.DisableSchedule(ctx, first); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.DisableSchedule(ctx, first); !errors.Is(err, ErrConflict) {
+		t.Fatal("повторное выключение", err)
 	}
 	tickAt(t, s, 280000, "disabled")
 	page = batchPage(t, s)
@@ -54,8 +58,11 @@ func TestTimerOnlyNew(t *testing.T) {
 	if err := s.EnableSchedule(ctx, plan, 280000); err != nil {
 		t.Fatal(err)
 	}
-	if batchPage(t, s).Schedule.Boundary != 6 {
-		t.Fatal("wrong boundary on re-enable")
+	if err := s.DisableSchedule(ctx, first); !errors.Is(err, ErrConflict) {
+		t.Fatal("выключение из старой вкладки", err)
+	}
+	if p := batchPage(t, s).Schedule; p == nil || p.ID == first || p.Boundary != 6 {
+		t.Fatal("не сохранилось новое расписание", p)
 	}
 }
 

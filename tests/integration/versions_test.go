@@ -285,7 +285,8 @@ func (f *installation) history(a, b store.Snapshot) {
 	for id := 1; id <= 5; id++ {
 		f.subscription(id, "pause")
 	}
-	f.post("/processing/schedule/disable", nil)
+	scheduleID := f.attribute(f.get("/processing", 200), "input", "value", "", "schedule_id")
+	f.post("/processing/schedule/disable", url.Values{"schedule_id": {scheduleID}})
 	f.ms.Add(3600000)
 	check(f.T, feeds.PollDue(ctx, f.Store, f.client, io.Discard))
 	index := filepath.Join(f.Dir, "search.sqlite3")

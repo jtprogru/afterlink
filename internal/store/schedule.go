@@ -73,9 +73,12 @@ func (s *Store) EnableSchedule(ctx context.Context, p Schedule, now int64) error
 	})
 }
 
-func (s *Store) DisableSchedule(ctx context.Context) error {
+func (s *Store) DisableSchedule(ctx context.Context, id int64) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE schedules SET enabled=0 WHERE enabled=1`)
+		err := tx.QueryRowContext(ctx, `UPDATE schedules SET enabled=0 WHERE id=? AND enabled=1 RETURNING id`, id).Scan(&id)
+		if err == sql.ErrNoRows {
+			return ErrConflict
+		}
 		return err
 	})
 }

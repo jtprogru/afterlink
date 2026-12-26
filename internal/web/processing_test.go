@@ -155,13 +155,30 @@ func TestProcessingSchedule(t *testing.T) {
 	if reason, err := db.Tick(t.Context(), 160000); err != nil || reason != "scheduled" {
 		t.Fatal(reason, err)
 	}
-	processingPost(t, s, cookie, csrf, "schedule/disable", url.Values{}, 303)
+	disableForm := func() url.Values {
+		t.Helper()
+		page := processingGet(t, s, cookie, "/processing", "", 200)
+		match := regexp.MustCompile(`name="schedule_id" value="([0-9]+)"`).FindStringSubmatch(page.Body.String())
+		if match == nil {
+			t.Fatal("в форме выключения нет ID расписания")
+		}
+		return url.Values{"schedule_id": {match[1]}}
+	}
+	for _, invalid := range []url.Values{{}, {"schedule_id": {"0"}}, {"schedule_id": {"abc"}}, {"schedule_id": {"1", "1"}}} {
+		processingPost(t, s, cookie, csrf, "schedule/disable", invalid, 422)
+	}
+	old := disableForm()
+	processingPost(t, s, cookie, csrf, "schedule/disable", old, 303)
 	w = processingGet(t, s, cookie, "/processing", "", 200)
 	for _, text := range []string{"Расписание выключено", "Поступления: 1–1", `href="#batch-1"`, `id="job-1"`} {
 		if !strings.Contains(w.Body.String(), text) {
 			t.Error(text)
 		}
 	}
+	processingPost(t, s, cookie, csrf, "schedule", v, 303)
+	current := disableForm()
+	processingPost(t, s, cookie, csrf, "schedule/disable", old, 409)
+	processingPost(t, s, cookie, csrf, "schedule/disable", current, 303)
 }
 
 func TestProcessingLongHistory(t *testing.T) {
