@@ -27,7 +27,9 @@ jobs:
       - run: make setup
       - if: runner.os == 'Linux'
         run: cd tests/e2e && ./node_modules/.bin/playwright install-deps chromium
-      - name: Run checks with loopback only
+      - if: runner.os == 'macOS'
+        run: cd tests/e2e && ./node_modules/.bin/playwright install webkit
+      - name: Check Go, Vue, browser API and both interfaces with loopback only
         env:
           GOTOOLCHAIN: local
           GOPROXY: 'off'
@@ -39,13 +41,15 @@ jobs:
               exec sudo -Hu "$SUDO_USER" env PATH="$1" GOPATH="$2" GOCACHE="$3" GOTOOLCHAIN=local GOPROXY=off npm_config_offline=true make check
             ' sh "$PATH" "$(go env GOPATH)" "$(go env GOCACHE)"
           else
-            sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*") (remote unix-socket))' make check
+            profile='(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*") (remote unix-socket))'
+            sandbox-exec -p "$profile" make check
+            sandbox-exec -p "$profile" make ui-e2e UI_BROWSER=webkit
           fi
       - name: Record build
         run: |
           go version
           dist/afterlink --version
-          shasum -a 256 dist/afterlink
+          shasum -a 256 dist/afterlink frontend/dist/assets/*.js frontend/dist/assets/*.css
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
