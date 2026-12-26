@@ -12,34 +12,35 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jtprogru/afterlink/internal/archive"
-	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/httpclient"
-	"github.com/jtprogru/afterlink/internal/search"
 	"github.com/jtprogru/afterlink/internal/store"
-	"github.com/jtprogru/afterlink/internal/worker"
 )
 
-const usage = `afterlink <команда> --data-dir /абсолютный/путь
+const usage = usageHeader + `
   init                           создать новую пустую библиотеку
   serve [--port 8000] [--worker] локальный интерфейс на 127.0.0.1
+  worker` + workerHelp + `
   work-once                      выполнить не более одного задания
   schedule-once [--at RFC3339]   запустить расчёт расписания с записью
   status                         показать состояние без записи
-  verify                         сверить файлы и отметить повреждённые версии
+  verify                         ` + verifyHelp + `
   feeds poll                     опросить включённые ленты, для которых пришёл срок
   search status|rebuild|update   состояние, пересборка или обновление индекса
   --help, --version              без открытия библиотеки`
 
 type options struct {
-	command, dir string
-	port         int
-	worker       bool
-	at           time.Time
+	command, dir      string
+	port              int
+	worker, pollFeeds bool
+	at                time.Time
 }
 
 // time.Parse also accepts a one-digit hour, a comma and offsets such as +24:00.
 var timestamp = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+
+func absolutePath(path string) bool {
+	return filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path && !strings.ContainsRune(path, 0)
+}
 
 func parse(args []string) (options, error) {
 	var o options
@@ -61,11 +62,17 @@ func parse(args []string) (options, error) {
 		fs.StringVar(&port, "port", "8000", "")
 	case "schedule-once":
 		fs.StringVar(&at, "at", "", "")
+	case "worker":
+		if !localLibrary {
+			fs.BoolVar(&o.pollFeeds, "poll-feeds", false, "")
+		}
 	case "init", "status", "verify", "work-once", "feeds poll", "search status", "search update", "search rebuild":
 	default:
 		return o, unknown
 	}
-	fs.StringVar(&o.dir, "data-dir", "", "")
+	if localLibrary {
+		fs.StringVar(&o.dir, "data-dir", "", "")
+	}
 	seen := map[string]bool{}
 	for _, arg := range args {
 		if strings.HasPrefix(arg, "-") {
@@ -79,13 +86,13 @@ func parse(args []string) (options, error) {
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return o, errors.New("неверные параметры; см. afterlink --help")
 	}
-	if !filepath.IsAbs(o.dir) || filepath.Clean(o.dir) == "/" || filepath.Clean(o.dir) != o.dir || strings.ContainsRune(o.dir, 0) {
+	if localLibrary && !absolutePath(o.dir) {
 		return o, errors.New("укажите --data-dir: абсолютный физический путь к каталогу, не корень диска")
 	}
 	if o.command == "serve" {
 		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || n == 0 {
-			return o, errors.New("порт должен быть в диапазоне 1…65535")
+		if err != nil || localLibrary && n == 0 {
+			return o, errors.New("неверный локальный порт")
 		}
 		o.port = int(n)
 	}
@@ -101,6 +108,9 @@ func parse(args []string) (options, error) {
 	return o, nil
 }
 
+var errReported = errors.New("ошибка уже выведена")
+var errSettings = errors.New("проверьте параметры подключения к PostgreSQL и RustFS")
+
 func run(ctx context.Context, args []string, out, diag io.Writer) (code int) {
 	printResult := func(text string) int {
 		if _, err := fmt.Fprintln(out, text); err != nil {
@@ -112,7 +122,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) (code int) {
 	if len(args) == 1 {
 		switch args[0] {
 		case "--version":
-			return printResult("afterlink " + version)
+			return printResult("afterlink " + version + buildSuffix)
 		case "--help", "-h":
 			return printResult(usage)
 		}
@@ -124,66 +134,32 @@ func run(ctx context.Context, args []string, out, diag io.Writer) (code int) {
 	}
 	var policy httpclient.Policy
 	switch o.command {
-	case "serve", "work-once", "feeds poll", "schedule-once":
+	case "serve", "worker", "work-once", "feeds poll", "schedule-once":
 		policy, err = httpclient.LoadPolicy()
 		if err != nil {
 			_, _ = fmt.Fprintln(diag, err)
 			return 2
 		}
 	}
-	if o.command == "init" {
-		if err = store.Init(ctx, o.dir); err != nil {
-			_, _ = fmt.Fprintln(diag, "не удалось создать библиотеку: нужен новый или пустой приватный каталог без ссылок")
-			return 1
-		}
-		return printResult("Создана пустая библиотека")
-	}
-	readOnly := o.command == "status" || strings.HasPrefix(o.command, "search ")
-	s, err := store.Open(ctx, o.dir, readOnly)
-	if err != nil {
-		_, _ = fmt.Fprintln(diag, "не удалось открыть библиотеку: проверьте каталог, права и формат")
-		return 1
-	}
-	defer func() {
-		if err := s.Close(); err != nil {
-			_, _ = fmt.Fprintln(diag, "ошибка закрытия библиотеки")
-			code = 1
-		}
-	}()
-	client := &httpclient.Client{Store: s, Policy: policy}
-	var report string
-	switch o.command {
-	case "serve":
-		err = serve(ctx, s, client, o, diag)
-	case "status":
-		report, err = s.Status(ctx)
-		if err == nil {
-			state, indexErr := search.Status(ctx, s)
-			if indexErr != nil && state == "" {
-				state = "Индекс недоступен"
-			}
-			report += "\n" + state
-		}
-	case "verify":
-		report, err = archive.Verify(ctx, s)
-	case "work-once":
-		report, err = worker.New(s, client).Once(ctx)
-	case "schedule-once":
-		report, err = s.Tick(ctx, o.at.UnixMilli())
-	case "feeds poll":
-		err = feeds.PollDue(ctx, s, client, out)
-	case "search status":
-		report, err = search.Status(ctx, s)
-	case "search rebuild":
-		report, err = search.Rebuild(ctx, s)
-	case "search update":
-		report, err = search.Update(ctx, s)
-	}
+	report, err := execute(ctx, o, policy, out, diag)
 	if report != "" {
 		code = printResult(report)
 	}
 	if err != nil {
 		switch {
+		case errors.Is(err, errReported):
+			return 1
+		case errors.Is(err, errSettings):
+			_, _ = fmt.Fprintln(diag, errSettings)
+			return 2
+		case errors.Is(err, store.ErrBinding):
+			_, _ = fmt.Fprintln(diag, store.ErrBinding)
+		case errors.Is(err, store.ErrDatabase):
+			_, _ = fmt.Fprintln(diag, store.ErrDatabase)
+		case errors.Is(err, store.ErrCleanupPending):
+			_, _ = fmt.Fprintln(diag, "Удаление файлов не завершено. Проверьте RustFS и права удаления, затем перезапустите сервер.")
+		case errors.Is(err, store.ErrBucket):
+			_, _ = fmt.Fprintln(diag, store.ErrBucket)
 		case store.IsBusy(err):
 			_, _ = fmt.Fprintln(diag, "библиотека занята")
 		case errors.Is(err, context.Canceled):

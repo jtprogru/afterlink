@@ -1,3 +1,5 @@
+//go:build !pgapp
+
 package main
 
 import (
@@ -38,7 +40,7 @@ func invoke(t *testing.T, code int, args ...string) string {
 func TestNoImplicitInit(t *testing.T) {
 	dir := cliTestDir(t)
 	t.Setenv("AFTERLINK_DATA_DIR", dir)
-	for _, cmd := range []string{"status", "serve", "verify", "work-once", "schedule-once", "search status", "search update", "search rebuild", "feeds poll"} {
+	for _, cmd := range []string{"status", "serve", "worker", "verify", "work-once", "schedule-once", "search status", "search update", "search rebuild", "feeds poll"} {
 		args := strings.Fields(cmd)
 		invoke(t, 2, args...)
 		invoke(t, 1, append(args, "--data-dir", dir)...)

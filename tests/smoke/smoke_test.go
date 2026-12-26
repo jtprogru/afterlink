@@ -4,9 +4,11 @@ package smoke
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"mime/multipart"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,6 +28,60 @@ const (
 	phrase    = "свежесть данных"
 	empty     = "articles=0 snapshots=0 jobs=0 batches=0 schedules=0 sources=0 subscriptions=0 feeds=0 discoveries=0 checks=0 attempts=0 queued=0 running=0 retry_wait=0 succeeded=0 failed=0 cancelled=0"
 )
+
+func TestWorker(t *testing.T) {
+	s := newInstallation(t)
+	s.cli(0, "init")
+	s.status(empty + " heartbeat_ms=0")
+	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
+	defer cancel()
+	cmd := s.command(ctx, "worker")
+	var logs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &logs, &logs
+	check(t, cmd.Start())
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	}()
+	var first string
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		_, heartbeat, ok := strings.Cut(s.status(empty), "heartbeat_ms=")
+		if ok && heartbeat != "0" {
+			if first != "" && heartbeat != first {
+				break
+			}
+			first = heartbeat
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("worker не обновил heartbeat")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	check(t, cmd.Process.Signal(syscall.SIGTERM))
+	check(t, cmd.Wait())
+	if strings.Contains(logs.String(), "Afterlink: http://") {
+		t.Fatal("worker запустил веб-сервер")
+	}
+	s.status(empty + " lease_until_ms=0")
+}
+
+func TestShutdownWithBrowserPreconnect(t *testing.T) {
+	s := newInstallation(t)
+	s.cli(0, "init")
+	stop := s.serve()
+	// Браузер заранее открыл TCP-соединение без HTTP-запроса.
+	c, err := net.DialTimeout("tcp4", "127.0.0.1:"+s.port, time.Second)
+	check(t, err)
+	defer func() { _ = c.Close() }()
+	s.client.CloseIdleConnections()
+	s.health() // Сервер принял следующее соединение, пока первое открыто.
+	stop(syscall.SIGTERM)
+}
 
 func TestEmptySearch(t *testing.T) {
 	s := newInstallation(t)

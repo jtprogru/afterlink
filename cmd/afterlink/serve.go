@@ -11,22 +11,19 @@ import (
 	"strconv"
 	"sync"
 	"time"
-
-	"github.com/jtprogru/afterlink/internal/httpclient"
-	"github.com/jtprogru/afterlink/internal/store"
-	"github.com/jtprogru/afterlink/internal/web"
-	"github.com/jtprogru/afterlink/internal/worker"
 )
 
-func serve(ctx context.Context, s *store.Store, c *httpclient.Client, o options, diag io.Writer) error {
+func serve(ctx context.Context, o options, diag io.Writer, timeout time.Duration, build func(string) (http.Handler, error), runWorker func(context.Context) error) error {
 	host := "127.0.0.1:" + strconv.Itoa(o.port)
-	handler, err := web.New(s, c, host)
-	if err != nil {
-		return err
-	}
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp4", host)
 	if err != nil {
 		_, _ = fmt.Fprintln(diag, "не удалось занять локальный порт")
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+	host = ln.Addr().String()
+	handler, err := build(host)
+	if err != nil {
 		return err
 	}
 	requests, abort := context.WithCancel(context.WithoutCancel(ctx))
@@ -35,7 +32,7 @@ func serve(ctx context.Context, s *store.Store, c *httpclient.Client, o options,
 	srv := &http.Server{
 		Handler: handler, ErrorLog: log.New(io.Discard, "", 0),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: c.Policy.Timeout + 45*time.Second, IdleTimeout: time.Minute,
+		WriteTimeout: timeout + 45*time.Second, IdleTimeout: time.Minute,
 		MaxHeaderBytes: 32 << 10,
 		BaseContext:    func(net.Listener) context.Context { return requests },
 		ConnState: func(_ net.Conn, state http.ConnState) {
@@ -62,7 +59,7 @@ func serve(ctx context.Context, s *store.Store, c *httpclient.Client, o options,
 	if o.worker {
 		workDone = make(chan error, 1)
 		go func() {
-			err := worker.New(s, c).Run(life)
+			err := runWorker(life)
 			if errors.Is(err, context.Canceled) && life.Err() != nil {
 				err = nil
 			}
@@ -72,7 +69,8 @@ func serve(ctx context.Context, s *store.Store, c *httpclient.Client, o options,
 	}
 	_, _ = fmt.Fprintln(diag, "Afterlink: http://"+host)
 	<-life.Done()
-	grace, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Shutdown должен успеть заметить истечение ReadHeaderTimeout у соединений без запроса.
+	grace, cancel := context.WithTimeout(context.Background(), srv.ReadHeaderTimeout+2*time.Second)
 	defer cancel()
 	shutdown := srv.Shutdown(grace)
 	if shutdown != nil {

@@ -1,0 +1,190 @@
+//go:build pgapp
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jtprogru/afterlink/internal/feeds"
+	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/pgconfig"
+	"github.com/jtprogru/afterlink/internal/postgres"
+	"github.com/jtprogru/afterlink/internal/rustfs"
+	"github.com/jtprogru/afterlink/internal/store"
+	"github.com/jtprogru/afterlink/internal/web"
+	"github.com/jtprogru/afterlink/internal/worker"
+)
+
+const (
+	localLibrary = false
+	buildSuffix  = " (pgapp)"
+	usageHeader  = `afterlink <команда> — PostgreSQL и RustFS (для постоянной пары AFTERLINK_INSTALLATION=compose)`
+	workerHelp   = " [--poll-feeds]          очередь и индекс; с флагом — также опрос лент по сроку"
+	verifyHelp   = "сверить остановленный архив без записи и удаления"
+)
+
+func appConfig(command string) (*pgx.ConnConfig, *rustfs.Client, error) {
+	readOnly := command == "status" || command == "search status" || command == "verify"
+	cfg, bucket, err := pgconfig.Config("afterlink", !readOnly)
+	if err == nil && command == "worker" {
+		cfg.RuntimeParams["application_name"] = "afterlink-worker"
+	}
+	return cfg, bucket, err
+}
+
+func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag io.Writer) (report string, err error) {
+	cfg, bucket, err := appConfig(o.command)
+	if err != nil {
+		return "", errSettings
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return "", postgres.ErrDatabase
+	}
+	defer func() { err = errors.Join(err, conn.Close(context.Background())) }()
+	if o.command == "init" {
+		if err := postgres.Init(ctx, conn, bucket); err != nil {
+			return "", err
+		}
+		return "Создана пустая библиотека", nil
+	}
+	l, err := postgres.Open(ctx, conn, bucket)
+	if err != nil {
+		return "", err
+	}
+	client := &httpclient.Client{Policy: policy}
+	switch o.command {
+	case "serve":
+		key, secret := os.Getenv("AFTERLINK_DELETE_ID"), os.Getenv("AFTERLINK_DELETE_SECRET")
+		if key != "" || secret != "" {
+			deleter, err := rustfs.New(os.Getenv("AWS_ENDPOINT_URL_S3"), os.Getenv("S3_BUCKET"), key, secret)
+			if err != nil {
+				return "", errSettings
+			}
+			if err := l.EnableDeletion(ctx, deleter); err != nil {
+				return "", err
+			}
+		}
+		newApp := web.NewDirect
+		if os.Getenv("AFTERLINK_INSTALLATION") == "compose" || os.Getenv("AFTERLINK_UI") == "installed" {
+			newApp = web.NewInstalled
+		}
+		build := func(host string) (http.Handler, error) {
+			h, err := newApp(l, client, host, o.worker)
+			if err != nil {
+				return nil, err
+			}
+			return sessionHandler(ctx, h, policy.Timeout+30*time.Second), nil
+		}
+		return "", serve(ctx, o, diag, policy.Timeout, build, func(ctx context.Context) error { return background(ctx, cfg, l, client, false) })
+	case "status":
+		return l.Status(ctx)
+	case "verify":
+		stats, err := l.WalkArchive(ctx, nil)
+		if err != nil {
+			return "", err
+		}
+		if stats.Unreferenced != 0 {
+			err = store.ErrConflict
+		}
+		return fmt.Sprintf("objects=%d bytes=%d reserved=%d unreferenced=%d", stats.Objects, stats.Bytes, stats.NotUploaded, stats.Unreferenced), err
+	case "worker":
+		return "", background(ctx, cfg, l, client, o.pollFeeds)
+	case "work-once":
+		taken, err := worker.WorkOnce(ctx, l, client)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("claimed=%t", taken), nil
+	case "schedule-once":
+		return l.Tick(ctx, o.at.UnixMilli())
+	case "feeds poll":
+		return "", feeds.PollDue(ctx, l, client, out)
+	case "search status":
+		return l.IndexStatus(ctx)
+	case "search rebuild":
+		n, err := l.RebuildIndex(ctx)
+		return fmt.Sprintf("rebuilt=%d", n), err
+	case "search update":
+		if _, err = l.QueueMissingIndex(ctx); err != nil {
+			return "", err
+		}
+		n, err := l.UpdateIndex(ctx)
+		return fmt.Sprintf("delivered=%d", n), err
+	}
+	return "", store.ErrInvalid
+}
+
+// A web session has one pgx.Conn. A browser abort must not invalidate that session.
+func sessionHandler(ctx context.Context, h http.Handler, timeout time.Duration) http.Handler {
+	slot := make(chan struct{}, 1)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-r.Context().Done():
+			return
+		case <-request.Done():
+			http.Error(w, "Библиотека занята", http.StatusServiceUnavailable)
+			return
+		}
+		h.ServeHTTP(w, r.WithContext(request))
+	})
+}
+
+// Очередь и индексатор всегда работают на отдельных сессиях.
+func background(ctx context.Context, cfg *pgx.ConnConfig, app *postgres.Library, client *httpclient.Client, pollFeeds bool) (err error) {
+	var sessions [2]*postgres.Library
+	for i := range sessions {
+		conn, e := pgx.ConnectConfig(ctx, cfg)
+		if e != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return postgres.ErrDatabase
+		}
+		defer func() { err = errors.Join(err, conn.Close(context.Background())) }()
+		sessions[i], err = app.Session(ctx, conn)
+		if err != nil {
+			return err
+		}
+	}
+	consumers := []func(context.Context) error{
+		func(ctx context.Context) error { return worker.RunQueue(ctx, sessions[0], client) },
+		sessions[1].RunIndexer,
+	}
+	if pollFeeds {
+		// Только у отдельного worker основная сессия не занята HTTP-сервером.
+		consumers = append(consumers, func(ctx context.Context) error { return feeds.RunPoller(ctx, app, client) })
+	}
+	return runConsumers(ctx, consumers...)
+}
+
+func runConsumers(ctx context.Context, consumers ...func(context.Context) error) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, len(consumers))
+	for _, run := range consumers {
+		go func() { done <- run(ctx) }()
+	}
+	first := <-done
+	if ctx.Err() != nil && errors.Is(first, context.Canceled) {
+		first = nil
+	}
+	stop()
+	for range consumers[1:] {
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			first = errors.Join(first, err)
+		}
+	}
+	return first
+}
