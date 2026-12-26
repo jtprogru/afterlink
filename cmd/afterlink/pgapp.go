@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,7 +32,7 @@ const (
 )
 
 func appConfig(command string) (*pgx.ConnConfig, *rustfs.Client, error) {
-	readOnly := command == "status" || command == "search status" || command == "verify"
+	readOnly := command == "status" || command == "search status" || command == "verify" || strings.HasPrefix(command, "export ")
 	cfg, bucket, err := pgconfig.Config("afterlink", !readOnly)
 	if err == nil && command == "worker" {
 		cfg.RuntimeParams["application_name"] = "afterlink-worker"
@@ -95,6 +96,24 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 			err = store.ErrConflict
 		}
 		return fmt.Sprintf("objects=%d bytes=%d reserved=%d unreferenced=%d", stats.Objects, stats.Bytes, stats.NotUploaded, stats.Unreferenced), err
+	case "export articles", "export feeds":
+		var n, unknown int
+		err := store.PublishExport(ctx, o.output, func(w io.Writer) error {
+			var err error
+			if o.command == "export articles" {
+				n, err = l.ExportArticles(ctx, w)
+			} else {
+				n, unknown, err = l.ExportFeeds(ctx, w, o.format)
+			}
+			return err
+		})
+		if err != nil {
+			return "", err
+		}
+		if o.command == "export articles" {
+			return fmt.Sprintf("articles=%d", n), nil
+		}
+		return fmt.Sprintf("feeds=%d unknown=%d", n, unknown), nil
 	case "worker":
 		return "", background(ctx, cfg, l, client, o.pollFeeds)
 	case "work-once":

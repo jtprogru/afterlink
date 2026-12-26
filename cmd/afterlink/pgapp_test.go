@@ -31,7 +31,7 @@ func TestPostgresCLI(t *testing.T) {
 	if v := call(0, "--version"); !strings.Contains(v, "pgapp") {
 		t.Fatal("сборка не различима")
 	}
-	for _, args := range []string{"init", "serve --port 0 --worker", "worker", "work-once", "schedule-once --at 2030-01-02T00:00:00Z", "feeds poll", "status", "verify", "search status", "search update", "search rebuild"} {
+	for _, args := range []string{"init", "serve --port 0 --worker", "worker", "work-once", "schedule-once --at 2030-01-02T00:00:00Z", "feeds poll", "status", "verify", "export feeds --format atom --output /secret-path", "export articles --output /secret-path", "search status", "search update", "search rebuild"} {
 		if _, err := parse(strings.Fields(args)); err != nil {
 			t.Errorf("команда не принята: %s", args)
 		}
@@ -40,7 +40,7 @@ func TestPostgresCLI(t *testing.T) {
 			t.Error("принят --data-dir")
 		}
 	}
-	for _, args := range []string{"serve --port 65536", "serve --host 0.0.0.0", "serve --worker --poll-feeds", "status --worker", "schedule-once --at 2025-01-02T03:04:05+24:00"} {
+	for _, args := range []string{"serve --port 65536", "serve --host 0.0.0.0", "serve --worker --poll-feeds", "status --worker", "schedule-once --at 2025-01-02T03:04:05+24:00", "export articles --output relative", "export feeds --format rss --format atom --output /abc", "export feeds --format xml --output /abc"} {
 		if _, err := parse(strings.Fields(args)); err == nil {
 			t.Errorf("неверный вызов %s", args)
 		}
@@ -59,7 +59,7 @@ func TestAppConfigCompose(t *testing.T) {
 	}
 	for _, tc := range []struct{ command, readOnly, app string }{
 		{"worker", "off", "afterlink-worker"}, {"serve", "off", ""}, {"status", "on", ""},
-		{"search status", "on", ""}, {"verify", "on", ""},
+		{"search status", "on", ""}, {"verify", "on", ""}, {"export feeds", "on", ""}, {"export articles", "on", ""},
 	} {
 		cfg, _, err := appConfig(tc.command)
 		if err != nil || cfg.RuntimeParams["application_name"] != tc.app || cfg.RuntimeParams["default_transaction_read_only"] != tc.readOnly {

@@ -220,7 +220,30 @@ func TestAfterlinkBinary(t *testing.T) {
 		t.Fatal("ожидался один общий HTML")
 	}
 	stop(os.Interrupt)
+	articles := filepath.Join(s.cwd, "articles.txt")
+	contains(t, s.cli(0, "export articles", "--output", articles), "articles=1")
+	data, err := os.ReadFile(articles)
+	check(t, err)
+	if string(data) != original+"\n" {
+		t.Fatal("ожидалась одна ссылка независимо от числа снимков")
+	}
 	s.cli(0, "verify")
+}
+
+func TestEmptyExport(t *testing.T) {
+	s := newInstallation(t)
+	s.cli(0, "init")
+	for name, want := range map[string]string{"articles": "", "feeds": "{\"version\":1,\"feeds\":[]}\n"} {
+		path := filepath.Join(s.cwd, name)
+		s.cli(0, "export "+name, "--output", path)
+		s.cli(1, "export "+name, "--output", path)
+		data, err := os.ReadFile(path)
+		check(t, err)
+		if string(data) != want {
+			t.Fatalf("%s: %q", name, data)
+		}
+	}
+	s.status(empty + " heartbeat_ms=0")
 }
 
 func absent(t *testing.T, path string) {

@@ -35,7 +35,7 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 		}
 		return "Создана пустая библиотека", nil
 	}
-	readOnly := o.command == "status" || strings.HasPrefix(o.command, "search ")
+	readOnly := o.command == "status" || strings.HasPrefix(o.command, "search ") || strings.HasPrefix(o.command, "export ")
 	s, err := store.Open(ctx, o.dir, readOnly)
 	if err != nil {
 		_, _ = fmt.Fprintln(diag, "не удалось открыть библиотеку: проверьте каталог, права и формат")
@@ -65,6 +65,8 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 		return report, err
 	case "verify":
 		return archive.Verify(ctx, s)
+	case "export articles", "export feeds":
+		return export(ctx, s, o)
 	case "worker":
 		return "", worker.New(s, client).Run(ctx)
 	case "work-once":

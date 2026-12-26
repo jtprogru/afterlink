@@ -25,11 +25,15 @@ const usage = usageHeader + `
   status                         показать состояние без записи
   verify                         ` + verifyHelp + `
   feeds poll                     опросить включённые ленты, для которых пришёл срок
+  export articles --output FILE  записать адреса статей в новый файл
+  export feeds --output FILE [--format rss|atom]
+                                 записать полные адреса лент и подписки в JSON
   search status|rebuild|update   состояние, пересборка или обновление индекса
   --help, --version              без открытия библиотеки`
 
 type options struct {
 	command, dir      string
+	output, format    string
 	port              int
 	worker, pollFeeds bool
 	at                time.Time
@@ -49,7 +53,7 @@ func parse(args []string) (options, error) {
 		return o, unknown
 	}
 	o.command, args = args[0], args[1:]
-	if (o.command == "search" || o.command == "feeds") && len(args) > 0 {
+	if (o.command == "search" || o.command == "feeds" || o.command == "export") && len(args) > 0 {
 		o.command += " " + args[0]
 		args = args[1:]
 	}
@@ -62,6 +66,11 @@ func parse(args []string) (options, error) {
 		fs.StringVar(&port, "port", "8000", "")
 	case "schedule-once":
 		fs.StringVar(&at, "at", "", "")
+	case "export articles", "export feeds":
+		fs.StringVar(&o.output, "output", "", "")
+		if o.command == "export feeds" {
+			fs.StringVar(&o.format, "format", "", "")
+		}
 	case "worker":
 		if !localLibrary {
 			fs.BoolVar(&o.pollFeeds, "poll-feeds", false, "")
@@ -88,6 +97,12 @@ func parse(args []string) (options, error) {
 	}
 	if localLibrary && !absolutePath(o.dir) {
 		return o, errors.New("укажите --data-dir: абсолютный физический путь к каталогу, не корень диска")
+	}
+	if strings.HasPrefix(o.command, "export ") && !absolutePath(o.output) {
+		return o, errors.New("укажите --output: абсолютный физический путь к новому файлу")
+	}
+	if seen["format"] && o.format != "rss" && o.format != "atom" {
+		return o, errors.New("--format требует rss или atom")
 	}
 	if o.command == "serve" {
 		n, err := strconv.ParseUint(port, 10, 16)
