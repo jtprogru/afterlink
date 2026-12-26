@@ -64,11 +64,31 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestResolveToptal(t *testing.T) {
+	const base = "https://www.toptal.com/developers/"
+	const path = "android/example-post"
+	want := Address{Adapter: "www.toptal.com", ExternalKey: "developers/" + path, URL: base + path}
+	for _, raw := range []string{base + path, base + path + "/?utm_source=feed#topic"} {
+		if got, err := Resolve(raw); err != nil || got != want {
+			t.Errorf("адрес статьи: %+v, %v", got, err)
+		}
+	}
+	for _, raw := range []string{base + "blog", base + "blog.rss", base + "blog/back-end", base + "resume/someone", base + "android", base + "android/interview-questions", base + "android/hiring-guide", base + path + "/more", base + "android/../post", base + "android/a%2Fb", base + "java/x.html", base + "java/" + strings.Repeat("a", 3000), "https://www.toptal.com/designers/ui/example-post", "https://www.toptal.com.example.org/developers/ai/example-post"} {
+		if _, err := Resolve(raw); err == nil {
+			t.Errorf("не статья: %s", raw)
+		}
+	}
+}
+
 func TestResolveImageHosts(t *testing.T) {
 	expected := map[string][]string{
-		"habr.com":   {"habrastorage.org"},
-		"xakep.ru":   {"xakep.ru", "static.xakep.ru"},
-		"medium.com": {"miro.medium.com", "cdn-images-1.medium.com", "cdn-images-2.medium.com"},
+		"habr.com":          {"habrastorage.org"},
+		"xakep.ru":          {"xakep.ru", "static.xakep.ru"},
+		"www.toptal.com":    {"bs-uploads.toptal.io", "assets.toptal.io"},
+		"stackabuse.com":    {},
+		"www.atlassian.com": {"atlassianblog.wpengine.com"},
+		"www.reddit.com":    {},
+		"medium.com":        {"miro.medium.com", "cdn-images-1.medium.com", "cdn-images-2.medium.com"},
 	}
 	if len(Domains()) != len(expected) || len(ImageHosts("alien.example")) != 0 {
 		t.Fatal(Domains())

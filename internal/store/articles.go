@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/source"
@@ -13,6 +15,25 @@ import (
 // ArticleIdentity uses a typed key distinct from an unsupported URL in the inbox.
 func ArticleIdentity(a source.Address) string {
 	return "article:" + a.Adapter + ":" + a.ExternalKey
+}
+
+// LegacyDomains — площадки, на которых до появления адаптера находки получали ключ url:.
+func LegacyDomains() []string {
+	return []string{"www.toptal.com", "stackabuse.com", "www.atlassian.com", "www.reddit.com"}
+}
+
+// LegacyDiscovery проверяет прежний ключ находки после успешного source.Resolve(raw).
+func LegacyDiscovery(a source.Address, identity, raw string) bool {
+	return slices.Contains(LegacyDomains(), a.Adapter) && identity == "url:"+raw
+}
+
+// LegacyKeys учитывает обе записи пути на начальной границе, где остался только отпечаток.
+func LegacyKeys(a source.Address, raw string) map[string]bool {
+	if !slices.Contains(LegacyDomains(), a.Adapter) {
+		return nil
+	}
+	base := "url:" + strings.TrimSuffix(a.URL, "/")
+	return map[string]bool{base: true, base + "/": true, "url:" + raw: true}
 }
 
 // AddArticle saves a single manually chosen address without enqueuing work.
@@ -93,6 +114,9 @@ func AddArticleTx(ctx context.Context, tx *sql.Tx, addr source.Address, origin s
 		if err != nil || original != existing || existingID != id || existing.Adapter != addr.Adapter || existing.ExternalKey != addr.ExternalKey {
 			return "", false, ErrConflict
 		}
+	}
+	if err := adoptLegacyDiscovery(ctx, tx, addr, addr.URL); err != nil {
+		return "", false, err
 	}
 	var raw string
 	var linked sql.NullString

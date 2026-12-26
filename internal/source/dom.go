@@ -51,6 +51,19 @@ func first(root *html.Node, match func(*html.Node) bool) *html.Node {
 	return nil
 }
 
+func uniqueElement(root *html.Node, match func(*html.Node) bool) *html.Node {
+	var found *html.Node
+	for n := range root.Descendants() {
+		if n.Type == html.ElementNode && match(n) {
+			if found != nil {
+				return nil
+			}
+			found = n
+		}
+	}
+	return found
+}
+
 func firstTag(root *html.Node, tag string) *html.Node {
 	return first(root, func(n *html.Node) bool { return n.Data == tag })
 }

@@ -43,6 +43,9 @@ type Document struct {
 	Body *html.Node
 }
 
+// ErrUnsupported отличает страницу без адаптера от неверного или неоднозначного адреса.
+var ErrUnsupported = errors.New("нет адаптера для этой страницы")
+
 var ErrPaywall = errors.New("доступен только фрагмент статьи, требуется подписка")
 
 type adapter struct {
@@ -72,6 +75,13 @@ func init() {
 			domain: "medium.com", imageHosts: []string{"miro.medium.com", "cdn-images-1.medium.com", "cdn-images-2.medium.com"},
 			parse: parseMedium, paywall: mediumPaywall, extract: extractMedium,
 		},
+		adapter{
+			domain: "www.toptal.com", imageHosts: []string{"bs-uploads.toptal.io", "assets.toptal.io"},
+			parse: parseToptal, extract: extractToptal,
+		},
+		adapter{domain: "stackabuse.com", parse: parseStackAbuse, paywall: blogPaywall, extract: extractPublicBlog},
+		adapter{domain: "www.atlassian.com", imageHosts: []string{"atlassianblog.wpengine.com"}, parse: parseAtlassian, paywall: blogPaywall, extract: extractPublicBlog},
+		adapter{domain: "www.reddit.com", parse: parseReddit, extract: extractReddit},
 	)
 }
 
@@ -141,7 +151,7 @@ func articleURL(raw string) (*url.URL, error) {
 		return nil, errURL
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Opaque != "" || u.Path == "" || u.Host != "" && !hostPattern.MatchString(u.Host) {
+	if err != nil || u.User != nil || u.Opaque != "" || u.Host == "" && u.Path == "" || u.Host != "" && !hostPattern.MatchString(u.Host) {
 		return nil, errURL
 	}
 	if strings.Contains(u.Path, "..") || u.Path == "." || strings.Contains(u.Path, "/./") || strings.HasSuffix(u.Path, "/.") || escapedSeparator.MatchString(u.RawPath) {
@@ -172,7 +182,7 @@ func Resolve(raw string) (Address, error) {
 		}
 	}
 	if a.Adapter == "" {
-		return Address{}, errURL
+		return Address{}, ErrUnsupported
 	}
 	return a, nil
 }
