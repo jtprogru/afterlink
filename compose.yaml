@@ -1,0 +1,112 @@
+# Готовая пара: make docker-up. Новая: make docker-storage-init, затем init ИЛИ перенос.
+name: afterlink-04
+
+x-runtime: &runtime
+  image: ${COMPOSE_PROJECT_NAME}-pgapp${AFTERLINK_API_PORT:+-uiapi}:local
+  network_mode: host
+  env_file: ${AFTERLINK_CONFIG_DIR:-${HOME}/.config/afterlink/stand-04}/client.env
+  environment:
+    AFTERLINK_INSTALLATION: ${AFTERLINK_INSTALLATION-compose}
+    AFTERLINK_UI: ${AFTERLINK_UI:-installed}
+    AFTERLINK_UI_PORT: ${AFTERLINK_API_PORT:+${AFTERLINK_PORT:-18000}}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:mode=1777,nosuid,nodev,noexec
+
+services:
+  afterlink:
+    <<: *runtime
+    build:
+      context: .
+      args:
+        BUILD_TAGS: pgapp${AFTERLINK_API_PORT:+,uiapi}
+    env_file:
+      - ${AFTERLINK_CONFIG_DIR:-${HOME}/.config/afterlink/stand-04}/client.env
+      - path: ${AFTERLINK_CONFIG_DIR:-${HOME}/.config/afterlink/stand-04}/delete.env
+        required: false
+    command: ["serve", "--port", "${AFTERLINK_API_PORT:-${AFTERLINK_PORT:-18000}}"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:${AFTERLINK_API_PORT:-${AFTERLINK_PORT:-18000}}/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  ui:
+    profiles: [ui]
+    image: ${COMPOSE_PROJECT_NAME}-ui:local
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    network_mode: host
+    environment:
+      AFTERLINK_PORT: ${AFTERLINK_PORT:-18000}
+      AFTERLINK_API_PORT: ${AFTERLINK_API_PORT:-18080}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev,noexec,size=64m
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:${AFTERLINK_PORT:-18000}/index.html"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  worker:
+    <<: *runtime
+    command: ["worker", "--poll-feeds"]
+    stop_grace_period: 15s
+
+  # Хранилища запускаются первыми, остаются доступны при остановке клиентов.
+  pg:
+    profiles: [storage]
+    image: postgres@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0 # 18.7-bookworm
+    platform: linux/arm64
+    container_name: afterlink-04-pg
+    labels:
+      afterlink.stand: "04"
+    env_file: ${HOME}/.config/afterlink/stand-04/pg.env
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+
+  s3:
+    profiles: [storage]
+    image: rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620 # 1.1.0
+    platform: linux/arm64
+    container_name: afterlink-04-s3
+    labels:
+      afterlink.stand: "04"
+    env_file: ${HOME}/.config/afterlink/stand-04/s3.env
+    environment:
+      RUSTFS_CONSOLE_ENABLE: "false"
+    command: ["/data"]
+    ports:
+      - "127.0.0.1:19000:9000"
+    volumes:
+      - s3:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 5s
+
+volumes:
+  # Сохранено для совместимости с локальным override. В pgapp том не монтируется.
+  library:
+  # Тома хранилищ внешние: при потере не подставлять пустой том.
+  pg:
+    external: true
+    name: afterlink-04-pg
+  s3:
+    external: true
+    name: afterlink-04-s3
+
+networks:
+  default:
+    external: true
+    name: afterlink-04

@@ -1,0 +1,60 @@
+pid /tmp/nginx.pid;
+error_log /dev/null;
+events {}
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log off;
+    server_tokens off;
+    client_body_temp_path /tmp/body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    client_max_body_size 21m;
+    large_client_header_buffers 4 72k;
+
+    server {
+        listen 127.0.0.1:${AFTERLINK_PORT};
+        root /srv/ui;
+        if ($http_host != "127.0.0.1:${AFTERLINK_PORT}") { return 400; }
+        if ($request !~ "^[A-Z]+ /") { return 400; }
+
+        add_header Cache-Control no-store always;
+        add_header Referrer-Policy no-referrer always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+        error_page 413 = @too_large;
+        error_page 502 504 = @unavailable;
+        location @too_large {
+            default_type application/json;
+            return 413 '{"error":{"code":"too_large","message":"Слишком большой запрос."}}';
+        }
+        location @unavailable {
+            default_type application/json;
+            return 502 '{"error":{"code":"unavailable","message":"Нет связи с API. Проверьте результат перед повтором."}}';
+        }
+
+        location ~ ^/(healthz$|api/(ui/v1/|v1/articles$)|articles/[^/]+/(snapshots/[^/]+/)?(files|assets)/) {
+            # Не дублируем заголовки защиты Go, включая CSP для файлов.
+            add_header X-DNS-Prefetch-Control off always;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header Forwarded "";
+            proxy_set_header X-Forwarded-For "";
+            proxy_set_header X-Forwarded-Host "";
+            proxy_set_header X-Forwarded-Proto "";
+            proxy_set_header X-Forwarded-Port "";
+            proxy_next_upstream off;
+            proxy_buffering off;
+            proxy_redirect off;
+            proxy_pass http://127.0.0.1:${AFTERLINK_API_PORT};
+        }
+
+        location /assets/ { try_files $uri =404; }
+        location ~ ^/(index\.html|catalog|collection|inbox|sources|processing|search(/[^/]+/[^/]+/blocks/[0-9]+)?|articles/[^/]+(/(snapshots/[^/]+/)?read)?)?$ {
+            try_files /index.html =404;
+        }
+        location / { return 404; }
+    }
+}

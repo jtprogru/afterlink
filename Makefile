@@ -72,6 +72,293 @@ check: ## Полная проверка после setup
 	$(MAKE) test smoke e2e ui-check ui-contract ui-e2e
 	git diff --exit-code -- go.mod go.sum tests/e2e/package-lock.json frontend/package-lock.json
 
+# Не передавать реквизиты Compose удалённому демону даже при смене контекста.
+ifneq ($(filter docker-% storage-% check-storage,$(filter-out docker-backup-verify storage-backup-verify,$(MAKECMDGOALS))),)
+LOCAL_DOCKER := $(or $(DOCKER_HOST),$(shell docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null))
+ifeq ($(filter unix:///%,$(LOCAL_DOCKER)),)
+$(error Нужен локальный Docker через Unix-сокет)
+endif
+override export DOCKER_HOST := $(LOCAL_DOCKER)
+unexport DOCKER_CONTEXT
+endif
+COMPOSE := docker compose
+APP_CLI := $(COMPOSE) exec -T afterlink afterlink
+SQLITE_COMPOSE := $(filter compose.sqlite.yaml,$(firstword $(subst :, ,$(COMPOSE_FILE))))
+APP_DIR := $(if $(SQLITE_COMPOSE),--data-dir /library)
+STORAGE_IMAGES := $(COMPOSE) config --no-env-resolution --images pg s3
+
+# Пока владелец не подтвердил переход, make docker-up сохраняет встроенный интерфейс.
+UI_SERVICE := $(if $(SQLITE_COMPOSE),,$(if $(filter 1,$(SPLIT_UI)),ui))
+APP_SERVICES := afterlink $(UI_SERVICE)
+APP_CLIENTS := worker $(if $(SQLITE_COMPOSE),,ui) afterlink
+ifneq ($(filter docker-%,$(MAKECMDGOALS)),)
+override AFTERLINK_API_PORT := $(if $(UI_SERVICE),$(or $(AFTERLINK_API_PORT),18080))
+export AFTERLINK_API_PORT
+endif
+
+.PHONY: docker-config docker-build docker-init docker-up docker-check docker-logs docker-stop docker-ports
+docker-ports:
+ifneq ($(UI_SERVICE),)
+	@AFTERLINK_PORT="$${AFTERLINK_PORT:-18000}" sh frontend/nginx-start.sh --check-ports
+endif
+
+docker-config: docker-ports ## Проверить конфигурацию приложения без вывода секретов
+	$(COMPOSE) --profile worker --profile ui config --quiet $(APP_SERVICES) worker
+
+docker-build: docker-ports ## Пересобрать образы приложения без перезапуска (отдельный UI: SPLIT_UI=1)
+	$(COMPOSE) --profile ui build $(APP_SERVICES)
+
+ifneq ($(SQLITE_COMPOSE),)
+docker-init:
+	$(COMPOSE) run --rm --build afterlink init --data-dir /library
+
+.PHONY: docker-import
+docker-import: SHELL := /bin/bash
+docker-import:
+	@set -eo pipefail; dir="$${IMPORT_DIR:?Укажите IMPORT_DIR}"; \
+	test -s "$$dir/.afterlink" && test -s "$$dir/afterlink.sqlite3" && test -d "$$dir/objects" || \
+		{ echo 'В IMPORT_DIR нет полной библиотеки' >&2; exit 1; }; \
+	for suffix in journal wal shm; do \
+		test ! -e "$$dir/afterlink.sqlite3-$$suffix" || { echo 'Сначала закройте библиотеку' >&2; exit 1; }; \
+	done; \
+	COPYFILE_DISABLE=1 tar -C "$$dir" -cf - .afterlink afterlink.sqlite3 objects | \
+	$(COMPOSE) run --rm --no-deps -T --entrypoint sh afterlink -ec '\
+		cd /library; \
+		contents=$$(ls -A); test -z "$$contents" || { echo "Том библиотеки не пуст" >&2; exit 1; }; \
+		umask 077; tar -xf -; \
+		afterlink verify --data-dir /library; \
+		afterlink search rebuild --data-dir /library; \
+		afterlink status --data-dir /library'
+
+docker-up:
+	$(COMPOSE) up -d --build --force-recreate --wait --wait-timeout 45 afterlink
+	$(MAKE) docker-check
+	$(if $(filter 1,$(WORKER)),$(MAKE) docker-worker-up)
+
+else
+.PHONY: docker-app-up docker-api-up docker-ui-up
+docker-init: docker-storage-up docker-build ## Создать библиотеку только в новой пустой паре PostgreSQL и RustFS
+	$(COMPOSE) run --rm --no-deps -T afterlink init
+
+docker-up: docker-ports docker-storage-up ## Запустить хранилища, сервер и worker (отдельный UI: SPLIT_UI=1)
+	$(MAKE) docker-app-up
+	$(MAKE) docker-worker-check
+
+docker-app-up: docker-build
+	$(COMPOSE) run --rm --no-deps -T afterlink status
+	$(COMPOSE) --profile ui stop $(APP_CLIENTS)
+	$(COMPOSE) --profile ui up -d --no-build --pull never --force-recreate --wait --wait-timeout 60 $(APP_SERVICES)
+	$(MAKE) docker-worker-start
+
+docker-api-up: docker-ports ## Перезапустить только API без запуска worker (SPLIT_UI=1)
+	@test "$(UI_SERVICE)" = ui || { echo 'Укажите SPLIT_UI=1' >&2; exit 1; }
+	@worker=$$($(COMPOSE) ps -q worker) || exit 1; test -z "$$worker" || { echo 'Сначала остановите обработчик' >&2; exit 1; }
+	$(COMPOSE) up -d --no-deps --build --force-recreate --wait --wait-timeout 60 afterlink
+
+docker-ui-up: docker-ports ## Перезапустить только Nginx и статику (SPLIT_UI=1)
+	@test "$(UI_SERVICE)" = ui || { echo 'Укажите SPLIT_UI=1' >&2; exit 1; }
+	$(COMPOSE) --profile ui up -d --no-deps --build --force-recreate --wait --wait-timeout 60 ui
+endif
+
+.PHONY: docker-pages
+docker-check: ## Показать образы и проверить запущенный Afterlink без перезапуска
+docker-pages: ## Проверить страницы и ресурсы интерфейса без вывода содержимого библиотеки
+docker-check docker-pages docker-reactions-check:
+	@bash ops/docker-check.sh $@
+
+docker-logs: ## Показать последние 100 строк журнала Afterlink
+	$(COMPOSE) --profile ui logs --tail 100 afterlink $(if $(SQLITE_COMPOSE),,ui)
+
+.PHONY: docker-app-stop
+docker-app-stop: ## Остановить клиентов для холодной копии
+	$(COMPOSE) --profile worker --profile ui stop $(APP_CLIENTS)
+
+docker-stop: docker-app-stop ## Остановить приложение и хранилища, сохранив тома
+ifeq ($(SQLITE_COMPOSE),)
+	$(MAKE) docker-storage-stop
+endif
+
+.PHONY: docker-rm docker-worker-up docker-worker-check docker-worker-logs docker-worker-stop docker-worker-volume
+docker-rm: ## Удалить остановленные контейнеры приложения, сохранив тома
+	$(COMPOSE) --profile worker --profile ui rm -f $(APP_CLIENTS)
+
+ifneq ($(SQLITE_COMPOSE),)
+docker-worker-up:
+	$(COMPOSE) up --no-start --build --no-deps worker
+	$(MAKE) docker-worker-volume
+	$(COMPOSE) start worker
+	$(MAKE) docker-worker-check
+
+docker-worker-volume:
+	@set -e; volume() { \
+		id=$$($(COMPOSE) --profile worker ps -aq "$$1"); \
+		test -n "$$id" || { echo "Нет контейнера $$1 в этом проекте" >&2; return 1; }; \
+		docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/library") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$$id"; \
+	}; app=$$(volume afterlink); queue=$$(volume worker); \
+	test -n "$$app" && test "$$app" = "$$queue" || { echo 'У сервера и обработчика разные тома /library. Проверьте проект и compose.override.yaml.' >&2; exit 1; }
+
+docker-worker-check: docker-worker-volume
+	$(COMPOSE) ps -a worker
+	@$(COMPOSE) exec -T worker sh -ec '\
+		heartbeat() { report=$$(afterlink status --data-dir /library); echo "$${report##*heartbeat_ms=}" | head -n 1; }; \
+		before=$$(heartbeat); i=0; while [ $$i -lt 15 ]; do \
+			sleep 1; now=$$(heartbeat); \
+			if [ "$$now" -gt "$$before" ]; then echo "Обработчик активен: heartbeat_ms=$$now"; exit 0; fi; \
+			i=$$((i+1)); \
+		done; echo "Нет нового сигнала обработчика. См. make docker-worker-logs" >&2; exit 1'
+
+else
+.PHONY: docker-worker-start
+docker-worker-up: docker-worker-start ## Запустить обработчик на том же образе, что и сервер, без пересборки
+	$(MAKE) docker-worker-check
+
+docker-worker-start: docker-check
+	@$(APP_CLI) status >/dev/null
+	$(COMPOSE) up --no-start --no-build --pull never --no-deps worker
+	@bash ops/worker-binding.sh
+	$(COMPOSE) start worker
+
+docker-worker-check: ## Проверить образ, состояние и три соединения worker с PostgreSQL
+	@bash ops/worker-binding.sh
+	@set -e; $(COMPOSE) exec -T worker afterlink status >/dev/null; \
+	for i in 1 2 3 4 5; do \
+		n=$$($(COMPOSE) exec -T pg psql -XAt -U afterlink -d afterlink_test -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND application_name='afterlink-worker'"); \
+		if [ "$$n" = 3 ]; then echo 'Worker: сервер и обработчик на одном образе, 3 сеанса PostgreSQL'; exit 0; fi; sleep 1; \
+	done; echo 'Не подтверждены сеансы worker. См. make docker-worker-logs' >&2; exit 1
+endif
+
+docker-worker-logs: ## Показать последние 100 строк журнала обработчика
+	$(COMPOSE) logs --tail 100 worker
+
+docker-worker-stop: ## Остановить только отдельный обработчик, не трогая сервер
+	$(COMPOSE) stop worker
+
+.PHONY: docker-status docker-work-once docker-schedule-once docker-feeds-poll docker-verify
+docker-status: ## Показать состояние библиотеки и очереди в запущенном контейнере
+	$(APP_CLI) status $(APP_DIR)
+
+docker-work-once: ## Выполнить одно доступное задание (возможны запросы к сайтам)
+	$(APP_CLI) work-once $(APP_DIR)
+
+docker-schedule-once: ## Рассчитать партию по расписанию без выполнения заданий
+	$(APP_CLI) schedule-once $(APP_DIR)
+
+docker-feeds-poll: ## Опросить ленты, для которых наступил срок
+	$(APP_CLI) feeds poll $(APP_DIR)
+
+docker-verify: ## Сверить архив без удаления (SQLite может отметить повреждения)
+	$(APP_CLI) verify $(APP_DIR)
+
+.PHONY: docker-search-status docker-search-rebuild docker-search-update
+docker-search-status: ## Проверить поисковый индекс в контейнере
+	$(APP_CLI) search status $(APP_DIR)
+
+docker-search-rebuild: ## Пересобрать поисковый индекс в контейнере
+	$(APP_CLI) search rebuild $(APP_DIR)
+
+docker-search-update: ## Обновить поисковый индекс в контейнере
+	$(APP_CLI) search update $(APP_DIR)
+
+.PHONY: docker-storage-images docker-storage-pull docker-storage-init docker-storage-up docker-storage-ps
+.PHONY: docker-storage-resources docker-storage-stop docker-storage-check docker-storage-contract
+docker-storage-images: ## Показать закреплённые образы PostgreSQL и RustFS без чтения реквизитов
+	@$(STORAGE_IMAGES)
+
+docker-storage-pull: ## Загрузить недостающие образы стенда без запуска служб
+	@images=$$( $(STORAGE_IMAGES)) || exit 1; \
+	for image in $$images; do \
+		docker image inspect "$$image" >/dev/null 2>&1 || docker pull --platform linux/arm64 "$$image" || exit 1; \
+	done
+
+docker-storage-init: ## Создать новый постоянный стенд PostgreSQL и RustFS (один раз)
+	./tests/storage/setup.sh $(COMPOSE)
+
+docker-storage-up: ## Запустить только подготовленные PostgreSQL и RustFS
+	$(COMPOSE) up -d --wait --wait-timeout 60 --pull never pg s3
+
+.PHONY: docker-storage-inventory
+docker-storage-inventory: ## Проверить наличие схемы и объектов без вывода ключей и реквизитов
+	@$(COMPOSE) exec -T pg psql -XAt -U afterlink -d afterlink_test -v ON_ERROR_STOP=1 -c "SELECT 'relations='||count(*) FROM pg_class WHERE relnamespace='public'::regnamespace; SELECT 'library_meta='||coalesce(to_regclass('public.library_meta')::text,'absent');"
+	@$(COMPOSE) exec -T pg df -Pk /var/lib/postgresql
+	@$(COMPOSE) exec -T s3 df -Pk /data
+	@bash -eo pipefail -c 'source "$$HOME/.config/afterlink/stand-04/client.env"; printf "user = \"%s:%s\"\n" "$$AWS_ACCESS_KEY_ID" "$$AWS_SECRET_ACCESS_KEY" | curl -qfsS --noproxy "*" --max-time 10 --config - --aws-sigv4 aws:amz:us-east-1:s3 "http://127.0.0.1:19000/afterlink-test?list-type=2&max-keys=1" | grep -Eo "<KeyCount>[0-9]+</KeyCount>"'
+
+docker-storage-ps: ## Показать контейнеры постоянного стенда без перезапуска
+	$(COMPOSE) ps -a pg s3
+
+docker-storage-resources: ## Показать контекст и ресурсы стенда, в том числе после сбоя установки
+	docker context show
+	docker ps -a --filter label=afterlink.stand=04
+	docker volume ls --filter label=afterlink.stand=04
+	docker network ls --filter label=afterlink.stand=04
+
+docker-storage-stop: ## Остановить только PostgreSQL и RustFS, сохранив тома
+	$(COMPOSE) stop pg s3
+
+docker-storage-check: ## Проверить пустую пару до инициализации (с записью)
+	@$(MAKE) docker-storage-empty
+	./tests/storage/check.sh $(COMPOSE)
+
+docker-storage-contract: ## Проверить перенос без записи и контракт на пустом постоянном стенде
+	@$(MAKE) docker-storage-empty
+	./tests/storage/contract.sh $(COMPOSE)
+
+.PHONY: docker-storage-empty
+docker-storage-empty:
+	@report=$$($(MAKE) -s --no-print-directory docker-storage-inventory) && \
+	printf '%s\n' "$$report" | grep -qx 'relations=0' && printf '%s\n' "$$report" | grep -qx '<KeyCount>0</KeyCount>' || \
+	{ echo 'Проверка с записью разрешена только на пустом стенде.' >&2; exit 1; }
+
+.PHONY: docker-sqlite-copy docker-migrate-dry-run docker-migrate-import docker-audit-init docker-migrate-compare build-migrate
+docker-sqlite-copy: build ## Сохранить остановленный том и образы SQLite, проверить восстановление (COPY_DIR, OFFLINE=1)
+	@bash ops/sqlite-copy.sh
+
+build-migrate: ## Собрать мигратор с поддержкой старой SQLite
+	mkdir -p dist
+	CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o dist/afterlink-migrate ./cmd/afterlink-migrate
+
+docker-migrate-dry-run: build-migrate ## Проверить COPY_DIR, пустоту и свободное место перед переносом (OFFLINE=1)
+docker-migrate-import: build-migrate ## Перенести COPY_DIR в новую пустую пару (OFFLINE=1)
+docker-migrate-compare: build-migrate ## Сверить результат с COPY_DIR без записи (OFFLINE=1)
+docker-migrate-dry-run docker-migrate-import docker-migrate-compare:
+	@bash ops/storage.sh $(@:docker-migrate-%=%)
+
+.PHONY: docker-enable-reactions docker-enable-deletion docker-reactions-check
+docker-reactions-check: ## Проверить фильтр отметок без записи и вывода находок
+
+docker-enable-reactions: ## Добавить оценки находок в существующую библиотеку после резервирования (OFFLINE=1)
+	@bash ops/storage.sh enable-reactions
+
+docker-enable-deletion: ## Разрешить удаление статей после резервирования и остановки клиентов (OFFLINE=1)
+	@bash ops/storage.sh enable-deletion
+
+docker-audit-init: ## Создать отдельную учётную запись сверки после импорта (однократно, OFFLINE=1)
+	@bash ops/storage.sh audit-init
+
+.PHONY: docker-backup-create docker-backup-verify docker-backup-restore
+docker-backup-create: build-backup ## Создать холодную копию (новый BACKUP_DIR, OFFLINE=1)
+docker-backup-restore: build-backup ## Восстановить BACKUP_DIR в пустую пару (OFFLINE=1)
+docker-backup-create docker-backup-restore:
+	@bash ops/storage.sh $(@:docker-backup-%=%)
+
+docker-backup-verify: storage-backup-verify ## Проверить BACKUP_DIR без подключения к службам
+
+.PHONY: storage-backup-create storage-backup-verify storage-backup-restore build-backup
+build-backup: ## Собрать утилиту холодной копии без SQLite
+	mkdir -p dist
+	CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags '-X main.version=$(VERSION)' -o dist/afterlink-backup ./cmd/afterlink-backup
+
+storage-backup-create: build-backup ## Снять холодную копию остановленного тестового стенда (BACKUP_DIR, OFFLINE=1)
+	@test "$$OFFLINE" = 1 || { echo 'Остановите запись и укажите OFFLINE=1' >&2; exit 2; }
+	@AFTERLINK_INSTALLATION= dist/afterlink-backup create --dir "$$BACKUP_DIR" --offline
+
+storage-backup-verify: build-backup ## Проверить комплект BACKUP_DIR без подключения к службам
+	@dist/afterlink-backup verify --dir "$$BACKUP_DIR"
+
+storage-backup-restore: build-backup ## Восстановить BACKUP_DIR в пустую тестовую пару (OFFLINE=1)
+	@test "$$OFFLINE" = 1 || { echo 'Нужна новая пустая пара и OFFLINE=1' >&2; exit 2; }
+	@AFTERLINK_INSTALLATION= dist/afterlink-backup restore --dir "$$BACKUP_DIR" --offline
+
 .PHONY: help
 help: ## Показать команды
 	@awk -F ':.*## ' '/^[a-z0-9-]+:.*## / {printf "  %-26s %s\n", $$1, $$2}' $(MAKEFILE_LIST)

@@ -19,6 +19,7 @@ config.yaml
 config.yml
 test.json
 .env
+/compose.override.yaml
 *.bak
 plans/
 
