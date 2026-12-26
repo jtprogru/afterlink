@@ -37,7 +37,7 @@ func TestDecodeBoundaries(t *testing.T) {
 		rssHead + `<item><link>/a</link></item><a>` + rssTail,
 		rssHead + `<?pi hello?>` + rssTail,
 		rssHead + `&unknown;` + rssTail,
-		`<feed xmlns="http://www.w3.org/2005/Atom" xml:base="/"/>`,
+		`<feed xmlns="http://www.w3.org/2005/Atom" xml:base="/"><entry><link href="/relative"/></entry></feed>`,
 		rssHead + strings.Repeat(`<a>`, 63) + strings.Repeat(`</a>`, 63) + rssTail,
 		rssHead + strings.Repeat(`<item><link>/x</link></item>`, 1001) + rssTail,
 		rssHead + strings.Repeat(`<a/>`, 99999) + rssTail,
@@ -53,6 +53,7 @@ func TestDecodeBoundaries(t *testing.T) {
 	}
 	for _, s := range []string{
 		atomHead + `</feed>`,
+		`<feed xmlns="http://www.w3.org/2005/Atom" xml:base="/"/>`,
 		rssHead + rssTail,
 		rssHead + strings.Repeat(" ", (5<<20)-len(rssHead+rssTail)) + rssTail,
 	} {

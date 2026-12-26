@@ -34,16 +34,29 @@ func normalizeRule(in *store.SourceInput) error {
 	return nil
 }
 
+// NormalizeURL проверяет адрес подписки без сети, сохраняя исходные параметры.
+func NormalizeURL(raw string) (*url.URL, error) {
+	u, err := normalizeURL(raw, httpclient.ValidateFeedURL)
+	// net/url может потерять исходное %XX в смешанном с Unicode пути.
+	if err == nil && strings.Contains(u.RawPath, "%") && u.RawPath != u.EscapedPath() {
+		return nil, store.ErrInvalid
+	}
+	return u, err
+}
+
+func normalizeURL(raw string, validate func(string) (*url.URL, error)) (*url.URL, error) {
+	u, err := validate(raw)
+	if err == nil && u.Path == "" {
+		u.Path = "/"
+		return validate(u.String())
+	}
+	return u, err
+}
+
 func normalizeFeed(raw string, interval int) (string, error) {
-	u, err := httpclient.ValidateURL(raw)
+	u, err := normalizeURL(raw, httpclient.ValidateURL)
 	if err != nil || interval < 5 || interval > 1440 {
 		return "", store.ErrInvalid
-	}
-	if u.Path == "" {
-		u.Path = "/"
-		if _, err := httpclient.ValidateURL(u.String()); err != nil {
-			return "", store.ErrInvalid
-		}
 	}
 	return u.String(), nil
 }
@@ -80,7 +93,8 @@ func AttachFeed(ctx context.Context, s *store.Store, id, revision int64, raw str
 	return s.AttachFeed(ctx, id, revision, normalized, interval)
 }
 
-func group(host string) string {
+// Group возвращает группу общего ограничения HTTP для проверенного хоста.
+func Group(host string) string {
 	for _, domain := range source.Domains() {
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return domain
@@ -90,23 +104,16 @@ func group(host string) string {
 }
 
 func resolveLink(base *url.URL, raw string) (*url.URL, error) {
-	ref, err := url.Parse(raw)
-	if err != nil || ref.Opaque != "" || ref.Host == "" && ref.Path == "" && ref.RawQuery == "" {
+	raw, _, _ = strings.Cut(raw, "#")
+	// От ленты можно наследовать хост, но не путь и не параметры.
+	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+		raw = "https://" + base.Host + raw
+	}
+	u, err := httpclient.ValidateURL(raw)
+	if err != nil || u.String() == base.String() {
 		return nil, store.ErrInvalid
 	}
-	raw, _, _ = strings.Cut(raw, "#")
-	if ref.IsAbs() {
-		return httpclient.ValidateURL(raw)
-	}
-	if strings.HasPrefix(raw, "//") {
-		return httpclient.ValidateURL("https:" + raw)
-	}
-	// Validate the original spelling before ResolveReference collapses dot segments and escaped slashes.
-	if _, err := httpclient.ValidateURL("https://" + base.Host + "/" + strings.TrimPrefix(raw, "/")); err != nil {
-		return nil, err
-	}
-	ref.Fragment, ref.RawFragment = "", ""
-	return httpclient.ValidateURL(base.ResolveReference(ref).String())
+	return u, nil
 }
 
 func matches(scope store.FeedScope, u *url.URL) bool {
@@ -114,7 +121,7 @@ func matches(scope store.FeedScope, u *url.URL) bool {
 	return scope.Host == u.Host && (u.Path == prefix || strings.HasPrefix(u.Path, prefix+"/"))
 }
 
-// SourceRules applies shared HTTP pauses before filtering the list or removing feed queries for display.
+// SourceRules вычисляет общие паузы и оставляет для показа только хост ленты.
 func SourceRules(ctx context.Context, s *store.Store, now int64) ([]store.SourceRule, error) {
 	rules, err := s.SourceRules(ctx)
 	if err != nil {
@@ -126,22 +133,23 @@ func SourceRules(ctx context.Context, s *store.Store, now int64) ([]store.Source
 	}
 	pauses := make(map[int64]int64)
 	for _, rule := range rules {
-		for _, sub := range rule.Subscriptions {
-			if sub.State != "active" && sub.State != "priming" {
-				continue
-			}
+		for i := range rule.Subscriptions {
+			sub := &rule.Subscriptions[i]
 			u, err := httpclient.ValidateURL(sub.URL)
 			if err != nil {
-				return nil, store.ErrConflict
+				sub.URL = "Недопустимый адрес ленты"
+				continue
 			}
-			pauses[sub.FeedID] = max(pauses[sub.FeedID], limits[group(rule.Host)], limits[group(u.Host)])
+			sub.URL = u.Host
+			if sub.State == "active" || sub.State == "priming" {
+				pauses[sub.FeedID] = max(pauses[sub.FeedID], limits[Group(rule.Host)], limits[Group(u.Host)])
+			}
 		}
 	}
 	for _, rule := range rules {
 		for i := range rule.Subscriptions {
 			sub := &rule.Subscriptions[i]
 			sub.RateLimitedUntil = pauses[sub.FeedID]
-			sub.URL, _, _ = strings.Cut(sub.URL, "?")
 		}
 	}
 	return rules, nil

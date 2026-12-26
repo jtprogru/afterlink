@@ -19,42 +19,67 @@ import (
 
 var ErrPollFailed = errors.New("не удалось проверить ленту")
 
-func prepareIssue(ctx context.Context, base *url.URL, scopes []store.FeedScope, body []byte) (store.FeedIssue, error) {
+// Digest вычисляет общий отпечаток адреса, идентичности или типизированного ключа.
+func Digest(value string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+}
+
+// FeedStore фиксирует результат проверки только при действующей аренде.
+type FeedStore interface {
+	DueFeeds(context.Context, int64) ([]int64, error)
+	ClaimFeed(context.Context, int64, int64, func() time.Time, time.Duration, int) (store.FeedLease, error)
+	ReleaseFeed(context.Context, store.FeedLease) error
+	FailFeed(context.Context, store.FeedLease, func() time.Time, string, bool, int64, int) (int64, error)
+	AcceptFeed(context.Context, store.FeedLease, func() time.Time, store.FeedIssue) (string, int64, error)
+}
+
+type pollRequest struct {
+	httpclient.Request
+	base    *url.URL
+	markers feedMarkers
+}
+
+func (r pollRequest) prepareIssue(ctx context.Context, scopes []store.FeedScope, body []byte) (store.FeedIssue, error) {
 	decoded, err := Decode(body)
 	if err != nil {
 		return store.FeedIssue{}, err
 	}
-	issue := store.FeedIssue{Format: decoded.Format, Read: len(decoded.Items) + decoded.Invalid, Invalid: decoded.Invalid}
+	issue := store.FeedIssue{Format: decoded.Format, Read: len(decoded.Items) + decoded.Invalid, Invalid: decoded.Invalid, UnsupportedBase: decoded.UnsupportedBase}
 	for _, item := range decoded.Items {
 		if err := ctx.Err(); err != nil {
 			return issue, err
 		}
-		u, err := resolveLink(base, item.Link)
-		if err != nil {
+		u, err := resolveLink(r.base, item.Link)
+		if err != nil || r.Gate != nil && r.markers.rejects(r.base, u) {
 			issue.Invalid++
 			continue
 		}
-		candidate := store.FeedCandidate{URL: u.String(), Meta: source.Metadata{Title: item.Title, Author: item.Author, PublishedAt: item.PublishedAt}}
-		for _, sub := range scopes {
-			if matches(sub, u) {
-				candidate.Matches = append(candidate.Matches, sub)
+		candidate := store.FeedCandidate{URL: u.String(), Meta: source.Metadata{
+			Title: r.markers.clean(item.Title), Author: r.markers.clean(item.Author), PublishedAt: r.markers.clean(item.PublishedAt),
+		}}
+		if r.Gate == nil {
+			for _, sub := range scopes {
+				if matches(sub, u) {
+					candidate.Matches = append(candidate.Matches, sub)
+				}
 			}
-		}
-		if len(candidate.Matches) == 0 {
-			issue.Outside++
-			continue
+			if len(candidate.Matches) == 0 {
+				issue.Outside++
+				continue
+			}
 		}
 		addr, err := source.Resolve(candidate.URL)
 		if err == nil {
 			candidate.Identity = store.ArticleIdentity(addr)
 			candidate.Address = addr
-		} else if slices.Contains(source.Domains(), group(u.Host)) {
+		} else if errors.Is(err, source.ErrUnsupported) {
+			candidate.Identity = "url:" + candidate.URL
+			issue.Unsupported++
+		} else {
 			issue.Invalid++
 			continue
-		} else {
-			candidate.Identity = "url:" + candidate.URL
 		}
-		candidate.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(candidate.Identity)))
+		candidate.Digest = Digest(candidate.Identity)
 		switch {
 		case item.Key == "":
 			candidate.Key = "link:" + candidate.Digest
@@ -80,7 +105,24 @@ func feedClock(client *httpclient.Client) func() time.Time {
 
 func deadline(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano) }
 
-func PollDue(ctx context.Context, s *store.Store, c *httpclient.Client, out io.Writer) error {
+// RunPoller проверяет сроки при запуске и раз в минуту, без параллельных обходов.
+func RunPoller(ctx context.Context, s FeedStore, c *httpclient.Client) error {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		// Ошибки издателей уже записаны вместе со сроками повторов.
+		if err := PollDue(ctx, s, c, io.Discard); err != nil && !errors.Is(err, ErrPollFailed) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
+	return ctx.Err()
+}
+
+func PollDue(ctx context.Context, s FeedStore, c *httpclient.Client, out io.Writer) error {
 	ids, err := s.DueFeeds(ctx, feedClock(c)().UnixMilli())
 	if err != nil {
 		return err
@@ -109,7 +151,68 @@ func PollDue(ctx context.Context, s *store.Store, c *httpclient.Client, out io.W
 	return ctx.Err()
 }
 
-func PollOne(ctx context.Context, s *store.Store, c *httpclient.Client, id, revision int64) (report string, err error) {
+type feedGateProvider interface {
+	FeedGate(store.FeedLease) httpclient.Gate
+}
+
+func newPollRequest(s FeedStore, f store.FeedLease) (pollRequest, error) {
+	r := pollRequest{Request: httpclient.Request{Kind: "feed", URL: f.URL, Attempt: f.Attempts + 1}}
+	var err error
+	var priming bool
+	if provider, ok := s.(feedGateProvider); ok {
+		r.base, err = NormalizeURL(f.URL)
+		if err != nil || r.base.String() != f.URL || r.base.Host != f.Host || Digest(f.URL) != f.URLDigest {
+			return r, httpclient.ErrUnsafe
+		}
+		r.Gate = provider.FeedGate(f)
+		if r.Gate == nil {
+			return r, store.ErrInvalid
+		}
+		r.Groups = []string{Group(r.base.Host)}
+		r.markers = markersFor(r.base)
+		priming = f.Priming
+	} else {
+		r.base, err = httpclient.ValidateURL(f.URL)
+		if err != nil {
+			return r, err
+		}
+		r.Authorize = f.Authorize
+		groups := []string{Group(r.base.Host)}
+		for _, sub := range f.Scopes {
+			groups = append(groups, Group(sub.Host))
+			priming = priming || sub.Priming
+		}
+		slices.Sort(groups)
+		r.Groups = slices.Compact(groups)
+	}
+	if !priming {
+		headers := make(http.Header)
+		headers.Set("If-None-Match", r.markers.clean(f.ETag))
+		headers.Set("If-Modified-Since", r.markers.clean(f.Modified))
+		if r.Gate != nil {
+			// При 304 можно оставить только валидаторы, реально отправленные клиентом.
+			r.Headers = make(http.Header)
+			httpclient.CopyValidators(r.Headers, headers, "If-None-Match", "If-Modified-Since")
+		} else {
+			r.Headers = headers
+		}
+	}
+	return r, nil
+}
+
+func PollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64) (string, error) {
+	return pollOne(ctx, s, c, id, revision, false)
+}
+
+// ImportCurrent запрашивает полный текущий выпуск прямой подписки, даже если его ETag не изменился.
+func ImportCurrent(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64) (string, error) {
+	if _, ok := s.(feedGateProvider); !ok || revision <= 0 {
+		return "", store.ErrInvalid
+	}
+	return pollOne(ctx, s, c, id, revision, true)
+}
+
+func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64, current bool) (report string, err error) {
 	clock := feedClock(c)
 	f, err := s.ClaimFeed(ctx, id, revision, clock, c.Policy.Timeout+30*time.Second, c.Policy.MaxAttempts)
 	if err != nil {
@@ -122,29 +225,32 @@ func PollOne(ctx context.Context, s *store.Store, c *httpclient.Client, id, revi
 	released := false
 	defer func() {
 		if !released {
-			if e := s.ReleaseFeed(context.WithoutCancel(ctx), f); e != nil {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if e := s.ReleaseFeed(releaseCtx, f); e != nil {
 				err = e
 			}
 		}
 	}()
-	base, parseErr := httpclient.ValidateURL(f.URL)
+	req, err := newPollRequest(s, f)
+	if current {
+		req.Headers = nil
+	}
 	var resp httpclient.Response
-	if parseErr == nil {
-		groups := []string{group(base.Host)}
-		priming := false
-		for _, sub := range f.Scopes {
-			groups = append(groups, group(sub.Host))
-			priming = priming || sub.Priming
+	if err == nil {
+		resp, err = c.Get(ctx, req.Request)
+	}
+	// Поиск ленты на странице блога мог только что занять интервал этого хоста.
+	// До первого GET допускаем одно короткое ожидание с повторной проверкой допуска.
+	if err == nil && !resp.Sent && resp.Until > 0 && revision > 0 && req.Gate != nil && (f.Priming || current) {
+		if wait := time.UnixMilli(resp.Until).Sub(clock()); wait <= 6*time.Second {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(wait):
+				resp, err = c.Get(ctx, req.Request)
+			}
 		}
-		slices.Sort(groups)
-		headers := make(http.Header)
-		if !priming {
-			headers.Set("If-None-Match", f.ETag)
-			headers.Set("If-Modified-Since", f.Modified)
-		}
-		resp, err = c.Get(ctx, httpclient.Request{Kind: "feed", URL: f.URL, Attempt: f.Attempts + 1, Groups: slices.Compact(groups), Headers: headers, Authorize: f.Authorize})
-	} else {
-		err = parseErr
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -167,14 +273,15 @@ func PollOne(ctx context.Context, s *store.Store, c *httpclient.Client, id, revi
 	case resp.Status == 200 || resp.Status == 304:
 		var issue store.FeedIssue
 		if resp.Status == 200 {
-			issue, err = prepareIssue(ctx, base, f.Scopes, resp.Body)
+			issue, err = req.prepareIssue(ctx, f.Scopes, resp.Body)
 		}
 		if err == nil {
-			issue.ETag = resp.Headers.Get("ETag")
-			issue.Modified = resp.Headers.Get("Last-Modified")
+			issue.ImportCurrent = current
+			issue.ETag = req.markers.clean(resp.Headers.Get("ETag"))
+			issue.Modified = req.markers.clean(resp.Headers.Get("Last-Modified"))
 			if resp.Status == 304 {
-				issue.ETag = cmp.Or(issue.ETag, f.ETag)
-				issue.Modified = cmp.Or(issue.Modified, f.Modified)
+				issue.ETag = cmp.Or(issue.ETag, req.Headers.Get("If-None-Match"))
+				issue.Modified = cmp.Or(issue.Modified, req.Headers.Get("If-Modified-Since"))
 			}
 			var next int64
 			report, next, err = s.AcceptFeed(ctx, f, clock, issue)
@@ -187,8 +294,8 @@ func PollOne(ctx context.Context, s *store.Store, c *httpclient.Client, id, revi
 		case errors.Is(err, store.ErrConflict):
 			reason = "конфликт идентичности: проверьте издателя"
 			blocked = true
-		case errors.Is(err, errXML):
-			reason = errXML.Error()
+		case err == errXML || err == errBase:
+			reason = err.Error()
 		default:
 			if ctx.Err() == nil && !errors.Is(err, store.ErrLease) {
 				// The issue transaction rolled back. Record only the failure, then stop this run.

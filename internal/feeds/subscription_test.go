@@ -1,0 +1,359 @@
+package feeds
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/store"
+)
+
+func TestNormalizeURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://NEWS.example":                      "https://news.example/",
+		"https://NEWS.example?token=ab%2fC&z=2&z=1": "https://news.example/?token=ab%2fC&z=2&z=1",
+		"https://NEWS.example/R%53s/?":              "https://news.example/R%53s/?",
+	} {
+		u, err := NormalizeURL(raw)
+		must(t, err)
+		if u.String() != want {
+			t.Errorf("получен %q вместо %q", u, want)
+		}
+	}
+	const root = "https://news.example?"
+	for _, raw := range []string{root + strings.Repeat("q", 8192-len(root)), "https://news.example:443/", "https://user@news.example/", "https://news.example/#", "https://news.example/тема/%41", root + "password=test"} {
+		if _, err := NormalizeURL(raw); err == nil {
+			t.Error("принят недопустимый URL")
+		}
+	}
+	if Digest("abc") != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" || Group("rss.habr.com") != "habr.com" || Group("rss.news.example") != "rss.news.example" {
+		t.Fatal("неверный отпечаток или группа доставки")
+	}
+}
+
+type subscriptionStore struct {
+	lease             store.FeedLease
+	gate              httpclient.Gate
+	groups            []string
+	blockedUntil      int64
+	accepted          *store.FeedIssue
+	blocked, released bool
+	releaseCtx        context.Context
+	failure           string
+}
+
+func (s *subscriptionStore) DueFeeds(context.Context, int64) ([]int64, error) {
+	return []int64{s.lease.ID}, nil
+}
+func (s *subscriptionStore) ClaimFeed(context.Context, int64, int64, func() time.Time, time.Duration, int) (store.FeedLease, error) {
+	return s.lease, nil
+}
+func (s *subscriptionStore) FeedGate(store.FeedLease) httpclient.Gate { return s.gate }
+func (s *subscriptionStore) Reserve(_ context.Context, groups []string, now func() int64, _ int64) (int64, error) {
+	s.groups = groups
+	if now() < s.blockedUntil {
+		return s.blockedUntil, nil
+	}
+	return 0, nil
+}
+func (s *subscriptionStore) Extend(context.Context, []string, int64) error { return nil }
+func (s *subscriptionStore) ReleaseFeed(ctx context.Context, _ store.FeedLease) error {
+	s.releaseCtx = ctx
+	s.released = ctx.Err() == nil
+	return ctx.Err()
+}
+func (s *subscriptionStore) FailFeed(_ context.Context, _ store.FeedLease, _ func() time.Time, reason string, blocked bool, _ int64, _ int) (int64, error) {
+	s.failure, s.blocked = reason, blocked
+	return 0, nil
+}
+func (s *subscriptionStore) AcceptFeed(_ context.Context, f store.FeedLease, _ func() time.Time, i store.FeedIssue) (string, int64, error) {
+	if f.Priming != s.lease.Priming || f.EnabledAt != s.lease.EnabledAt {
+		return "", 0, store.ErrConflict
+	}
+	s.accepted = &i
+	return "ok", 0, nil
+}
+
+func subscription() (*subscriptionStore, *fakeFeed) {
+	const raw = "https://rss.habr.com/private-marker/rss?token=query%2Dmarker"
+	s := &subscriptionStore{lease: store.FeedLease{ID: 1, Token: "lease", URL: raw, Host: "rss.habr.com", URLDigest: Digest(raw), EnabledAt: 123, ETag: `"prior"`}}
+	s.gate = s
+	return s, &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss()}
+}
+
+func TestPollOneReleaseAfterCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := subscription()
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), s, "опрос"))
+		defer cancel()
+		f.before = cancel
+		if _, err := PollOne(ctx, s, f.client(nil), 1, 1); !errors.Is(err, context.Canceled) || !s.released {
+			t.Fatal("аренда не освобождена после отмены", err)
+		}
+		deadline, ok := s.releaseCtx.Deadline()
+		if !ok || time.Until(deadline) != 2*time.Second || s.releaseCtx.Value(s) != "опрос" || s.releaseCtx.Err() != context.Canceled {
+			t.Fatal("неверный контекст ReleaseFeed", deadline, s.releaseCtx.Err())
+		}
+	})
+}
+
+func TestPollSubscription(t *testing.T) {
+	s, f := subscription()
+	s.lease.Priming = true
+	f.body = rssHead + `<item><link>` + habr + `42/</link><guid>First</guid></item><item><link>/root?ref=a%2Fb#here</link></item><item><link>https://other.example/x</link></item>` + rssTail
+	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	if len(f.requests) != 1 || f.requests[0].URL.String() != s.lease.URL || f.requests[0].Header.Get("If-None-Match") != "" || !slices.Equal(s.groups, []string{"habr.com"}) {
+		t.Fatal("неверный адрес, группа или условие при установке границы")
+	}
+	i := s.accepted
+	if i == nil || i.Read != 3 || len(i.Candidates) != 3 || i.Unsupported != 2 || i.Outside != 0 || i.ETag != "" {
+		t.Fatal("не все ссылки переданы на запись или сохранён старый ETag")
+	}
+	a, b := i.Candidates[0], i.Candidates[1]
+	if a.Key != "guid:First" || a.Identity != "article:habr.com:42" || a.Digest != Digest(a.Identity) || len(a.Matches) != 0 || b.Identity != "url:https://rss.habr.com/root?ref=a%2Fb" || b.Key != "link:"+Digest(b.Identity) {
+		t.Fatal("неверные ключи или адреса")
+	}
+}
+
+func TestRunPoller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := subscription()
+		c := f.client(nil)
+		c.Now = time.Now
+		start := time.Now()
+		var attempts []time.Duration
+		f.body = rss(habr + "42/")
+		f.before = func() {
+			attempts = append(attempts, time.Since(start))
+			if len(attempts) == 1 {
+				f.status = http.StatusServiceUnavailable
+			} else {
+				f.status = http.StatusOK
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 61*time.Second)
+		defer cancel()
+		if err := RunPoller(ctx, s, c); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 61*time.Second {
+			t.Fatal("остановка опроса", err)
+		}
+		if !slices.Equal(attempts, []time.Duration{0, time.Minute}) || s.failure != "HTTP 503" || s.accepted == nil || len(s.accepted.Candidates) != 1 || s.accepted.ImportCurrent {
+			t.Fatal("нет первого обхода или обычной проверки после ошибки издателя", attempts)
+		}
+	})
+}
+
+func TestFirstCheckAfterBlogLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := subscription()
+		s.lease.Priming = true
+		c := f.client(nil)
+		c.Now = time.Now
+		start := time.Now()
+		s.blockedUntil = start.Add(5 * time.Second).UnixMilli()
+		_, err := PollOne(t.Context(), s, c, 1, 1)
+		if err != nil || time.Since(start) != 5*time.Second || len(f.requests) != 1 || s.accepted == nil {
+			t.Fatal("не дождались короткой паузы после поиска", time.Since(start), len(f.requests), err)
+		}
+		start = time.Now()
+		s.blockedUntil = start.Add(time.Minute).UnixMilli()
+		_, err = PollOne(t.Context(), s, c, 1, 1)
+		if err != nil || time.Since(start) != 0 || len(f.requests) != 1 {
+			t.Fatal("ожидание долгой отсрочки", err)
+		}
+	})
+}
+
+func TestImportCurrent(t *testing.T) {
+	s, f := subscription()
+	s.lease.Modified = "Sat, 01 Jan 2000 00:00:00 GMT"
+	f.body = rss(habr + "42/")
+	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 0); !errors.Is(err, store.ErrInvalid) || len(f.requests) != 0 {
+		t.Fatal("импорт без ревизии", err)
+	}
+	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 3); err != nil || len(f.requests) != 1 || s.accepted == nil || !s.accepted.ImportCurrent || len(s.accepted.Candidates) != 1 {
+		t.Fatal("не принят текущий выпуск", err)
+	}
+	if h := f.requests[0].Header; len(h.Values("If-None-Match"))+len(h.Values("If-Modified-Since")) != 0 {
+		t.Fatal("условный запрос при импорте")
+	}
+	s.accepted = nil
+	f.status = 304
+	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 3); !errors.Is(err, ErrPollFailed) || s.accepted != nil {
+		t.Fatal("импорт не должен принимать 304", err)
+	}
+}
+
+func TestPollSubscriptionRejectsSubstitution(t *testing.T) {
+	for _, mode := range []string{"host", "digest", "unsafe", "unnormalized", "nil gate"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f := subscription()
+			switch mode {
+			case "host":
+				s.lease.Host = "other.example"
+			case "digest":
+				s.lease.URL += "x"
+			case "unsafe":
+				s.lease.URL = "http://rss.habr.com/private-marker"
+				s.lease.URLDigest = Digest(s.lease.URL)
+			case "unnormalized":
+				s.lease.URL = "https://rss.habr.com"
+				s.lease.URLDigest = Digest(s.lease.URL)
+			case "nil gate":
+				s.gate = nil
+			}
+			report, err := PollOne(t.Context(), s, f.client(nil), 1, 1)
+			if err == nil || len(f.requests) != 0 || s.groups != nil || s.accepted != nil || strings.Contains(report+s.failure+err.Error(), "marker") {
+				t.Fatal("подмена не остановлена до GET или утечка в диагностике")
+			}
+			if mode == "nil gate" {
+				if !s.released || !errors.Is(err, store.ErrInvalid) {
+					t.Fatal("неверная обработка отсутствия допуска")
+				}
+			} else if !s.blocked || !errors.Is(err, ErrPollFailed) {
+				t.Fatal("подмена не заблокирована")
+			}
+		})
+	}
+}
+
+func TestPollSubscriptionReflections(t *testing.T) {
+	s, f := subscription()
+	s.lease.URL += "&user=owner123&user=dns.example"
+	s.lease.URLDigest = Digest(s.lease.URL)
+	f.headers.Set("ETag", `"private%2Dmarker"`)
+	f.body = atomHead + `<link rel="self" href="/private-marker"/>
+	<entry><link href="/x"/><id>query-marker</id><title>100% query%2dmarker</title><author><name>Автор</name></author></entry>
+	<entry><link href="/y"/><title>Название</title><author><name>private-marker</name></author></entry>
+	<entry><link href="https://other.example/private%2Dmarker"/></entry>
+	<entry><link href="/z?ref=query-marker"/></entry>
+	<entry><link href="https://QUERY-MARKER.example/"/></entry>
+	<entry><link href="https://dns.example/"/></entry>
+	<entry><link href="/z?ref=owner123"/></entry>
+	<entry><link href="/z?token=other"/></entry></feed>`
+	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	i := s.accepted
+	if i == nil || i.Read != 8 || i.Invalid != 6 || len(i.Candidates) != 2 || i.ETag != "" {
+		t.Fatal("сохранена отражённая ссылка или валидатор")
+	}
+	a, b := i.Candidates[0], i.Candidates[1]
+	if a.Key != "id:query-marker" || a.Meta.Title != "" || a.Meta.Author != "Автор" || b.Meta.Author != "" || b.Meta.Title != "Название" {
+		t.Fatal("неверная фильтрация метаданных или подмена ключа издателя до хеширования")
+	}
+}
+
+func TestPollSubscriptionShortMarkers(t *testing.T) {
+	s, f := subscription()
+	s.lease.URL = "https://rss.habr.com/rss?token=com&token=https&api_key=habr&%73ig=xy&hub=devops"
+	s.lease.URLDigest = Digest(s.lease.URL)
+	f.body = rss(habr+"42/", "/devops", "/query?ref=xy", "/abc?ref=com")
+	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	if s.accepted == nil || len(s.accepted.Candidates) != 2 || s.accepted.Invalid != 2 {
+		t.Fatal("короткий маркер: ложное совпадение с хостом или пропуск в параметрах")
+	}
+}
+
+func TestPollSubscription304(t *testing.T) {
+	const date = "Wed, 21 Oct 2015 07:28:00 GMT"
+	for _, tc := range []struct {
+		name, tag, modified, sentTag string
+		priming, reject              bool
+	}{
+		{"собственный ETag", `"good"`, "", `"good"`, false, false},
+		{"только дата", `bad`, date, "", false, false},
+		{"отражённый ETag", `"query-marker"`, "", "", false, true},
+		{"граница", `"old"`, "", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := subscription()
+			s.lease.ETag, s.lease.Modified, s.lease.Priming = tc.tag, tc.modified, tc.priming
+			f.status = 304
+			f.headers.Set("ETag", `"private-marker"`)
+			err := PollDue(t.Context(), s, f.client(nil), io.Discard)
+			if len(f.requests) != 1 || f.requests[0].Header.Get("If-None-Match") != tc.sentTag || f.requests[0].Header.Get("If-Modified-Since") != tc.modified {
+				t.Fatal("отправлены неверные условия")
+			}
+			if tc.reject {
+				if !errors.Is(err, ErrPollFailed) || s.accepted != nil {
+					t.Fatal("принят безусловный 304")
+				}
+				return
+			}
+			must(t, err)
+			i := s.accepted
+			if i == nil || i.Format != "" || len(i.Candidates) != 0 || i.ETag != tc.sentTag || i.Modified != tc.modified {
+				t.Fatal("после 304 нужны только безопасные валидаторы")
+			}
+		})
+	}
+}
+
+func TestSQLitePollRejectsPersonalURL(t *testing.T) {
+	s, f := setup(t)
+	_, err := s.Writer.Exec(`UPDATE feeds SET url='https://news.example/rss?token=private-marker'`)
+	must(t, err)
+	if !errors.Is(PollDue(t.Context(), s, f.client(s), io.Discard), ErrPollFailed) || len(f.requests) != 0 {
+		t.Fatal("личный адрес разрешён без проверки отпечатка")
+	}
+}
+
+func TestEngineeringBlogFeed(t *testing.T) {
+	const raw = "https://www.toptal.com/developers/blog.rss"
+	const article = "https://www.toptal.com/developers/android/example-post"
+	s, f := subscription()
+	s.lease.Host, s.lease.URL, s.lease.URLDigest = "www.toptal.com", raw, Digest(raw)
+	f.body = rssHead + `<item><title>Пример</title><link>` + article + `</link><guid isPermaLink="false">example-post</guid></item>` + rssTail
+	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	if len(f.requests) != 1 || s.accepted == nil || len(s.accepted.Candidates) != 1 || s.accepted.Candidates[0].Identity != "article:www.toptal.com:developers/android/example-post" || s.accepted.Unsupported != 0 {
+		t.Fatal("публичный раздел принят за токен или адрес статьи потерян")
+	}
+	for _, other := range []string{raw + "?token=developers", "https://other.example/developers/blog.rss", "https://www.toptal.com/private/developers/blog.rss"} {
+		u, err := NormalizeURL(other)
+		must(t, err)
+		if !ReflectsFeed(u, nil, "developers") {
+			t.Fatal("ослаблена защита других лент")
+		}
+	}
+}
+
+func TestPublicArticleRoute(t *testing.T) {
+	s, f := subscription()
+	s.lease.URL = "https://habr.com/ru/rss/articles/"
+	s.lease.Host, s.lease.URLDigest = "habr.com", Digest(s.lease.URL)
+	f.body = rss("https://habr.com/ru/articles/42/")
+	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	if len(s.accepted.Candidates) != 1 {
+		t.Fatal("маршрут сайта принят за персональный идентификатор")
+	}
+}
+
+func TestUnrepresentableDates(t *testing.T) {
+	for _, date := range []string{"2099-01-01T00:00:00+16:00", "0000-01-01T00:00:00Z"} {
+		i, err := Decode([]byte(atomHead + `<entry><link href="/ok"/><published>` + date + `</published></entry></feed>`))
+		if err != nil || len(i.Items) != 1 || i.Items[0].PublishedAt != "" {
+			t.Error("недопустимая дата не отброшена", date, err)
+		}
+	}
+}
+
+func TestPollSubscriptionEncodedReflections(t *testing.T) {
+	for _, tc := range []struct{ raw, title, ref string }{
+		{"https://rss.habr.com/R%53S", "https://rss.habr.com/RSS", "https%3A%2F%2Frss.habr.com%2FRSS"},
+		{"https://rss.habr.com/rss?token=part+two", "part+two", "part+two"},
+		{"https://rss.habr.com/rss?token=red%20fox+42", "red%20fox+42", "red%20fox+42"},
+	} {
+		s, f := subscription()
+		s.lease.URL, s.lease.URLDigest = tc.raw, Digest(tc.raw)
+		f.body = rssHead + `<item><link>/ok</link><title>` + tc.title + `</title></item><item><link>/no?ref=` + tc.ref + `</link></item>` + rssTail
+		must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+		if s.accepted == nil || len(s.accepted.Candidates) != 1 || s.accepted.Candidates[0].Meta.Title != "" {
+			t.Error("отражённый адрес или параметр в другом кодировании")
+		}
+	}
+}

@@ -15,7 +15,9 @@ type FeedScope struct {
 }
 
 type FeedLease struct {
-	finalAttempt                  bool
+	FinalAttempt, Priming         bool
+	Host, URLDigest               string
+	EnabledAt                     int64
 	ID, Revision, Interval, Until int64
 	Attempts                      int
 	Token, URL, ETag, Modified    string
@@ -96,7 +98,7 @@ func (s *Store) ClaimFeed(ctx context.Context, id, revision int64, clock func() 
 				return nil
 			}
 		}
-		f.finalAttempt = f.Attempts+1 >= maxAttempts
+		f.FinalAttempt = f.Attempts+1 >= maxAttempts
 		f.Token = rand.Text()
 		f.Until = now + ttl.Milliseconds()
 		return sourceChanged(tx.ExecContext(ctx, `UPDATE feeds SET lease_token=?,lease_until=? WHERE feed_id=? AND revision=? AND (lease_until IS NULL OR lease_until<=?)`, f.Token, f.Until, id, f.Revision, now))
@@ -116,7 +118,7 @@ func (f FeedLease) update(ctx context.Context, tx *sql.Tx, now int64, fields str
 func (f FeedLease) Authorize(ctx context.Context, tx *sql.Tx, now int64) error {
 	// Persist the cycle floor before sending: cancellation may leave no response to commit.
 	retry := f.Until
-	if f.finalAttempt {
+	if f.FinalAttempt {
 		retry = max(retry, now+f.Interval)
 	}
 	return f.update(ctx, tx, now, `attempts=attempts+1,last_attempt_at=?,retry_at=?`, now, retry)

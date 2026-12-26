@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -15,26 +16,35 @@ const atomNS = "http://www.w3.org/2005/Atom"
 const dcNS = "http://purl.org/dc/elements/1.1/"
 
 var errXML = errors.New("неверный формат или превышен лимит XML")
+var errBase = errors.New("неподдерживаемая база ссылок xml:base")
 var declaration = regexp.MustCompile(`^\s*version\s*=\s*(?:"1\.0"|'1\.0')(?:\s+encoding\s*=\s*(?i:"utf-8"|'utf-8'))?(?:\s+standalone\s*=\s*(?:"yes"|'yes'|"no"|'no'))?\s*$`)
 
 type Issue struct {
-	Format  string
-	Items   []Item
-	Invalid int
+	Format          string
+	Items           []Item
+	Invalid         int
+	UnsupportedBase int
 }
 
 type Item struct{ Key, Link, Title, Author, PublishedAt string }
 
 type entry struct {
 	Item
-	depth   int
-	invalid bool
-	field   string
-	limit   int
-	value   strings.Builder
+	depth           int
+	invalid         bool
+	unsupportedBase bool
+	linkBase        bool
+	field           string
+	limit           int
+	value           strings.Builder
 }
 
 func (e *entry) link(s string) {
+	if s != "" && e.linkBase {
+		if u, err := url.Parse(s); err != nil || !u.IsAbs() {
+			e.unsupportedBase = true
+		}
+	}
 	if s != "" && e.Link != "" && e.Link != s {
 		e.invalid = true
 	}
@@ -115,12 +125,12 @@ func (e *entry) end() {
 	case "link":
 		e.link(text)
 	case "published":
-		if d, err := time.Parse(time.RFC3339, text); err == nil {
+		if d, err := time.Parse(time.RFC3339, text); err == nil && validPublicationDate(d) {
 			e.PublishedAt = d.Format(time.RFC3339Nano)
 		}
 	case "pubDate":
 		for _, layout := range []string{time.RFC1123Z, "Mon, 2 Jan 2006 15:04:05 -0700", "2 Jan 2006 15:04:05 -0700", time.RFC1123, "Mon, 2 Jan 2006 15:04:05 MST", "2 Jan 2006 15:04:05 MST"} {
-			if d, err := time.Parse(layout, text); err == nil {
+			if d, err := time.Parse(layout, text); err == nil && validPublicationDate(d) {
 				zone, _ := d.Zone()
 				if strings.HasSuffix(layout, "-0700") || zone == "GMT" || zone == "UTC" {
 					e.PublishedAt = d.Format(time.RFC3339)
@@ -133,6 +143,12 @@ func (e *entry) end() {
 	e.value.Reset()
 }
 
+// Нулевой год и смещения от 16 часов нельзя сортировать как timestamptz.
+func validPublicationDate(d time.Time) bool {
+	_, offset := d.Zone()
+	return d.Year() > 0 && offset > -16*3600 && offset < 16*3600
+}
+
 // Decode visits even discarded subtrees so that extensions cannot bypass the limits.
 func Decode(data []byte) (Issue, error) {
 	if len(data) > 5<<20 {
@@ -143,7 +159,7 @@ func Decode(data []byte) (Issue, error) {
 	var path []xml.Name
 	var item *entry
 	var channel, atom bool
-	count := 0
+	count, baseDepth := 0, 0
 	for {
 		pos := dec.InputOffset()
 		tok, err := dec.Token()
@@ -202,14 +218,12 @@ func Decode(data []byte) (Issue, error) {
 					return Issue{}, errXML
 				}
 				attrs[a.Name] = true
-				if a.Name == (xml.Name{Space: "http://www.w3.org/XML/1998/namespace", Local: "base"}) {
-					if item == nil {
-						return Issue{}, errXML
-					}
-					item.invalid = true
+				if baseDepth == 0 && a.Name == (xml.Name{Space: "http://www.w3.org/XML/1998/namespace", Local: "base"}) {
+					baseDepth = depth
 				}
 			}
 			if item != nil {
+				item.linkBase = baseDepth != 0
 				item.start(el, path, atom)
 			}
 		case xml.CharData:
@@ -225,7 +239,10 @@ func Decode(data []byte) (Issue, error) {
 		case xml.EndElement:
 			if item != nil {
 				if len(path) == item.depth {
-					if item.invalid || item.Link == "" {
+					if item.unsupportedBase {
+						issue.UnsupportedBase++
+					}
+					if item.invalid || item.unsupportedBase || item.Link == "" {
 						issue.Invalid++
 					} else {
 						issue.Items = append(issue.Items, item.Item)
@@ -235,10 +252,19 @@ func Decode(data []byte) (Issue, error) {
 					item.end()
 				}
 			}
+			if len(path) == baseDepth {
+				baseDepth = 0
+			}
 			path = path[:len(path)-1]
 		}
 	}
-	if len(path) != 0 || (!atom && !channel) || len(issue.Items) == 0 && issue.Invalid != 0 {
+	if len(path) != 0 || !atom && !channel {
+		return Issue{}, errXML
+	}
+	if len(issue.Items) == 0 && issue.Invalid != 0 {
+		if issue.UnsupportedBase == issue.Invalid {
+			return Issue{}, errBase
+		}
 		return Issue{}, errXML
 	}
 	return issue, nil

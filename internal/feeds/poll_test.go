@@ -111,6 +111,47 @@ func TestPrimeThenDiscover(t *testing.T) {
 	}
 }
 
+func TestTwoFeedsOneDecision(t *testing.T) {
+	s := fresh(t)
+	f := &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss()}
+	for _, hub := range []string{"devops", "development"} {
+		a := rule()
+		a.Host, a.PathPrefix = "habr.com", "/ru/"
+		a.FeedURL = "https://habr.com/rss?hub=" + hub
+		enable(t, s, a, f.now)
+	}
+	poll := func(id int64, body string) string {
+		t.Helper()
+		f.now += 7000
+		f.body = body
+		var revision int64
+		must(t, s.DB.QueryRow(`SELECT revision FROM feeds WHERE feed_id=?`, id).Scan(&revision))
+		report, err := PollOne(t.Context(), s, f.client(s), id, revision)
+		must(t, err)
+		return report
+	}
+	poll(1, rss())
+	poll(2, rss())
+	item := `<item><link>` + habr + `42/</link><guid>first</guid></item>`
+	alias := `<item><link>https://habr.com/ru/companies/example/articles/42/?from=feed</link><guid>second</guid></item>`
+	first := poll(1, rssHead+item+alias+rssTail)
+	must(t, s.DecideDiscovery(t.Context(), 1, "new", "skip", f.now))
+	poll(2, rssHead+alias+rssTail)
+	repeat := poll(1, rssHead+strings.Replace(item, "first", "third", 1)+rssTail)
+	if !strings.Contains(first, "связи: 1") || !strings.Contains(repeat, "связи: 0") ||
+		number(t, s, `SELECT count(*) FROM feed_keys`) != 4 || number(t, s, `SELECT count(*) FROM discovery_origins`) != 2 ||
+		number(t, s, `SELECT last_seen_at FROM discovery_origins WHERE feed_id=1`) != f.now {
+		t.Fatal(first, repeat)
+	}
+	if number(t, s, `SELECT count(*) FROM discoveries WHERE decision='skipped'`) != 1 || number(t, s, `SELECT count(*) FROM articles`) != 0 {
+		t.Fatal("повторная доставка изменила решение")
+	}
+	must(t, s.DecideDiscovery(t.Context(), 1, "skipped", "save", f.now))
+	if number(t, s, `SELECT count(*) FROM articles WHERE seq=1 AND origin='inbox'`) != 1 || number(t, s, `SELECT count(*) FROM jobs`) != 0 || len(f.requests) != 5 {
+		t.Fatal("ожидалась только одна ссылка без загрузки")
+	}
+}
+
 func TestSaveDiscoveryAtomic(t *testing.T) {
 	s, f := setup(t)
 	ctx := t.Context()
@@ -267,10 +308,80 @@ func TestFeedErrorsArePrivate(t *testing.T) {
 	}
 }
 
+func TestFeedHostOnlyLink(t *testing.T) {
+	s := fresh(t)
+	a := rule()
+	a.PathPrefix = "/"
+	enable(t, s, a, 100000)
+	f := &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss()}
+	f.poll(t, s)
+	f.now += 1800000
+	f.body = rss("https://blog.example?ref=one#part")
+	f.poll(t, s)
+	if number(t, s, `SELECT count(*) FROM discoveries WHERE identity='url:https://blog.example?ref=one'`) != 1 {
+		t.Fatal("потерян URL без пути")
+	}
+}
+
+func TestFeedLinkEligibility(t *testing.T) {
+	s, f := setup(t)
+	f.poll(t, s)
+	f.now += 1800000
+	const hub = "https://habr.com/ru/hubs/devops/?ref="
+	f.body = rss(hub+"a#x", hub+"a#y", hub+"b", hub+"x%2520", hub+"a&amp;token=private", habr+"42/")
+	report := f.poll(t, s)
+	if !strings.Contains(report, "нет адаптера: 3") || !strings.Contains(report, "неверные: 2") || len(f.requests) != 2 {
+		t.Fatal(report)
+	}
+	inbox, err := s.Inbox(t.Context(), store.InboxFilter{State: "new", Sort: "seen", Page: 1})
+	must(t, err)
+	if len(inbox.Items) != 3 || !inbox.Items[0].Supported || inbox.Items[1].URL != hub+"b" || inbox.Items[2].URL != hub+"a" {
+		t.Fatal(inbox)
+	}
+	for _, d := range inbox.Items[1:] {
+		if d.Supported || !errors.Is(s.DecideDiscovery(t.Context(), d.ID, "new", "save", f.now), store.ErrInvalid) {
+			t.Fatal("сохранена ссылка без адаптера")
+		}
+		must(t, s.DecideDiscovery(t.Context(), d.ID, "new", "skip", f.now))
+	}
+}
+
+func TestFeedOnlyRelativeXMLBase(t *testing.T) {
+	s, f := setup(t)
+	f.body = atomHead + `<entry xml:base="https://other.example/"><link href="/ru/rejected"/></entry></feed>`
+	var out bytes.Buffer
+	err := PollDue(t.Context(), s, f.client(s), &out)
+	if !errors.Is(err, ErrPollFailed) || !strings.Contains(out.String(), "неподдерживаемая база") || number(t, s, `SELECT count(*) FROM subscriptions WHERE baseline_at IS NOT NULL`) != 0 {
+		t.Fatal(out.String(), err)
+	}
+}
+
+func TestFeedXMLBase(t *testing.T) {
+	for name, body := range map[string]string{
+		"Atom": `<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://else.example/"><entry><link href="/ru/rejected"/></entry><entry><link href="` + habr + `42/"/></entry></feed>`,
+		"RSS":  rssHead + `<item><link xml:base="/other/">/ru/rejected</link></item><item><title xml:base="/other/">ok</title><link>/ru/articles/42/</link></item>` + rssTail,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fresh(t)
+			a := rule()
+			a.FeedURL, a.Host, a.PathPrefix = "https://habr.com/rss", "habr.com", "/ru/"
+			enable(t, s, a, 100000)
+			f := &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss()}
+			f.poll(t, s)
+			f.now += 1800000
+			f.body = body
+			report := f.poll(t, s)
+			if !strings.Contains(report, "неподдерживаемая база: 1") || number(t, s, `SELECT count(*) FROM discoveries WHERE identity='article:habr.com:42'`) != 1 || number(t, s, `SELECT count(*) FROM feed_keys`) != 1 {
+				t.Fatal(report)
+			}
+		})
+	}
+}
+
 func TestFeedBoundary(t *testing.T) {
 	base, err := httpclient.ValidateURL("https://blog.example/team/atom")
 	must(t, err)
-	for _, raw := range []string{"../outside", "a%2fb", "я%2fb", "a%252fb", "./a", "//user@blog.example/team/a", "https://blog.example:443/a", "#x", "http://example.org/a", "a%5cb", "a%0db", "a\\b", "hello world", "https://blog.example/../x", "https://blog.example/%2E%2e/x"} {
+	for _, raw := range []string{"x", "?ref=x", "//else.example/x", "/team/atom#self", "../outside", "a%2fb", "я%2fb", "a%252fb", "./a", "//user@blog.example/team/a", "https://blog.example:443/a", "#x", "http://example.org/a", "a%5cb", "a%0db", "a\\b", "hello world", "https://blog.example/../x", "https://blog.example/%2E%2e/x"} {
 		if u, err := resolveLink(base, raw); err == nil {
 			t.Errorf("unsafe ref %q: %v", raw, u)
 		}
@@ -283,7 +394,7 @@ func TestFeedBoundary(t *testing.T) {
 			t.Error(raw)
 		}
 	}
-	u, err := resolveLink(base, "x?q=a%2Fb#one")
+	u, err := resolveLink(base, "/team/x?q=a%2Fb#one")
 	must(t, err)
 	if u.String() != "https://blog.example/team/x?q=a%2Fb" || !matches(scope, u) {
 		t.Fatal(u)

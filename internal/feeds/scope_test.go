@@ -2,6 +2,7 @@ package feeds
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,6 +82,25 @@ func TestManualScopes(t *testing.T) {
 		if _, err := CreateSource(ctx, s, a, 3); !errors.Is(err, store.ErrInvalid) {
 			t.Error(raw, err)
 		}
+	}
+}
+
+func TestInvalidFeedDoesNotHideOtherSubscriptions(t *testing.T) {
+	s := fresh(t)
+	a := rule()
+	enable(t, s, a, 100000)
+	_, err := s.Writer.Exec(`UPDATE feeds SET url='https://localhost/private-marker/rss'`)
+	must(t, err)
+	enable(t, s, a, 100000)
+	f := &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss()}
+	var out strings.Builder
+	if !errors.Is(PollDue(t.Context(), s, f.client(s), &out), ErrPollFailed) || strings.Contains(out.String(), "private-marker") || len(f.requests) != 1 || f.requests[0].URL.String() != a.FeedURL {
+		t.Fatal("ошибка адреса не изолирована")
+	}
+	rules, err := SourceRules(t.Context(), s, f.now)
+	must(t, err)
+	if len(rules) != 2 || rules[0].Subscriptions[0].URL != "news.example" || rules[1].Subscriptions[0].Blocked == "" || strings.Contains(rules[1].Subscriptions[0].URL, "private-marker") {
+		t.Fatal("недоступна диагностика одной ленты")
 	}
 }
 
