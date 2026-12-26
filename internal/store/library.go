@@ -18,7 +18,9 @@ type LibraryRow struct {
 	ID                              source.ArticleID
 	Seq, HTMLID, MDID               int64
 	Adapter, Origin, Status, Active string
+	URL                             string
 	Manual, Unavailable, HasError   bool
+	MissingCopy                     bool
 	Subscriptions                   []LibrarySubscription
 }
 
@@ -66,7 +68,7 @@ func (s *Store) Library(ctx context.Context) (Library, error) {
 	if err = subs.Err(); err != nil {
 		return Library{}, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT l.id,l.seq,l.adapter,l.origin,l.title,l.author,coalesce(l.published_at,''),l.hubs,l.labels,l.complexity,
+	rows, err := tx.QueryContext(ctx, `SELECT l.id,l.seq,l.adapter,l.origin,l.url,l.title,l.author,coalesce(l.published_at,''),l.hubs,l.labels,l.complexity,
  l.status,l.html_id,l.md_id,l.manual_pair,l.unavailable_since IS NOT NULL,l.has_error,
  CASE WHEN l.paused AND j.state!='running' THEN 'paused' ELSE coalesce(j.state,'') END
  FROM library l LEFT JOIN jobs j ON j.article_id=l.id AND j.state IN ('queued','running','retry_wait') ORDER BY l.seq DESC`)
@@ -79,7 +81,7 @@ func (s *Store) Library(ctx context.Context) (Library, error) {
 		l.Articles = append(l.Articles, LibraryRow{})
 		a := &l.Articles[len(l.Articles)-1]
 		var hubs, labels string
-		if err = rows.Scan(&a.ID, &a.Seq, &a.Adapter, &a.Origin, &a.Title, &a.Author, &a.PublishedAt, &hubs, &labels, &a.Complexity, &a.Status, &a.HTMLID, &a.MDID, &a.Manual, &a.Unavailable, &a.HasError, &a.Active); err != nil {
+		if err = rows.Scan(&a.ID, &a.Seq, &a.Adapter, &a.Origin, &a.URL, &a.Title, &a.Author, &a.PublishedAt, &hubs, &labels, &a.Complexity, &a.Status, &a.HTMLID, &a.MDID, &a.Manual, &a.Unavailable, &a.HasError, &a.Active); err != nil {
 			return Library{}, err
 		}
 		if hubs != "[]" {

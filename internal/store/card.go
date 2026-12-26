@@ -14,9 +14,9 @@ type ArticleCard struct {
 	Address                                source.Address
 	Meta                                   source.Metadata
 	Origin, Status, Error, CheckError      string
-	CreatedAt, UpdatedAt                   int64
+	Seq, CreatedAt, UpdatedAt              int64
 	CheckedAt, UnavailableSince, Heartbeat *int64
-	ManualPair, Busy, Paused               bool
+	ManualPair, Busy, Paused, MissingCopy  bool
 	Latest                                 CardJob
 	RetryID                                int64
 	RetryStage, RetryError                 string
@@ -29,7 +29,7 @@ type CardJob struct {
 	ID, BatchID, HTMLID, UpdatedAt, NextAt  int64
 	Attempts                                int
 	Operation, Stage, State, Error, Warning string
-	SourceFailure                           bool
+	SourceFailure, ResumeUpload             bool
 }
 
 func validCardAddress(id source.ArticleID, addr source.Address) bool {
@@ -61,13 +61,13 @@ func (s *Store) Card(ctx context.Context, id source.ArticleID) (ArticleCard, err
 	var hubs, labels []byte
 	var current int64
 	a, m := &c.Address, &c.Meta
-	err = tx.QueryRowContext(ctx, `SELECT l.adapter,l.external_key,l.url,l.origin,l.status,l.created_at,l.updated_at,
+	err = tx.QueryRowContext(ctx, `SELECT l.adapter,l.external_key,l.url,l.origin,l.status,l.created_at,l.updated_at,l.seq,
 		l.title,l.author,coalesce(l.published_at,''),coalesce(l.modified_at,''),l.hubs,l.labels,l.complexity,
 		l.checked_at,l.unavailable_since,coalesce(l.error,''),coalesce(l.check_error,''),
 		coalesce(l.current_snapshot_id,0),l.manual_pair,l.busy,l.paused,l.retry_id,
 		coalesce(r.stage,''),coalesce(r.error,''),(SELECT heartbeat_at FROM worker_status WHERE id=1)
 		FROM library l LEFT JOIN jobs r ON r.id=l.retry_id WHERE l.id=?`, id).Scan(
-		&a.Adapter, &a.ExternalKey, &a.URL, &c.Origin, &c.Status, &c.CreatedAt, &c.UpdatedAt,
+		&a.Adapter, &a.ExternalKey, &a.URL, &c.Origin, &c.Status, &c.CreatedAt, &c.UpdatedAt, &c.Seq,
 		&m.Title, &m.Author, &m.PublishedAt, &m.ModifiedAt, &hubs, &labels, &m.Complexity,
 		&c.CheckedAt, &c.UnavailableSince, &c.Error, &c.CheckError, &current, &c.ManualPair, &c.Busy, &c.Paused,
 		&c.RetryID, &c.RetryStage, &c.RetryError, &c.Heartbeat)
@@ -123,8 +123,27 @@ func (s *Store) EnqueueBrowser(ctx context.Context, html Artifact, now int64) er
 
 // Check the displayed revision under the same writer lock as the job and upload descriptor.
 func (s *Store) EnqueueCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64) error {
+	return s.enqueueCard(ctx, id, mode, failed, expected, upload, now, false)
+}
+
+// EnqueueCheckedCard требует точного снимка (0 — копии ещё нет) и свободной карточки.
+func (s *Store) EnqueueCheckedCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64) error {
+	return s.enqueueCard(ctx, id, mode, failed, expected, upload, now, true)
+}
+
+func (s *Store) enqueueCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64, checked bool) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		if expected != 0 {
+		if checked {
+			var available bool
+			err := tx.QueryRowContext(ctx, `SELECT NOT busy AND coalesce(current_snapshot_id,0)=?
+				AND (? != 'process' OR (md_id=0 AND status!='check' AND retry_id=0)) FROM library WHERE id=?`, expected, mode, id).Scan(&available)
+			if err != nil {
+				return err
+			}
+			if !available {
+				return ErrConflict
+			}
+		} else if expected != 0 {
 			var current bool
 			if err := tx.QueryRowContext(ctx, `SELECT current_snapshot_id IS ? FROM articles WHERE id=?`, expected, id).Scan(&current); err != nil {
 				return err
