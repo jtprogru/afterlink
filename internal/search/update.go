@@ -301,6 +301,38 @@ func coverage(ctx context.Context, q store.Queryer) (Coverage, error) {
 	return c, err
 }
 
+// CheckCatalog проверяет текущие документы FTS5, а не отчёт последнего полного прохода.
+func CheckCatalog(ctx context.Context, s *store.Store) error {
+	return readIndex(ctx, s, func(tx *sql.Tx) error {
+		docs, err := indexed(ctx, tx, nil)
+		if err != nil {
+			return err
+		}
+		lag, err := catalogLag(ctx, s, docs)
+		if err == nil && lag != 0 {
+			return ErrPartial
+		}
+		return err
+	})
+}
+
+func catalogLag(ctx context.Context, s *store.Store, docs map[source.ArticleID]store.SearchDocument) (int, error) {
+	current, err := store.SearchRecords(ctx, s.DB, nil, 0)
+	if err != nil {
+		return 0, err
+	}
+	lag := 0
+	for id, r := range current {
+		if r.MD.ID != 0 {
+			if docs[id] != r.SearchDocument {
+				lag++
+			}
+			delete(docs, id)
+		}
+	}
+	return lag + len(docs), nil
+}
+
 func Status(ctx context.Context, s *store.Store) (string, error) {
 	if _, err := reference(); err != nil {
 		return "FTS5 недоступен", ErrUnavailable
@@ -325,20 +357,10 @@ func Status(ctx context.Context, s *store.Store) (string, error) {
 		err = safeError(err)
 		return fmt.Sprintf("FTS5 доступен; %v. Для сборки — afterlink search rebuild.", err), err
 	}
-	current, err := store.SearchRecords(ctx, s.DB, nil, 0)
+	lag, err := catalogLag(ctx, s, docs)
 	if err != nil {
 		return "Не удалось сверить каталог", safeError(err)
 	}
-	lag := 0
-	for id, r := range current {
-		if r.MD.ID != 0 {
-			if docs[id] != r.SearchDocument {
-				lag++
-			}
-			delete(docs, id)
-		}
-	}
-	lag += len(docs)
 	state := "готов"
 	w, err := lock(ctx, filepath.Join(s.Dir, writerName), false, unix.LOCK_SH|unix.LOCK_NB)
 	if err == nil {

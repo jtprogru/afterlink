@@ -296,7 +296,11 @@ func TestSameBytesNewKeyAndDelayedNotification(t *testing.T) {
 	if report, err := Status(ctx, s); err != nil || !strings.Contains(report, "расхождений с каталогом: 1") {
 		t.Fatal(report, err)
 	}
+	if err := CheckCatalog(ctx, s); !errors.Is(err, ErrPartial) {
+		t.Fatal("FTS5 не заметил другой снимок с теми же байтами", err)
+	}
 	check(t, Notify(ctx, s, sn.ArticleID))
+	check(t, CheckCatalog(ctx, s))
 	last := find(t, s, "hello")
 	if first.Completed != last.Completed || len(last.Hits) != 1 || last.Hits[0].SnapshotID != next.ID || first.Generation == last.Generation {
 		t.Fatal(first, last)
