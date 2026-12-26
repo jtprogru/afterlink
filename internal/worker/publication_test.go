@@ -1,0 +1,417 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jtprogru/afterlink/internal/article"
+	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/source"
+	"github.com/jtprogru/afterlink/internal/store"
+)
+
+type publicationQueue struct {
+	work                                             store.Work
+	check                                            *store.PageCheck
+	ms, blocked, deferred, extended                  int64
+	claims, requests, checkpoints, staged, published int
+	failure, cached, saved, pageURL                  string
+	raw                                              []byte
+	finished, incomplete                             bool
+	transitionErr, imageErr, saveErr                 error
+	client                                           *httpclient.Client
+	send                                             transport
+}
+
+func newPublicationQueue(t *testing.T) *publicationQueue {
+	q := &publicationQueue{pageURL: original, ms: 100_000, work: store.Work{Publication: store.Publication{Operation: "job", Token: "owner"}}}
+	q.client = &httpclient.Client{
+		Policy: httpclient.DefaultPolicy(), Now: func() time.Time { return time.UnixMilli(q.ms) },
+		Random: func(lo, hi int64) int64 { return lo },
+		Transport: transport(func(r *http.Request) (*http.Response, error) {
+			if q.send == nil || r.Method != http.MethodGet {
+				t.Fatal("неожиданный запрос")
+			}
+			q.requests++
+			return q.send(r)
+		}),
+	}
+	return q
+}
+
+func (q *publicationQueue) ClaimWork(_ context.Context, ms int64) (store.Work, bool, error) {
+	q.claims++
+	if ms != q.ms {
+		return store.Work{}, false, store.ErrInvalid
+	}
+	return q.work, ms >= q.deferred, nil
+}
+
+func (q *publicationQueue) DownloadSource(context.Context, store.Publication) (source.Address, []byte, error) {
+	if q.work.ImagesOnly {
+		return source.Address{}, nil, store.ErrInvalid
+	}
+	a, err := source.Resolve(q.pageURL)
+	return a, q.raw, err
+}
+
+func (q *publicationQueue) ImageSource(context.Context, store.Publication) (source.Address, []byte, error) {
+	if !q.work.ImagesOnly {
+		return source.Address{}, nil, store.ErrInvalid
+	}
+	if q.imageErr != nil {
+		return source.Address{}, nil, q.imageErr
+	}
+	a, err := source.Resolve(original)
+	return a, q.raw, err
+}
+
+type publicationGate struct {
+	q       *publicationQueue
+	attempt int
+}
+
+func (q *publicationQueue) PageGate(_ store.Publication, attempt int) httpclient.Gate {
+	return publicationGate{q, attempt}
+}
+
+func (q *publicationQueue) HTTPGate(store.Publication) httpclient.Gate { return publicationGate{q, 0} }
+
+func (g publicationGate) Reserve(_ context.Context, _ []string, now func() int64, _ int64) (int64, error) {
+	if g.q.blocked > now() {
+		return g.q.blocked, nil
+	}
+	if g.attempt != 0 {
+		if g.attempt != g.q.work.Attempts+1 {
+			return 0, store.ErrConflict
+		}
+		g.q.work.Attempts++
+	}
+	return 0, nil
+}
+
+func (g publicationGate) Extend(_ context.Context, _ []string, until int64) error {
+	g.q.extended = until
+	return nil
+}
+
+func (q *publicationQueue) DeferDownload(ctx context.Context, _ store.Publication, until int64, url string, hops int, check *store.PageCheck) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	q.check = check
+	q.deferred, q.work.RedirectURL, q.work.RedirectHops = until, url, hops
+	return q.transitionErr
+}
+
+func (q *publicationQueue) FailDownload(_ context.Context, _ store.Publication, reason string, check *store.PageCheck) error {
+	q.failure, q.check = reason, check
+	return q.transitionErr
+}
+
+func (q *publicationQueue) CheckpointHTML(_ context.Context, j store.Publication, _ []byte, _ source.Metadata) (store.Publication, error) {
+	q.checkpoints++
+	return j, nil
+}
+
+func (q *publicationQueue) CachedImage(_ context.Context, _ store.Publication, hash string) (int64, error) {
+	if hash == q.cached {
+		return int64(len(png)), nil
+	}
+	return 0, nil
+}
+
+func (q *publicationQueue) SaveImage(_ context.Context, _ store.Publication, hash string, data []byte, mime string) error {
+	if string(data) != png || mime != "image/png" {
+		return store.ErrInvalid
+	}
+	if hash == article.ImageHash(imageURL) && q.saveErr != nil {
+		return q.saveErr
+	}
+	q.saved = hash
+	return nil
+}
+
+func (q *publicationQueue) FinishImages(_ context.Context, _ store.Publication, incomplete bool) error {
+	q.finished, q.incomplete = true, incomplete
+	return q.transitionErr
+}
+
+func (q *publicationQueue) StageMarkdown(_ context.Context, _ store.Publication, md []byte, incomplete bool) error {
+	if len(md) == 0 {
+		return store.ErrInvalid
+	}
+	q.staged++
+	q.incomplete = incomplete
+	return nil
+}
+
+func (q *publicationQueue) Publish(context.Context, store.Publication) (int64, error) {
+	q.published++
+	return 42, q.transitionErr
+}
+
+func (q *publicationQueue) once(t *testing.T) {
+	t.Helper()
+	before := q.claims
+	if taken, err := WorkOnce(t.Context(), q, q.client); err != nil || !taken || q.claims != before+1 {
+		t.Fatal("ожидалось одно задание", taken, err, q.claims-before)
+	}
+}
+
+func TestWorkOnceRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		status          int
+		after           string
+		until, extended int64
+	}{
+		{"timeout", 408, "", 110_000, 0},
+		{"limited", 429, "60", 160_000, 160_000},
+		{"unavailable", 503, "60", 160_000, 0},
+		{"gateway", 502, "", 110_000, 0},
+		{"network", 0, "", 110_000, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newPublicationQueue(t)
+			q.work.Attempts = 1
+			q.send = func(*http.Request) (*http.Response, error) {
+				if tc.status == 0 {
+					return nil, io.ErrUnexpectedEOF
+				}
+				r := reply(tc.status, "", "")
+				r.Header.Set("Retry-After", tc.after)
+				return r, nil
+			}
+			q.once(t)
+			if q.deferred != tc.until || q.extended != tc.extended || q.work.Attempts != 2 || q.failure != "" || q.requests != 1 {
+				t.Fatal("неверный повтор", q.deferred, q.extended, q.work.Attempts, q.failure, q.requests)
+			}
+			if taken, err := WorkOnce(t.Context(), q, q.client); taken || err != nil || q.requests != 1 || q.claims != 2 {
+				t.Fatal("нет доступных заданий", taken, err)
+			}
+		})
+	}
+}
+
+func TestWorkOnceRedirectAfterPause(t *testing.T) {
+	q := newPublicationQueue(t)
+	q.client.Policy.MaxAttempts = 1
+	q.blocked = 101_000
+	q.once(t)
+	if q.deferred != q.blocked || q.work.Attempts != 0 || q.requests != 0 {
+		t.Fatal("ожидание группы израсходовало попытку")
+	}
+	q.ms = q.deferred
+	q.send = func(*http.Request) (*http.Response, error) {
+		q.blocked = q.ms + 60_000
+		r := reply(307, "", "")
+		r.Header.Set("Location", "/en/articles/42/?key=secret")
+		return r, nil
+	}
+	q.once(t)
+	const next = "https://habr.com/en/articles/42/"
+	if q.deferred != q.blocked || q.work.RedirectURL != next || q.work.RedirectHops != 1 || q.work.Attempts != 1 || q.requests != 1 {
+		t.Fatal("не сохранён безопасный переход")
+	}
+	q.ms = q.deferred
+	q.send = func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != next {
+			t.Fatal("не продолжен переход")
+		}
+		return reply(200, "text/html", page), nil
+	}
+	q.once(t)
+	if q.work.Attempts != 1 || q.requests != 2 || q.published != 1 || q.checkpoints != 1 || q.staged != 1 {
+		t.Fatal("нет публикации на последней попытке")
+	}
+}
+
+func TestWorkOnceRedirectRetry(t *testing.T) {
+	q := newPublicationQueue(t)
+	q.work.Attempts, q.work.RedirectHops, q.work.RedirectURL = 2, 1, original
+	q.send = func(*http.Request) (*http.Response, error) { return reply(503, "", ""), nil }
+	q.once(t)
+	if q.deferred != 110_000 || q.work.RedirectHops != 0 || q.work.RedirectURL != "" || q.work.Attempts != 2 {
+		t.Fatal("новая попытка не должна продолжать переход")
+	}
+	q.ms = q.deferred
+	q.send = func(*http.Request) (*http.Response, error) { return reply(429, "", ""), nil }
+	q.once(t)
+	if q.failure != "unavailable" || q.extended != 130_000 || q.work.Attempts != 3 || q.deferred != q.ms {
+		t.Fatal("предел попыток или пауза группы потеряны")
+	}
+}
+
+func TestWorkOnceSourceFailure(t *testing.T) {
+	for status, want := range map[int]string{401: "unavailable", 404: "unavailable", 503: "unavailable", 400: "http", 200: "extract"} {
+		q := newPublicationQueue(t)
+		q.client.Policy.MaxAttempts = 1
+		q.send = func(*http.Request) (*http.Response, error) {
+			return reply(status, "text/html", "<p>Not an article</p>"), nil
+		}
+		q.once(t)
+		if q.check == nil || q.check.Message == "" || q.check.Unavailable != unavailableStatus(status) {
+			t.Errorf("HTTP %d: не записан результат проверки оригинала", status)
+		}
+		if q.failure != want {
+			t.Errorf("HTTP %d: %s, нужно %s", status, q.failure, want)
+		}
+	}
+}
+
+func TestBlogPublications(t *testing.T) {
+	const image = "https://atlassianblog.wpengine.com/wp-content/uploads/diagram.png"
+	const reddit = "https://www.reddit.com/r/Example/comments/1abcdef/example_post/"
+	for _, tc := range []struct {
+		url, container string
+		images         int
+	}{
+		{"https://stackabuse.com/example-post/", "content", 0},
+		{"https://www.atlassian.com/blog/bitbucket/example-post", "entry-content wp-block-post-content", 1},
+	} {
+		q := newPublicationQueue(t)
+		q.pageURL = tc.url
+		q.send = func(r *http.Request) (*http.Response, error) {
+			switch r.URL.String() {
+			case tc.url:
+				html := `<link rel="canonical" href="` + tc.url + `"><meta property="og:type" content="article"><main><h1>Проверка</h1><div class="` + tc.container + `">` + strings.Repeat(`<p>`+strings.Repeat("Абзац статьи. ", 10)+`</p>`, 2) + `<img src="` + image + `"><img src="https://other.invalid/tracking.png"></div></main>`
+				return reply(200, "text/html", html), nil
+			case image:
+				return reply(200, "image/png", png), nil
+			default:
+				t.Fatal("посторонний запрос")
+				return nil, nil
+			}
+		}
+		q.once(t)
+		if q.requests != 1+tc.images || q.published != 1 || q.staged != 1 || tc.images == 1 && q.saved != article.ImageHash(image) {
+			t.Fatalf("загрузка %s: запросы %d, ошибка %s", tc.url, q.requests, q.failure)
+		}
+	}
+	q := newPublicationQueue(t)
+	q.pageURL = reddit
+	q.send = func(*http.Request) (*http.Response, error) {
+		return reply(200, "text/html", `<title>Reddit</title><main></main><form hidden><input name="js_challenge"></form>`), nil
+	}
+	q.once(t)
+	if q.requests != 1 || q.checkpoints != 0 || q.published != 0 || q.failure != "extract" {
+		t.Fatal("проверочная страница не должна становиться копией", q.failure)
+	}
+	q = newPublicationQueue(t)
+	q.pageURL = reddit
+	q.work.LocalOnly = true
+	q.raw = []byte(`<link rel="canonical" href="` + reddit + `"><main><shreddit-post id="t3_1abcdef" post-title="Проверка"><div slot="text-body" class="md"><p>Пост из браузера.</p></div></shreddit-post></main>`)
+	q.once(t)
+	if q.requests != 0 || q.published != 1 || q.staged != 1 {
+		t.Fatal("локальная обработка поста", q.failure)
+	}
+}
+
+func TestWorkOnceRejectBeforeGET(t *testing.T) {
+	for _, work := range []store.Work{
+		{Attempts: 3}, {Attempts: 4, RedirectHops: 1, RedirectURL: original},
+		{Attempts: 1, RedirectHops: 1, RedirectURL: "https://habr.com/ru/articles/43/"},
+		{Attempts: 1, RedirectHops: 4, RedirectURL: original},
+		{RedirectHops: 1, RedirectURL: original},
+	} {
+		q := newPublicationQueue(t)
+		q.work = work
+		q.once(t)
+		if q.failure != "http" || q.deferred != 0 || q.check != nil {
+			t.Fatal("нет отказа до GET")
+		}
+	}
+}
+
+func TestWorkOnceImages(t *testing.T) {
+	for _, status := range []int{200, 429} {
+		q := newPublicationQueue(t)
+		q.work.ImagesOnly = true
+		q.cached = article.ImageHash(imageURL)
+		q.raw = []byte(illustrated(imageURL, imageURL+"2", imageURL+"2"))
+		q.send = func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != imageURL+"2" {
+				t.Fatal("лишний GET при дозагрузке")
+			}
+			return reply(status, "image/png", png), nil
+		}
+		q.once(t)
+		if q.requests != 1 || q.work.Attempts != 0 || !q.finished || q.incomplete != (status != 200) || q.checkpoints+q.staged+q.published != 0 {
+			t.Fatal("дозагрузка изменила текст или потеряла итог")
+		}
+		if status == 200 && q.saved != article.ImageHash(imageURL+"2") || status == 429 && (q.extended != 105_000 || q.saved != "") {
+			t.Fatal("неверный результат загрузки изображения")
+		}
+	}
+}
+
+func TestWorkOnceImageReservation(t *testing.T) {
+	for _, saveErr := range []error{store.ErrImageChanged, store.ErrConflict, store.ErrLease, io.ErrClosedPipe} {
+		q := newPublicationQueue(t)
+		q.saveErr = saveErr
+		q.raw = []byte(illustrated(imageURL, imageURL+"2"))
+		q.send = func(*http.Request) (*http.Response, error) { return reply(200, "image/png", png), nil }
+		if saveErr == store.ErrImageChanged {
+			q.once(t)
+			if q.saved != article.ImageHash(imageURL+"2") || !q.incomplete || q.published != 1 {
+				t.Fatal("после подмены нужна следующая картинка и публикация с предупреждением")
+			}
+			continue
+		}
+		if taken, err := WorkOnce(t.Context(), q, q.client); !taken || !errors.Is(err, saveErr) || q.requests != 1 || q.staged != 0 {
+			t.Fatal("ошибка записи принята за подмену картинки", saveErr, err)
+		}
+	}
+}
+
+func TestWorkOnceErrors(t *testing.T) {
+	for _, status := range []int{404, 503} {
+		q := newPublicationQueue(t)
+		q.transitionErr = store.ErrLease
+		q.send = func(*http.Request) (*http.Response, error) { return reply(status, "", ""), nil }
+		if taken, err := WorkOnce(t.Context(), q, q.client); !taken || !errors.Is(err, store.ErrLease) {
+			t.Fatal("потерян сбой перехода", taken, err)
+		}
+	}
+	q := newPublicationQueue(t)
+	q.work.ImagesOnly, q.imageErr = true, io.ErrUnexpectedEOF
+	if taken, err := WorkOnce(t.Context(), q, q.client); !taken || !errors.Is(err, q.imageErr) || q.finished || q.failure != "" {
+		t.Fatal("потерян сбой чтения HTML", taken, err)
+	}
+	q = newPublicationQueue(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	q.send = func(*http.Request) (*http.Response, error) { cancel(); return nil, ctx.Err() }
+	if taken, err := WorkOnce(ctx, q, q.client); !taken || !errors.Is(err, context.Canceled) || q.deferred != 0 || q.failure != "" {
+		t.Fatal("отмена изменила задание", taken, err)
+	}
+	if taken, err := WorkOnce(ctx, q, q.client); taken || !errors.Is(err, context.Canceled) || q.claims != 1 {
+		t.Fatal("захват после отмены", taken, err)
+	}
+}
+
+func TestDownloadPublication(t *testing.T) {
+	q := newPublicationQueue(t)
+	q.raw = []byte(illustrated(imageURL))
+	q.send = func(*http.Request) (*http.Response, error) { return reply(404, "", ""), nil }
+	if id, err := Download(t.Context(), q, q.work.Publication, q.client); err != nil || id != 42 || !q.incomplete || q.requests != 1 || q.work.Attempts != 0 {
+		t.Fatal("повтор с сохранённым HTML", id, err)
+	}
+	q = newPublicationQueue(t)
+	q.send = func(*http.Request) (*http.Response, error) { return reply(503, "", ""), nil }
+	if id, err := Download(t.Context(), q, q.work.Publication, q.client); err == nil || id != 0 || q.deferred != 105_000 || q.failure != "" {
+		t.Fatal("потерян повтор при явной загрузке", id, err)
+	}
+	q = newPublicationQueue(t)
+	q.client.Policy.MaxAttempts = 1
+	q.send = func(*http.Request) (*http.Response, error) { return nil, errors.New("private URL") }
+	if id, err := Download(t.Context(), q, q.work.Publication, q.client); err == nil || id != 0 || strings.Contains(err.Error(), "private") || q.failure != "unavailable" {
+		t.Fatal("ошибка сайта при явной загрузке", id, err)
+	}
+}

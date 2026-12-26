@@ -15,11 +15,8 @@ import (
 	"golang.org/x/net/html"
 )
 
-func (t *task) images(ctx context.Context, doc *source.Document, stage string) (string, error) {
-	if err := t.stage(ctx, stage); err != nil {
-		return "", err
-	}
-	var found, withSource int
+func imageSources(doc *source.Document, adapter string) (urls []string, found, duplicates, skipped int) {
+	var withSource int
 	for n := range doc.Body.Descendants() {
 		if n.Type != html.ElementNode || n.Data != "img" || n.Namespace != "" {
 			continue
@@ -32,23 +29,34 @@ func (t *task) images(ctx context.Context, doc *source.Document, stage string) (
 			}
 		}
 	}
+	all := article.Images(doc.Body)
+	duplicates = withSource - len(all)
+	hosts := source.ImageHosts(adapter)
+	for _, raw := range all {
+		if len(urls) == 100 {
+			break
+		}
+		u, err := httpclient.ValidateURL(raw)
+		if err == nil && utf8.RuneCountInString(raw) <= 4096 && slices.Contains(hosts, u.Host) {
+			urls = append(urls, raw)
+		}
+	}
+	return urls, found, duplicates, found - duplicates - len(urls)
+}
+
+func (t *task) images(ctx context.Context, doc *source.Document, stage string) (string, error) {
+	if err := t.stage(ctx, stage); err != nil {
+		return "", err
+	}
+	urls, found, duplicates, skipped := imageSources(doc, t.j.Address.Adapter)
 	if found == 0 {
 		return "", nil
 	}
-	urls := article.Images(doc.Body)
-	hosts := source.ImageHosts(t.j.Address.Adapter)
 	var pending []string
 	var cached int
 	budget := 64 << 20
 	// Count every verified cached file before spending the remaining budget.
 	for _, raw := range urls {
-		if cached+len(pending) == 100 {
-			break
-		}
-		u, err := httpclient.ValidateURL(raw)
-		if err != nil || utf8.RuneCountInString(raw) > 4096 || !slices.Contains(hosts, u.Host) {
-			continue
-		}
 		img, mime, err := store.JobImage(ctx, t.s.DB, t.j, article.ImageHash(raw))
 		if err == nil {
 			data, err := archive.ReadVerified(ctx, t.s.Dir, img)
@@ -65,8 +73,6 @@ func (t *task) images(ctx context.Context, doc *source.Document, stage string) (
 		}
 		pending = append(pending, raw)
 	}
-	duplicates := withSource - len(urls)
-	skipped := found - duplicates - cached - len(pending)
 	t.log.Info("Изображения", "найдено", found, "повторов", duplicates, "пропущено", skipped, "локально", cached, "к загрузке", len(pending))
 	var saved, failed int
 	var limited bool
