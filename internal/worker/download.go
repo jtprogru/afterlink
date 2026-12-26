@@ -111,7 +111,7 @@ func (t *task) download(ctx context.Context) ([]byte, string, error) {
 			reason = err.Error()
 		case r.Until > 0:
 			err = t.s.Wait(ctx, *j, r.Until, j.RedirectURL, j.RedirectHops, t.now)
-			return nil, "Пауза HTTP до " + deadline(r.Until), err
+			return nil, "Пауза HTTP для " + j.Address.Adapter + " до " + deadline(r.Until), err
 		case r.Status == 200:
 			return r.Body, "", nil
 		case r.Status == 301 || r.Status == 302 || r.Status == 303 || r.Status == 307 || r.Status == 308:

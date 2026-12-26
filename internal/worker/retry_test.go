@@ -243,6 +243,9 @@ func TestRetryThrottled(t *testing.T) {
 	if f.job(id, "retry_wait", 0) != 160000 || f.number(`SELECT checked_at IS NULL FROM articles`) != 1 {
 		t.Fatal("попытка до разрешения")
 	}
+	if idle := f.once(); !strings.Contains(idle, "habr.com до 1970-01-01T00:02:40Z") {
+		t.Fatal("не указан сайт с ограничением:", idle)
+	}
 }
 
 func TestCancellationDuringGET(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/article"
@@ -80,20 +81,39 @@ func (w *Worker) Run(ctx context.Context) error {
 }
 
 func (w *Worker) idle(ctx context.Context) (string, error) {
-	var count int
-	var until, next int64
-	err := w.s.DB.QueryRowContext(ctx, `SELECT count(*),coalesce(min(l.until),0),coalesce(min(nullif(j.next_at,0)),0)
+	rows, err := w.s.DB.QueryContext(ctx, `SELECT count(*),coalesce(l.key,''),coalesce(l.until,0),coalesce(min(nullif(j.next_at,0)),0)
 		FROM jobs j JOIN articles a ON a.id=j.article_id
 		LEFT JOIN http_limits l ON l.key=a.adapter AND l.until>? AND j.html_id IS NULL
-		WHERE j.state IN ('queued','retry_wait','running')`, w.now().UnixMilli()).Scan(&count, &until, &next)
+		WHERE j.state IN ('queued','retry_wait','running') GROUP BY l.key,l.until ORDER BY l.until,l.key`, w.now().UnixMilli())
 	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	var count int
+	var next int64
+	var limits []string
+	for rows.Next() {
+		var n int
+		var site string
+		var until, retry int64
+		if err := rows.Scan(&n, &site, &until, &retry); err != nil {
+			return "", err
+		}
+		count += n
+		if site != "" {
+			limits = append(limits, site+" до "+deadline(until))
+		} else {
+			next = retry
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return "", err
 	}
 	switch {
 	case count == 0:
 		return "Очередь пуста", nil
-	case until > 0:
-		return fmt.Sprintf("Пауза HTTP до %s, заданий: %d", deadline(until), count), nil
+	case len(limits) > 0:
+		return fmt.Sprintf("Паузы HTTP: %s. Всего заданий: %d", strings.Join(limits, "; "), count), nil
 	case next > 0:
 		return fmt.Sprintf("Ожидание срока до %s, заданий: %d", deadline(next), count), nil
 	default:
