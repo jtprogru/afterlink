@@ -23,9 +23,18 @@ var (
 	artifactDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
+// ParseArtifactKey returns the kind only for a canonical key owned by id.
+func ParseArtifactKey(id source.ArticleID, key string) (string, error) {
+	parts := artifactKey.FindStringSubmatch(key)
+	if parts == nil || parts[1] != string(id) {
+		return "", ErrInvalid
+	}
+	return parts[2], nil
+}
+
 func (a Artifact) Validate() error {
-	parts := artifactKey.FindStringSubmatch(a.Key)
-	if parts == nil || parts[1] != string(a.ArticleID) || parts[2] != a.Kind || !artifactDigest.MatchString(a.SHA256) || a.Size <= 0 {
+	kind, err := ParseArtifactKey(a.ArticleID, a.Key)
+	if err != nil || kind != a.Kind || !artifactDigest.MatchString(a.SHA256) || a.Size <= 0 {
 		return ErrInvalid
 	}
 	switch a.Kind {

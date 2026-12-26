@@ -1,4 +1,4 @@
-// Package archive publishes and verifies immutable local files.
+// Package archive publishes and verifies immutable article content.
 package archive
 
 import (
@@ -35,10 +35,8 @@ func validContent(kind string, data []byte) bool {
 	return false
 }
 
-func Put(ctx context.Context, dir string, id source.ArticleID, kind, origin string, data []byte) (store.Artifact, error) {
-	if err := ctx.Err(); err != nil {
-		return store.Artifact{}, err
-	}
+// Describe validates content and reserves its immutable name before storage I/O.
+func Describe(id source.ArticleID, kind, origin string, data []byte) (store.Artifact, error) {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	name := hex.EncodeToString(nonce[:]) + "." + kind
@@ -47,11 +45,22 @@ func Put(ctx context.Context, dir string, id source.ArticleID, kind, origin stri
 	if a.Validate() != nil || !validContent(kind, data) {
 		return store.Artifact{}, store.ErrInvalid
 	}
+	return a, nil
+}
+
+func Put(ctx context.Context, dir string, id source.ArticleID, kind, origin string, data []byte) (store.Artifact, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Artifact{}, err
+	}
+	a, err := Describe(id, kind, origin, data)
+	if err != nil {
+		return store.Artifact{}, err
+	}
 	folder, err := store.OpenArtifactDir(dir, id, true)
 	if err != nil {
 		return store.Artifact{}, err
 	}
-	if err := errors.Join(publish(int(folder.Fd()), name, data), folder.Close()); err != nil {
+	if err := errors.Join(publish(int(folder.Fd()), filepath.Base(a.Key), data), folder.Close()); err != nil {
 		return store.Artifact{}, err
 	}
 	if _, err := ReadVerified(ctx, dir, a); err != nil {
@@ -116,16 +125,48 @@ func ReadVerified(ctx context.Context, dir string, a store.Artifact) (data []byt
 	if st.Dev != entry.Dev || st.Ino != entry.Ino || st.Mode != entry.Mode || st.Nlink != 1 || st.Uid != entry.Uid || st.Size != a.Size {
 		return nil, store.ErrInvalid
 	}
-	data = make([]byte, a.Size+1)
-	n, err := io.ReadFull(f, data)
-	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+	return readContent(ctx, f, a)
+}
+
+// BlobReader opens one object without giving the reader permission to change it.
+type BlobReader interface {
+	Open(context.Context, string) (io.ReadCloser, error)
+}
+
+// ReadBlobVerified verifies a registered object independently of S3 metadata and ETag.
+func ReadBlobVerified(ctx context.Context, blobs BlobReader, a store.Artifact) ([]byte, error) {
+	if err := a.Validate(); err != nil {
 		return nil, err
 	}
-	if int64(n) != a.Size || digest(data[:n]) != a.SHA256 || !validContent(a.Kind, data[:n]) {
+	r, err := blobs.Open(ctx, a.Key)
+	if err != nil {
+		return nil, err
+	}
+	data, err := readContent(ctx, r, a)
+	if err := errors.Join(err, r.Close()); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// Matches checks incoming bytes against an existing reservation, never a new key.
+func Matches(a store.Artifact, data []byte) bool {
+	return a.Validate() == nil && int64(len(data)) == a.Size && digest(data) == a.SHA256 && validContent(a.Kind, data)
+}
+
+func readContent(ctx context.Context, r io.Reader, a store.Artifact) ([]byte, error) {
+	// Read one byte past the declared size and require clean EOF, even over HTTP.
+	buf := bytes.NewBuffer(make([]byte, 0, a.Size+bytes.MinRead+1))
+	_, err := buf.ReadFrom(io.LimitReader(r, a.Size+1))
+	if err != nil {
+		return nil, err
+	}
+	data := buf.Bytes()
+	if !Matches(a, data) {
 		return nil, store.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return data[:n], nil
+	return data, nil
 }
