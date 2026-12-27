@@ -3,7 +3,6 @@ package postgres
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,18 +59,16 @@ func observations(issue store.FeedIssue) ([]*observation, error) {
 	return ordered, nil
 }
 
-type feedCounts struct{ duplicates, old, added, library, links int }
-
-func (l *Library) AcceptFeed(ctx context.Context, f store.FeedLease, clock func() time.Time, issue store.FeedIssue) (string, int64, error) {
+func (l *Library) AcceptFeed(ctx context.Context, f store.FeedLease, clock func() time.Time, issue store.FeedIssue) (store.FeedSummary, int64, error) {
 	if issue.Format == "" && (issue.ImportCurrent || f.Priming || f.ETag == "" && f.Modified == "" || len(issue.Candidates) != 0) || issue.Format != "" && issue.Format != "RSS" && issue.Format != "Atom" {
-		return "", 0, store.ErrInvalid
+		return store.FeedSummary{}, 0, store.ErrInvalid
 	}
 	items, err := observations(issue)
 	if err != nil {
-		return "", 0, err
+		return store.FeedSummary{}, 0, err
 	}
 	var next int64
-	summary := "304: без изменений"
+	summary := issue.Summary()
 	err = l.write(ctx, func(tx pgx.Tx) error {
 		now := clock().UnixMilli()
 		var owned bool
@@ -92,28 +89,27 @@ func (l *Library) AcceptFeed(ctx context.Context, f store.FeedLease, clock func(
 			if err := aliases.adopt(ctx, tx); err != nil {
 				return err
 			}
-			c := feedCounts{duplicates: len(issue.Candidates) - len(items)}
+			summary.Duplicates = len(issue.Candidates) - len(items)
 			for _, item := range items {
-				if err := c.observe(ctx, tx, f, item, now, issue.ImportCurrent); err != nil {
+				if err := observeFeed(ctx, tx, f, item, now, issue.ImportCurrent, &summary); err != nil {
 					return err
 				}
 			}
-			summary = fmt.Sprintf("Записей: %d; повторы: %d; неверные: %d; неподдерживаемая база: %d; нет адаптера: %d; старые: %d; новые: %d; в библиотеке: %d; связи: %d", issue.Read, c.duplicates, issue.Invalid, issue.UnsupportedBase, issue.Unsupported, c.old, c.added, c.library, c.links)
 		}
 		now = clock().UnixMilli()
 		next = now + f.Interval
 		return updateFeed(ctx, tx, f, now, `lease_token=NULL,lease_until=NULL,state='active',
 			baseline_at=coalesce(baseline_at,$4), revision=revision+CASE WHEN state='priming' THEN 1 ELSE 0 END,
 			format=coalesce(nullif($5,''),format),etag=nullif($6,''),last_modified=nullif($7,''),
-			last_success_at=$4,next_poll_at=$8,retry_at=NULL,error_count=0,error_code=NULL,attempts=0,summary=$9`, issue.Format, issue.ETag, issue.Modified, next, summary)
+			last_success_at=$4,next_poll_at=$8,retry_at=NULL,error_count=0,error_code=NULL,attempts=0,summary=$9`, issue.Format, issue.ETag, issue.Modified, next, summary.String())
 	})
 	if err != nil {
-		return "", 0, err
+		return store.FeedSummary{}, 0, err
 	}
 	return summary, next, nil
 }
 
-func (c *feedCounts) observe(ctx context.Context, tx pgx.Tx, f store.FeedLease, o *observation, now int64, current bool) error {
+func observeFeed(ctx context.Context, tx pgx.Tx, f store.FeedLease, o *observation, now int64, current bool, c *store.FeedSummary) error {
 	var fresh bool
 	err := tx.QueryRow(ctx, `INSERT INTO public.feed_seen AS s VALUES ($1,$2,$3,$3)
 		ON CONFLICT(feed_id,identity_digest) DO UPDATE SET last_seen_at=greatest(s.last_seen_at,$3)
@@ -139,9 +135,9 @@ func (c *feedCounts) observe(ctx context.Context, tx pgx.Tx, f store.FeedLease, 
 	case current:
 		eligible = true
 	case !fresh:
-		c.duplicates++
+		c.Duplicates++
 	case !f.Priming && o.earliest != nil && o.earliest.UnixMilli() < f.EnabledAt:
-		c.old++
+		c.Old++
 	default:
 		eligible = true
 	}
@@ -167,13 +163,13 @@ func (c *feedCounts) observe(ctx context.Context, tx pgx.Tx, f store.FeedLease, 
 		err = tx.QueryRow(ctx, `INSERT INTO public.discoveries(identity,identity_digest,url,title,author,published_at,first_seen_at,last_seen_at,article_id)
 			VALUES($1,$2,$3,$4,$5,nullif($6,''),$7,$7,$8) RETURNING discovery_id`, o.Identity, o.Digest, o.URL, o.Meta.Title, o.Meta.Author, o.Meta.PublishedAt, now, linked).Scan(&id)
 		if linked != nil {
-			c.library++
+			c.Library++
 		} else {
-			c.added++
+			c.Added++
 		}
 	} else {
 		if eligible {
-			c.duplicates++
+			c.Duplicates++
 		}
 		_, err = tx.Exec(ctx, `UPDATE public.discoveries SET last_seen_at=greatest(last_seen_at,$2),
 			title=coalesce(nullif(title,''),$3),author=coalesce(nullif(author,''),$4),
@@ -192,6 +188,6 @@ func (c *feedCounts) observe(ctx context.Context, tx pgx.Tx, f store.FeedLease, 
 		relinked AS (UPDATE public.discoveries SET origin_removed=false
 			WHERE discovery_id=$1 AND origin_removed AND EXISTS (SELECT FROM origins WHERE added))
 		SELECT count(*) FROM origins WHERE added`, id, o.Digest).Scan(&added)
-	c.links += added
+	c.Links += added
 	return err
 }

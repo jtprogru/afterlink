@@ -28,6 +28,27 @@ type FeedIssue struct {
 	Unsupported, UnsupportedBase int
 }
 
+// FeedSummary — итог принятого выпуска. Счётчики Outside и Baseline применимы только к подпискам на раздел.
+type FeedSummary struct {
+	NotModified, Scoped                                     bool
+	Read, Duplicates, Invalid, UnsupportedBase, Unsupported int
+	Outside, Baseline, Old, Added, Library, Links           int
+}
+
+func (i FeedIssue) Summary() FeedSummary {
+	return FeedSummary{NotModified: i.Format == "", Read: i.Read, Invalid: i.Invalid, UnsupportedBase: i.UnsupportedBase, Unsupported: i.Unsupported}
+}
+
+func (s FeedSummary) String() string {
+	if s.NotModified {
+		return "304: без изменений"
+	}
+	if s.Scoped {
+		return fmt.Sprintf("Записей: %d; повторы: %d; неверные: %d; неподдерживаемая база: %d; вне области: %d; нет адаптера: %d; граница: %d; старые: %d; новые: %d; в библиотеке: %d; связи: %d", s.Read, s.Duplicates, s.Invalid, s.UnsupportedBase, s.Outside, s.Unsupported, s.Baseline, s.Old, s.Added, s.Library, s.Links)
+	}
+	return fmt.Sprintf("Записей: %d; повторы: %d; неверные: %d; неподдерживаемая база: %d; нет адаптера: %d; старые: %d; новые: %d; в библиотеке: %d; связи: %d", s.Read, s.Duplicates, s.Invalid, s.UnsupportedBase, s.Unsupported, s.Old, s.Added, s.Library, s.Links)
+}
+
 func identityDigest(identity string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
@@ -51,27 +72,26 @@ func (item FeedCandidate) ValidateIdentity() error {
 	return nil
 }
 
-type feedCounts struct{ duplicates, baseline, old, added, library, links int }
-
-func (s *Store) AcceptFeed(ctx context.Context, f FeedLease, clock func() time.Time, issue FeedIssue) (string, int64, error) {
+func (s *Store) AcceptFeed(ctx context.Context, f FeedLease, clock func() time.Time, issue FeedIssue) (FeedSummary, int64, error) {
 	// An undated alias cannot make an older publication new just by appearing first.
 	earliest := make(map[string]int64)
 	for _, item := range issue.Candidates {
 		if err := item.ValidateIdentity(); err != nil {
-			return "", 0, err
+			return FeedSummary{}, 0, err
 		}
 		if item.Meta.PublishedAt == "" {
 			continue
 		}
 		date, err := time.Parse(time.RFC3339, item.Meta.PublishedAt)
 		if err != nil {
-			return "", 0, ErrInvalid
+			return FeedSummary{}, 0, ErrInvalid
 		}
 		if old, ok := earliest[item.Identity]; !ok || date.UnixMilli() < old {
 			earliest[item.Identity] = date.UnixMilli()
 		}
 	}
-	var summary string
+	summary := issue.Summary()
+	summary.Scoped, summary.Outside = true, issue.Outside
 	var next int64
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		now := clock().UnixMilli()
@@ -86,9 +106,8 @@ func (s *Store) AcceptFeed(ctx context.Context, f FeedLease, clock func() time.T
 					return err
 				}
 			}
-			var counts feedCounts
 			for _, item := range issue.Candidates {
-				if err := counts.observe(ctx, tx, f.ID, item, earliest, now); err != nil {
+				if err := summary.observe(ctx, tx, f.ID, item, earliest, now); err != nil {
 					return err
 				}
 			}
@@ -99,16 +118,16 @@ func (s *Store) AcceptFeed(ctx context.Context, f FeedLease, clock func() time.T
 			if activated, err = result.RowsAffected(); err != nil {
 				return err
 			}
-			summary = fmt.Sprintf("Записей: %d; повторы: %d; неверные: %d; неподдерживаемая база: %d; вне области: %d; нет адаптера: %d; граница: %d; старые: %d; новые: %d; в библиотеке: %d; связи: %d", issue.Read, counts.duplicates, issue.Invalid, issue.UnsupportedBase, issue.Outside, issue.Unsupported, counts.baseline, counts.old, counts.added, counts.library, counts.links)
-		} else {
-			summary = "304: без изменений"
 		}
 		now = clock().UnixMilli()
 		next = now + f.Interval
 		return f.update(ctx, tx, now, `lease_token=NULL,lease_until=NULL,format=coalesce(nullif(?,''),format),etag=nullif(?,''),last_modified=nullif(?,''),
-   last_success_at=?,next_poll_at=?,retry_at=NULL,error_count=0,error_code=NULL,attempts=0,summary=?,revision=revision+?`, issue.Format, issue.ETag, issue.Modified, now, next, summary, activated > 0)
+   last_success_at=?,next_poll_at=?,retry_at=NULL,error_count=0,error_code=NULL,attempts=0,summary=?,revision=revision+?`, issue.Format, issue.ETag, issue.Modified, now, next, summary.String(), activated > 0)
 	})
-	return summary, next, err
+	if err != nil {
+		return FeedSummary{}, 0, err
+	}
+	return summary, next, nil
 }
 
 func adoptLegacyDiscovery(ctx context.Context, tx *sql.Tx, a source.Address, raw string) error {
@@ -202,7 +221,7 @@ func adoptLegacyDiscovery(ctx context.Context, tx *sql.Tx, a source.Address, raw
 	return nil
 }
 
-func (c *feedCounts) observe(ctx context.Context, tx *sql.Tx, feedID int64, item FeedCandidate, earliest map[string]int64, now int64) error {
+func (c *FeedSummary) observe(ctx context.Context, tx *sql.Tx, feedID int64, item FeedCandidate, earliest map[string]int64, now int64) error {
 	if err := sourceChanged(tx.ExecContext(ctx, `INSERT INTO feed_keys VALUES(?,?,?) ON CONFLICT(feed_id,item_key) DO UPDATE SET identity_digest=excluded.identity_digest WHERE identity_digest=excluded.identity_digest`, feedID, item.Key, item.Digest)); err != nil {
 		return err
 	}
@@ -240,13 +259,13 @@ func (c *feedCounts) observe(ctx context.Context, tx *sql.Tx, feedID int64, item
 		deliver = append(deliver, sub.ID)
 	}
 	if baseline {
-		c.baseline++
+		c.Baseline++
 	}
 	if old {
-		c.old++
+		c.Old++
 	}
 	if !baseline && !old && !fresh {
-		c.duplicates++
+		c.Duplicates++
 	}
 	var articleID sql.NullString
 	if item.Address.Adapter != "" && (len(deliver) != 0 || item.Address.IsGeneric()) {
@@ -278,14 +297,14 @@ func (c *feedCounts) observe(ctx context.Context, tx *sql.Tx, feedID int64, item
 			return err
 		}
 		if fresh {
-			c.duplicates++
+			c.Duplicates++
 		}
 	case err != nil:
 		return err
 	case articleID.Valid:
-		c.library++
+		c.Library++
 	default:
-		c.added++
+		c.Added++
 	}
 	for _, subID := range deliver {
 		// Смена GUID добавляет ключ издателя, но не новое происхождение.
@@ -303,7 +322,7 @@ func (c *feedCounts) observe(ctx context.Context, tx *sql.Tx, feedID int64, item
 		if _, err := tx.ExecContext(ctx, `INSERT INTO discovery_origins VALUES(?,?,?,?,?,?)`, id, subID, feedID, item.Key, now, now); err != nil {
 			return err
 		}
-		c.links++
+		c.Links++
 	}
 	return nil
 }

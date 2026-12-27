@@ -34,6 +34,19 @@ func TestLegacyDiscovery(t *testing.T) {
 	}
 }
 
+func TestAcceptFeedRollbackSummary(t *testing.T) {
+	s, _ := jobStore(t)
+	ctx := t.Context()
+	_, err := s.Writer.ExecContext(ctx, `INSERT INTO feeds(url,lease_token,lease_until) VALUES('https://feed.example/rss','test',10);
+		CREATE TRIGGER reject_summary BEFORE UPDATE OF summary ON feeds BEGIN SELECT raise(abort,'stop'); END`)
+	rootOK(t, err)
+	lease := FeedLease{ID: 1, Token: "test", Revision: 1, Interval: 300000}
+	summary, next, err := s.AcceptFeed(ctx, lease, jobNow(5), FeedIssue{Format: "RSS", Read: 1, Outside: 1})
+	if err == nil || summary != (FeedSummary{}) || next != 0 {
+		t.Fatal("после отката не должно быть счётчиков и срока")
+	}
+}
+
 func acceptTestFeed(t *testing.T, s *Store, items ...FeedCandidate) error {
 	t.Helper()
 	ctx := t.Context()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -46,6 +47,7 @@ type subscriptionStore struct {
 	accepted          *store.FeedIssue
 	blocked, released bool
 	releaseCtx        context.Context
+	releaseErr        error
 	failure           string
 }
 
@@ -66,6 +68,9 @@ func (s *subscriptionStore) Reserve(_ context.Context, groups []string, now func
 func (s *subscriptionStore) Extend(context.Context, []string, int64) error { return nil }
 func (s *subscriptionStore) ReleaseFeed(ctx context.Context, _ store.FeedLease) error {
 	s.releaseCtx = ctx
+	if s.releaseErr != nil {
+		return s.releaseErr
+	}
 	s.released = ctx.Err() == nil
 	return ctx.Err()
 }
@@ -73,12 +78,12 @@ func (s *subscriptionStore) FailFeed(_ context.Context, _ store.FeedLease, _ fun
 	s.failure, s.blocked = reason, blocked
 	return 0, nil
 }
-func (s *subscriptionStore) AcceptFeed(_ context.Context, f store.FeedLease, _ func() time.Time, i store.FeedIssue) (string, int64, error) {
+func (s *subscriptionStore) AcceptFeed(_ context.Context, f store.FeedLease, _ func() time.Time, i store.FeedIssue) (store.FeedSummary, int64, error) {
 	if f.Priming != s.lease.Priming || f.EnabledAt != s.lease.EnabledAt {
-		return "", 0, store.ErrConflict
+		return store.FeedSummary{}, 0, store.ErrConflict
 	}
 	s.accepted = &i
-	return "ok", 0, nil
+	return i.Summary(), 0, nil
 }
 
 func subscription() (*subscriptionStore, *fakeFeed) {
@@ -174,6 +179,56 @@ func TestFirstCheckAfterBlogLookup(t *testing.T) {
 	})
 }
 
+func TestPollOneEvents(t *testing.T) {
+	s, f := subscription()
+	ctx, log := pollLog(t.Context())
+	f.status = 304
+	_, err := PollOne(ctx, s, f.client(nil), 1, 0)
+	must(t, err)
+	e := pollEvent(t, log, "feed.checked")
+	if e["trigger"] != "manual" || e["level"] != "INFO" || e["outcome"] != "not_modified" {
+		t.Fatal("ручной 304", e)
+	}
+	pollEvent(t, log, "outbound.request")
+	log.Reset()
+	f.status = 403
+	report, err := PollOne(ctx, s, f.client(nil), 1, 1)
+	e = pollEvent(t, log, "feed.checked")
+	if !errors.Is(err, ErrPollFailed) || report != "HTTP 403; заблокировано до ручной проверки" || e["level"] != "WARN" || e["outcome"] != "blocked" || e["next_at"] != nil {
+		t.Fatal("ошибка блокировки", e)
+	}
+}
+
+func TestPollDueReleaseFailure(t *testing.T) {
+	s, f := subscription()
+	s.blockedUntil = f.now + 60000
+	ctx, log := pollLog(logging.WithWorkerStats(t.Context()))
+	must(t, PollDue(ctx, s, f.client(nil), io.Discard))
+	e := pollEvent(t, log, "feed.checked")
+	if e["outcome"] != "deferred" || e["http_status"] != nil || e["next_at"] != deadline(s.blockedUntil) {
+		t.Fatal("отсрочка до GET", e)
+	}
+	log.Reset()
+	s.releaseErr = errors.New("secret")
+	if err := PollDue(ctx, s, f.client(nil), io.Discard); !errors.Is(err, s.releaseErr) {
+		t.Fatal("потеряна ошибка освобождения аренды")
+	}
+	e = pollEvent(t, log, "feed.checked")
+	logging.Stats(ctx).Report(ctx, false)
+	if e["level"] != "ERROR" || e["stage"] != "release" || e["outcome"] != "failed" || e["next_at"] != nil || pollEvent(t, log, "worker.summary")["feeds_checked"] != 0.0 || len(f.requests) != 0 {
+		t.Fatal("ошибка освобождения аренды", e)
+	}
+	log.Reset()
+	s.releaseErr = store.ErrConflict
+	if _, err := PollOne(ctx, s, f.client(nil), 1, 1); !errors.Is(err, s.releaseErr) {
+		t.Fatal("не передан отказ освобождения аренды")
+	}
+	e = pollEvent(t, log, "feed.checked")
+	if e["level"] != "ERROR" || e["stage"] != "release" || e["outcome"] != "failed" {
+		t.Fatal("ошибка освобождения — не устаревший результат", e)
+	}
+}
+
 func TestImportCurrent(t *testing.T) {
 	s, f := subscription()
 	s.lease.Modified = "Sat, 01 Jan 2000 00:00:00 GMT"
@@ -181,8 +236,13 @@ func TestImportCurrent(t *testing.T) {
 	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 0); !errors.Is(err, store.ErrInvalid) || len(f.requests) != 0 {
 		t.Fatal("импорт без ревизии", err)
 	}
-	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 3); err != nil || len(f.requests) != 1 || s.accepted == nil || !s.accepted.ImportCurrent || len(s.accepted.Candidates) != 1 {
+	ctx, log := pollLog(t.Context())
+	if _, err := ImportCurrent(ctx, s, f.client(nil), 1, 3); err != nil || len(f.requests) != 1 || s.accepted == nil || !s.accepted.ImportCurrent || len(s.accepted.Candidates) != 1 {
 		t.Fatal("не принят текущий выпуск", err)
+	}
+	e := pollEvent(t, log, "feed.checked")
+	if e["trigger"] != "import" || e["level"] != "INFO" || e["outcome"] != "accepted" || e["outside"] != nil || e["baseline"] != nil {
+		t.Fatal("импорт", e)
 	}
 	if h := f.requests[0].Header; len(h.Values("If-None-Match"))+len(h.Values("If-Modified-Since")) != 0 {
 		t.Fatal("условный запрос при импорте")

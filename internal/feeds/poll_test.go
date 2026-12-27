@@ -3,14 +3,17 @@ package feeds
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -293,11 +296,97 @@ func TestFeedSharesHTTPBudget(t *testing.T) {
 	}
 }
 
+func pollLog(ctx context.Context) (context.Context, *bytes.Buffer) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return logging.WithLogger(ctx, logger.With("request_id", "r1")), &buf
+}
+
+func pollEvent(t *testing.T, buf *bytes.Buffer, name string) map[string]any {
+	t.Helper()
+	if strings.Contains(buf.String(), "secret") || strings.Contains(buf.String(), "marker") || strings.Contains(buf.String(), "example") || strings.Contains(buf.String(), "habr.com") {
+		t.Fatal("утечка данных ленты")
+	}
+	var found map[string]any
+	for line := range bytes.Lines(buf.Bytes()) {
+		var event map[string]any
+		must(t, json.Unmarshal(line, &event))
+		if event["event"] != name {
+			continue
+		}
+		if found != nil || event["request_id"] != "r1" || bytes.Count(line, []byte(`"request_id":`)) != 1 || bytes.Count(line, []byte(`"component":`)) != 1 {
+			t.Fatal("повтор события или потеря связи с запросом", name)
+		}
+		if name == "feed.checked" || name == "outbound.request" {
+			if event["feed_id"] != 1.0 || bytes.Count(line, []byte(`"feed_id":`)) != 1 {
+				t.Fatal("нет однозначной связи с лентой", name)
+			}
+		}
+		found = event
+	}
+	if found == nil {
+		t.Fatal("нет события", name)
+	}
+	return found
+}
+
+func TestPollDueEvents(t *testing.T) {
+	s, f := setup(t)
+	ctx, log := pollLog(logging.WithWorkerStats(t.Context()))
+	f.headers.Set("ETag", `"secret"`)
+	poll := func() string {
+		t.Helper()
+		log.Reset()
+		var out bytes.Buffer
+		must(t, PollDue(ctx, s, f.client(s), &out))
+		return out.String()
+	}
+	const empty = "Записей: 0; повторы: 0; неверные: 0; неподдерживаемая база: 0; вне области: 0; нет адаптера: 0; граница: 0; старые: 0; новые: 0; в библиотеке: 0; связи: 0"
+	if poll() != "Лента 1: "+empty+"; срок: 1970-01-01T00:31:40Z\nЛент: 1; ошибок: 0\n" {
+		t.Fatal("изменился отчёт 200")
+	}
+	var saved string
+	must(t, s.DB.QueryRow(`select summary from feeds`).Scan(&saved))
+	e := pollEvent(t, log, "feed.checked")
+	if saved != empty || e["component"] != "feeds" || e["trigger"] != "automatic" || e["level"] != "INFO" || e["outcome"] != "accepted" || e["read"] != 0.0 || e["baseline"] != 0.0 || e["http_status"] != 200.0 || e["next_at"] != deadline(number(t, s, "select next_poll_at from feeds")) {
+		t.Fatal("неверный итог пустого выпуска", e)
+	}
+	pollEvent(t, log, "outbound.request")
+	poll()
+	if pollEvent(t, log, "feeds.cycle")["level"] != "DEBUG" || strings.Contains(log.String(), "feed.checked") {
+		t.Fatal("пустой обход")
+	}
+	f.status, f.now = 304, f.now+1800000
+	if poll() != "Лента 1: 304: без изменений; срок: 1970-01-01T01:01:40Z\nЛент: 1; ошибок: 0\n" {
+		t.Fatal("изменился отчёт 304")
+	}
+	e = pollEvent(t, log, "feed.checked")
+	cycle := pollEvent(t, log, "feeds.cycle")
+	if e["level"] != "DEBUG" || e["outcome"] != "not_modified" || e["read"] != nil || e["http_status"] != 304.0 || cycle["level"] != "INFO" || cycle["not_modified"] != 1.0 {
+		t.Fatal("неверное событие 304", e, cycle)
+	}
+	f.status, f.now, f.body = 200, f.now+1800000, rss(habr+"42/", habr+"42/", "https://example.org/outside")
+	poll()
+	e = pollEvent(t, log, "feed.checked")
+	if e["read"] != 3.0 || e["added"] != 1.0 || e["duplicates"] != 1.0 || e["links"] != 1.0 || e["outside"] != 1.0 {
+		t.Fatal("счётчики выпуска", e)
+	}
+	logging.Stats(ctx).Report(ctx, false)
+	if pollEvent(t, log, "worker.summary")["feeds_checked"] != 3.0 {
+		t.Fatal("счётчик проверок")
+	}
+}
+
 func TestFeedErrorsArePrivate(t *testing.T) {
 	s, f := setup(t)
 	f.body = rssHead + `<item><title>secret</title></item>` + rssTail
 	var out bytes.Buffer
-	err := PollDue(t.Context(), s, f.client(s), &out)
+	logged, log := pollLog(t.Context())
+	err := PollDue(logged, s, f.client(s), &out)
+	e := pollEvent(t, log, "feed.checked")
+	if !errors.Is(err, ErrPollFailed) || e["level"] != "WARN" || e["outcome"] != "retry_wait" || e["next_at"] != deadline(number(t, s, "select next_poll_at from feeds")) || pollEvent(t, log, "feeds.cycle")["retry_wait"] != 1.0 {
+		t.Fatal("неверный итог ошибки издателя", e)
+	}
 	if err == nil || strings.Contains(out.String()+err.Error(), "secret") || strings.Contains(out.String(), "example") {
 		t.Fatal(err, out.String())
 	}
@@ -515,7 +604,10 @@ func TestFeedRetriesAndThrottle(t *testing.T) {
 }
 
 func TestFeedStaleOrFailedWrite(t *testing.T) {
-	for _, mode := range []string{"pause", "write", "cancel", "expire", "malformed", "unconditional304"} {
+	for mode, want := range map[string]string{
+		"pause": "stale", "expire": "stale", "write": "failed", "cancel": "failed", "retry-write": "failed",
+		"malformed": "retry_wait", "unconditional304": "retry_wait",
+	} {
 		t.Run(mode, func(t *testing.T) {
 			s, f := setup(t)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -528,6 +620,10 @@ func TestFeedStaleOrFailedWrite(t *testing.T) {
 			case "write":
 				_, err := s.Writer.Exec(`create trigger deny_seen before insert on subscription_seen begin select raise(abort,'stop');end`)
 				must(t, err)
+			case "retry-write":
+				f.status = 503
+				_, err := s.Writer.Exec(`create trigger deny_retry before update of error_count on feeds begin select raise(abort,'secret');end`)
+				must(t, err)
 			case "cancel":
 				f.before = cancel
 			case "expire":
@@ -537,10 +633,15 @@ func TestFeedStaleOrFailedWrite(t *testing.T) {
 			case "unconditional304":
 				f.status = 304
 			}
-			if _, err := PollOne(ctx, s, f.client(s), 1, 2); err == nil {
+			logged, log := pollLog(ctx)
+			if _, err := PollOne(logged, s, f.client(s), 1, 2); err == nil {
 				t.Fatal("late response accepted")
 			}
-			if mode == "write" && number(t, s, "select error_count from feeds") != 1 {
+			e := pollEvent(t, log, "feed.checked")
+			if e["trigger"] != "manual" || e["outcome"] != want || e["added"] != nil || e["read"] != nil || (want == "stale" || mode == "retry-write") && e["next_at"] != nil {
+				t.Fatal("неверный итог проверки", e)
+			}
+			if mode == "write" && (number(t, s, "select error_count from feeds") != 1 || e["next_at"] != deadline(number(t, s, "select next_poll_at from feeds"))) {
 				t.Fatal("missing failure report")
 			}
 			if len(f.requests) != 1 || number(t, s, "select count(*) from feeds where last_success_at is null and etag is null") != 1 || number(t, s, "select count(*) from feed_keys") != 0 || number(t, s, "select count(*) from subscriptions where baseline_at is not null") != 0 {
@@ -556,8 +657,14 @@ func TestFeedRetryAfterCancellation(t *testing.T) {
 	defer cancel()
 	f.before, f.status = cancel, 503
 	f.headers.Set("Retry-After", "3600")
+	ctx, log := pollLog(logging.WithWorkerStats(ctx))
 	if err := PollDue(ctx, s, f.client(s), io.Discard); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+	e := pollEvent(t, log, "feed.checked")
+	logging.Stats(ctx).Report(ctx, false)
+	if e["outcome"] != "retry_wait" || e["level"] != "WARN" || e["http_status"] != 503.0 || e["next_at"] != deadline(number(t, s, "select retry_at from feeds")) || pollEvent(t, log, "worker.summary")["feeds_checked"] != 1.0 {
+		t.Fatal("потерян сохранённый повтор", e)
 	}
 	s = openStore(t, s.Dir)
 	f.before, f.status, f.now = nil, 200, 3_699_999
