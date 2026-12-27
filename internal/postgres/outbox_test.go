@@ -3,12 +3,16 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -86,7 +90,9 @@ func testOutbox(t *testing.T, ctx context.Context, l, second *Library) {
 	}
 	now = now.Add(time.Microsecond)
 	first.objects = brokenReads{l.objects}
-	if ok, err := first.IndexNext(ctx); ok || !errors.Is(err, io.ErrUnexpectedEOF) {
+	var out bytes.Buffer
+	observed := indexLog(ctx, &out)
+	if ok, err := first.IndexNext(observed); ok || !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatal("повтор в срок", err)
 	}
 	var due time.Time
@@ -95,6 +101,11 @@ func testOutbox(t *testing.T, ctx context.Context, l, second *Library) {
 	if err != nil || !due.Equal(now.Add(2*time.Second)) {
 		t.Fatal("вторая отсрочка", due, err)
 	}
+	var retry map[string]any
+	if json.Unmarshal(out.Bytes(), &retry) != nil || retry["event"] != "index.retry" || retry["level"] != "WARN" || retry["attempts_used"] != 2.0 || retry["next_at"] != due.UTC().Format(time.RFC3339Nano) {
+		t.Fatal("итог повтора не совпал с зафиксированной отсрочкой")
+	}
+	out.Reset()
 	now = due
 	first.objects = duringRead{l.objects, func() {
 		if ok, err := other.IndexNext(ctx); err != nil || ok {
@@ -105,7 +116,7 @@ func testOutbox(t *testing.T, ctx context.Context, l, second *Library) {
 			t.Fatal("перехват аренды", err)
 		}
 	}}
-	if ok, err := first.IndexNext(ctx); ok || !errors.Is(err, store.ErrLease) {
+	if ok, err := first.IndexNext(observed); ok || !errors.Is(err, store.ErrLease) {
 		t.Fatal("просроченный владелец подтвердил доставку", err)
 	}
 	if _, ok, err := other.FindFirst(ctx, "Отложенная"); err != nil || ok {
@@ -116,14 +127,66 @@ func testOutbox(t *testing.T, ctx context.Context, l, second *Library) {
 	}
 	now = now.Add(5 * time.Minute)
 	first.objects = duringRead{brokenReads{l.objects}, func() { now = now.Add(5 * time.Minute) }}
-	if ok, err := first.IndexNext(ctx); ok || !errors.Is(err, store.ErrLease) || !errors.Is(err, io.ErrUnexpectedEOF) {
+	if ok, err := first.IndexNext(observed); ok || !errors.Is(err, store.ErrLease) || !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatal("повтор без действующей аренды", err)
+	}
+	if strings.Count(out.String(), `"reason":"lease_lost"`) != 2 || strings.Contains(out.String(), "index.delivered") || strings.Contains(out.String(), "index.retry") || strings.Contains(out.String(), "next_at") {
+		t.Fatal("потерю аренды нельзя объявлять доставкой или повтором")
 	}
 	if ok, err := other.IndexNext(ctx); err != nil || !ok {
 		t.Fatal("возврат после обрыва", err)
 	}
 	testBackgroundIndex(t, ctx, l, second)
 	testMetadata(t, ctx, l, second)
+}
+
+func testIndexDelivery(t *testing.T, ctx context.Context, l *Library) {
+	t.Helper()
+	id, old := publishForIndex(t, ctx, l, "87007", 0, "Прежняя")
+	_, current := publishForIndex(t, ctx, l, "87007", old, "Новая")
+	var out bytes.Buffer
+	ctx = logging.WithWorkerStats(indexLog(ctx, &out))
+	if ok, err := l.IndexNext(ctx); err != nil || !ok {
+		t.Fatal("доставка отставшего события", err)
+	}
+	var event, snapshot, indexed int64
+	err := l.conn.QueryRow(ctx, `SELECT o.event_id,o.snapshot_id,d.snapshot_id FROM public.outbox o
+		JOIN public.search_documents d USING(article_id) WHERE o.article_id=$1 AND o.revision=1 AND o.delivered_at IS NOT NULL`, id).Scan(&event, &snapshot, &indexed)
+	if err != nil || snapshot != old || indexed != current || snapshot == indexed {
+		t.Fatal("ожидались разные снимки события и проекции", err)
+	}
+	var m map[string]any
+	if json.Unmarshal(out.Bytes(), &m) != nil || m["event"] != "index.delivered" || m["component"] != "indexer" || m["level"] != "INFO" ||
+		m["outbox_id"] != float64(event) || m["event_snapshot_id"] != float64(snapshot) || m["indexed_snapshot_id"] != float64(indexed) || strings.Contains(out.String(), string(id)) {
+		t.Fatal("нет единственного подтверждения с номерами события и сохранённой проекции")
+	}
+	out.Reset()
+	if err := l.applyIndex(ctx, indexEvent{article: id, revision: 2}, false); err != nil {
+		t.Fatal(err)
+	}
+	logging.Stats(ctx).Report(ctx, false)
+	if !strings.Contains(out.String(), `"indexed":1`) || strings.Contains(out.String(), "index.delivered") {
+		t.Fatal("восстановление проекции без подтверждения засчитано доставкой")
+	}
+	out.Reset()
+	if _, err := l.conn.Exec(ctx, `ALTER TABLE public.outbox ADD CONSTRAINT force_retry_failure CHECK(token IS NOT NULL) NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := l.IndexNext(ctx); err == nil || ok {
+		t.Fatal("ожидались отказ подтверждения и отказ записи отсрочки")
+	}
+	if _, err := l.conn.Exec(ctx, `ALTER TABLE public.outbox DROP CONSTRAINT force_retry_failure`); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"level":"ERROR"`) || !strings.Contains(out.String(), `"stage":"retry"`) || strings.Contains(out.String(), "index.delivered") || strings.Contains(out.String(), "index.retry") || strings.Contains(out.String(), "next_at") {
+		t.Fatal("отказ записи отсрочки нельзя объявлять доставкой или повтором")
+	}
+	if _, err := l.conn.Exec(ctx, `UPDATE public.outbox SET lease_until='epoch' WHERE article_id=$1 AND token IS NOT NULL`, id); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := l.IndexNext(ctx); err != nil || !ok {
+		t.Fatal("нет второго события", err)
+	}
 }
 
 func testBackgroundIndex(t *testing.T, ctx context.Context, l, second *Library) {
@@ -137,7 +200,8 @@ func testBackgroundIndex(t *testing.T, ctx context.Context, l, second *Library) 
 		t.Fatal(err)
 	}
 	worker.outboxNow = &now
-	run, cancel := context.WithCancel(ctx)
+	var out bytes.Buffer
+	run, cancel := context.WithCancel(indexLog(ctx, &out))
 	defer cancel()
 	reads := 0
 	worker.objects = &failFirstRead{Objects: duringRead{l.objects, func() {
@@ -148,6 +212,9 @@ func testBackgroundIndex(t *testing.T, ctx context.Context, l, second *Library) 
 	}}}
 	if err := worker.RunIndexer(run); !errors.Is(err, context.Canceled) {
 		t.Fatal("остановка фоновой доставки", err)
+	}
+	if strings.Count(out.String(), "index.retry") != 1 || !strings.Contains(out.String(), `"reason":"bucket"`) || strings.Count(out.String(), "index.delivered") != 1 {
+		t.Fatal("фоновый проход должен сообщить об отсрочке и об одной доставке до отмены")
 	}
 	if _, ok, err := second.FindFirst(ctx, "Фоновая"); err != nil || !ok {
 		t.Fatal("фоновая доставка остановилась на первой ошибке", err)

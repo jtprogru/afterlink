@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/archive"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/search"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -61,6 +62,10 @@ type projection struct {
 	blocks []search.ProjectedBlock
 }
 
+type indexReadError struct{ error }
+
+func (e indexReadError) Unwrap() error { return e.error }
+
 // Даже для старого события читаем текущую редакцию.
 func (l *Library) project(ctx context.Context, e indexEvent) (*projection, error) {
 	d := new(projection)
@@ -71,7 +76,7 @@ func (l *Library) project(ctx context.Context, e indexEvent) (*projection, error
 	}
 	md, err := archive.ReadBlobVerified(ctx, l.objects, d.MD)
 	if err != nil {
-		return nil, err
+		return nil, indexReadError{err}
 	}
 	d.parts, d.blocks, err = search.IndexParts(ctx, d.Title, string(md))
 	return d, err
@@ -82,7 +87,7 @@ func (l *Library) applyIndex(ctx context.Context, e indexEvent, acknowledge bool
 	if err != nil {
 		return err
 	}
-	return l.write(ctx, func(tx pgx.Tx) error {
+	err = l.write(ctx, func(tx pgx.Tx) error {
 		var current bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+currentSource+` WHERE a.id=$1 AND s.id=$2 AND a.revision=$3 AND m.id=$4 AND m.sha256=$5)`, d.ID, d.SnapshotID, d.revision, d.MD.ID, d.MD.SHA256).Scan(&current); err != nil {
 			return err
@@ -94,8 +99,14 @@ func (l *Library) applyIndex(ctx context.Context, e indexEvent, acknowledge bool
 		if err := d.save(ctx, tx, "public.search_"); err != nil || !acknowledge {
 			return err
 		}
-		return l.finishIndex(ctx, tx, e, true)
+		_, err := l.finishIndex(ctx, tx, e, true)
+		return err
 	})
+	if err == nil && acknowledge {
+		logging.Stats(ctx).Indexed()
+		e.logger(ctx).Info("Событие индекса подтверждено", "event", "index.delivered", "indexed_snapshot_id", d.SnapshotID)
+	}
+	return err
 }
 
 func (d *projection) save(ctx context.Context, tx pgx.Tx, prefix string) error {

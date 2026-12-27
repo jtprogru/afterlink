@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -62,6 +63,16 @@ func (l *Library) indexDocuments(ctx context.Context, filter string) ([]indexEve
 
 // RebuildIndex возвращает число документов переключённого поколения, не событий.
 func (l *Library) RebuildIndex(ctx context.Context) (n int, err error) {
+	start := time.Now()
+	log := logging.From(ctx).With("component", "indexer", "event", "index.rebuild")
+	defer func() {
+		result := log.With("indexed", n, "duration_ms", time.Since(start).Milliseconds())
+		if err != nil {
+			result.Error("Ошибка пересборки индекса", "stage", "rebuild", "reason", indexReason(err))
+			return
+		}
+		result.Info("Индекс пересобран")
+	}()
 	if err := l.checkBinding(ctx); err != nil {
 		return 0, err
 	}
@@ -96,6 +107,7 @@ func (l *Library) RebuildIndex(ctx context.Context) (n int, err error) {
 			}); err != nil {
 				return 0, err
 			}
+			log.Debug("Проекция подготовлена для пересборки", "snapshot_id", d.SnapshotID)
 		}
 	}
 	err = l.write(ctx, func(tx pgx.Tx) error {

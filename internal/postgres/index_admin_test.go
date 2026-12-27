@@ -3,11 +3,13 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,10 +83,15 @@ func TestIndexAdmin(t *testing.T) {
 		t.Fatal("ошибка подтверждения не отменила переключение", n, err)
 	}
 	status(0, parts, total, 0, 0, 0)
-	n, err = l.UpdateIndex(ctx)
+	var out bytes.Buffer
+	observed := indexLog(ctx, &out)
+	n, err = l.UpdateIndex(observed)
 	exec(`ALTER TABLE public.outbox DROP CONSTRAINT force_rebuild_failure`)
 	if n != 0 || !errors.As(err, &pgErr) || pgErr.ConstraintName != "force_rebuild_failure" {
 		t.Fatal("отказ SQL при подтверждении", n, err)
+	}
+	if strings.Contains(out.String(), "index.delivered") || !strings.Contains(out.String(), "index.retry") || !strings.Contains(out.String(), `"reason":"database"`) || strings.Contains(out.String(), "force_rebuild_failure") {
+		t.Fatal("отказ подтверждения: нужна отсрочка без доставки и без текста ошибки БД")
 	}
 	hit()
 	if n, err := l.RebuildIndex(ctx); n != 0 || !errors.Is(err, store.ErrConflict) {
@@ -122,8 +129,12 @@ func TestIndexAdmin(t *testing.T) {
 	now = now.Add(5 * time.Minute)
 	status(0, parts, 1, 1, 0, 0)
 	exec(`UPDATE public.search_documents SET revision=revision+1000`)
-	if n, err := l.RebuildIndex(ctx); n != total || err != nil {
+	out.Reset()
+	if n, err := l.RebuildIndex(observed); n != total || err != nil {
 		t.Fatal("завышенная ревизия не исправлена", n, err)
+	}
+	if strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), `"event":"index.rebuild"`) || !strings.Contains(out.String(), `"duration_ms":`) {
+		t.Fatal("на INFO нужен только итог пересборки с длительностью")
 	}
 	// Порча временных данных до переключения не должна повлиять на старый индекс.
 	gap := *l
@@ -209,6 +220,7 @@ func TestIndexAdmin(t *testing.T) {
 		t.Fatal("изменилась история статьи", err)
 	}
 	testIndexCatchUp(t, ctx, l, total)
+	testIndexDelivery(t, ctx, l)
 }
 
 func testIndexCatchUp(t *testing.T, ctx context.Context, l *Library, total int) {

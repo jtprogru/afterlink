@@ -76,6 +76,8 @@ type Library struct {
 	reactions bool
 	deleter   objectDeleter
 	outboxNow *time.Time // nil uses PostgreSQL time
+
+	indexRetries map[string]indexRetryWindow
 }
 
 func marker(id string) []byte { return []byte(fmt.Sprintf("afterlink:%d:%s\n", SchemaVersion, id)) }
