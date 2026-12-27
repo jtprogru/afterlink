@@ -85,9 +85,9 @@ onMounted(()=>{
       <template v-if="caps.add"><i class="divider"></i>
         <Modal title="Добавить статью" primary>
           <template #trigger><Icon name="plus"/><span class="add-label">Добавить статью</span></template>
-          <form method="post" action="/articles" class="stack link-form">
-            <label class="field">Ссылка на статью<input type="url" name="url" autocomplete="off" required autofocus placeholder="https://…" spellcheck="false"></label>
-            <p class="hint">Сохранится только ссылка. Загрузку можно запустить отдельно.</p>
+          <form method="post" action="/articles" class="stack link-form" aria-label="Добавление статьи">
+            <p class="hint" id="link-help">Укажите прямую HTTPS-ссылку на публикацию. Сохранится ссылка. Получится ли извлечь текст, узнаем при обработке.<template v-if="caps.processing"> При включённом расписании ссылку может подобрать следующая партия.</template></p>
+            <label class="field" for="article-url">Ссылка на статью<input id="article-url" type="url" name="url" aria-describedby="link-help" autocomplete="off" required autofocus placeholder="https://…" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
             <footer class="row"><button class="btn primary" :disabled="busy" type="submit"><Icon name="plus"/>Добавить</button></footer>
           </form>
         </Modal>

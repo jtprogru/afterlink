@@ -61,11 +61,11 @@
     <summary class="btn primary">{{template "icon" "plus"}} Добавить статью</summary>
     <form method="post" action="/articles" class="link-form stack" aria-labelledby="url-label">
       {{template "csrf" .}}
+      <p class="hint" id="link-help">Укажите прямую HTTPS-ссылку на публикацию. {{articleSaveHint .CanProcess}}</p>
       <label id="url-label" class="field" for="url">Ссылка на статью
         <input id="url" name="url" type="url" placeholder="https://…" required autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="none" aria-describedby="link-help{{if $invalid}} link-error{{end}}" {{if $invalid}}value="{{.Data.Input}}" aria-invalid="true" autofocus{{end}}>
       </label>
-      {{if $invalid}}<p role="alert" id="link-error">Укажите одну полную HTTPS-ссылку на статью с поддерживаемого сайта.</p>{{end}}
-      <p class="hint" id="link-help">{{join domains " · "}}. Сохранится только ссылка. {{if .Direct}}Добавление не запускает загрузку.{{else}}При включённом расписании её может подобрать следующая партия.{{end}}</p>
+      {{if $invalid}}<p role="alert" id="link-error">Укажите одну прямую HTTPS-ссылку на статью, а не на главную страницу или раздел.</p>{{end}}
       <footer class="row"><button class="btn primary" type="submit">{{template "icon" "plus"}} Добавить</button></footer>
     </form>
   </details>

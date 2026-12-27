@@ -30,10 +30,18 @@ export async function check(page) {
   if (await button(finding, 'Вернуть').count()) {
     await button(finding, 'Вернуть').click()
     await expect(button(finding, 'Пропустить')).toBeVisible()
-    await button(finding, 'В библиотеку').click()
+    const save = button(finding, 'В библиотеку')
+    await expect(save).toHaveAccessibleDescription(/извлечь текст.*расписании.*следующая партия/)
+    for (const view of ['compact', 'grid', 'list']) {
+      await page.locator(`.views [value=${view}]`).check()
+      await expect(finding.getByText(/извлечь текст/)).toBeVisible()
+      await fits()
+    }
+    await save.click()
   }
   const card = finding.getByRole('link', { name: 'Карточка' })
   await expect(card).toBeVisible()
+  await expect(finding).toContainText('Локальной копии нет')
   await expect(card).toHaveText('')
   await expect(card.locator('use')).toHaveAttribute('href', /#i-file-text$/)
   expect(new URL(page.url()).searchParams.get('subscription_id')).toBe('1')

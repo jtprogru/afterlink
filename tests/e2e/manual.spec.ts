@@ -28,6 +28,25 @@ async function search(page: Page) {
   return result;
 }
 
+test('Общий адрес: пояснение до сохранения, одна карточка без загрузки', async ({ page }) => {
+  const url = 'https://notes.example/posts/' + 'storage'.repeat(40);
+  let card = '';
+  for (const raw of [url + '#backup', url]) {
+    await open(page, '/');
+    await page.locator('summary').filter({ hasText: 'Добавить статью' }).press('Enter');
+    const form = page.locator('form[action="/articles"]');
+    const input = form.getByLabel('Ссылка на статью');
+    await expect(input).toHaveAccessibleDescription(/извлечь текст.*расписании.*следующая партия/);
+    await input.fill(raw);
+    await fits(page);
+    await submit(form.getByRole('button'));
+    await expect(page.locator('#article')).toContainText('Ожидает');
+    await expect(page.locator('#article')).not.toContainText('В очереди');
+    if (card) await expect(page).toHaveURL(card);
+    card = page.url();
+  }
+});
+
 test('Пустая установка → ссылка, дубль, ручная копия, поиск и история после перезапуска', async ({ app, page }) => {
   for (const path of ['/', '/catalog', '/processing', '/sources', '/inbox', '/search']) {
     await open(page, path);

@@ -16,12 +16,20 @@ func (s *Server) catalogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /collection", s.collection)
 }
 
+func articleSaveHint(canProcess bool) string {
+	hint := "Сохранится ссылка. Получится ли извлечь текст, узнаем при обработке."
+	if canProcess {
+		hint += " При включённом расписании ссылку может подобрать следующая партия."
+	}
+	return hint
+}
+
 func (s *Server) addArticle(w http.ResponseWriter, r *http.Request) {
 	raw := r.PostForm.Get("url")
 	addr, err := source.Resolve(raw)
 	if err != nil || !onlyFields(r.PostForm, "url", "csrf") || r.URL.RawQuery != "" {
 		if isUI(r) {
-			uiError(w, 422, "invalid_article_url", "Укажите одну HTTPS-ссылку на статью с поддерживаемого сайта.")
+			uiError(w, 422, "invalid_article_url", "Укажите одну прямую HTTPS-ссылку на статью, а не на главную страницу или раздел.")
 			return
 		}
 		s.renderDashboard(w, r, 422, raw)

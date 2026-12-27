@@ -47,12 +47,12 @@ func withReturn(target, back string) string {
 
 func parsePages() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
-		"domains":    source.Domains,
-		"complexity": article.ComplexityLabel,
-		"join":       strings.Join,
-		"date":       func(ms int64) string { return time.UnixMilli(ms).UTC().Format("02.01.2006 15:04:05 UTC") },
-		"articleURL": func(id source.ArticleID) string { return "/articles/" + string(id) },
-		"withReturn": withReturn,
+		"articleSaveHint": articleSaveHint,
+		"complexity":      article.ComplexityLabel,
+		"join":            strings.Join,
+		"date":            func(ms int64) string { return time.UnixMilli(ms).UTC().Format("02.01.2006 15:04:05 UTC") },
+		"articleURL":      func(id source.ArticleID) string { return "/articles/" + string(id) },
+		"withReturn":      withReturn,
 	}
 	base, err := template.New("base.html").Funcs(funcs).ParseFS(resources, "templates/base.html", "templates/parts/*.html")
 	if err != nil {

@@ -20,7 +20,7 @@ type uiFinding struct {
 	ID, Title, Author, Site, Original, ArticleID string
 	Published                                    *string
 	FirstSeen, LastSeen                          *int64
-	Decision, Reaction                           string
+	Decision, Reaction, Hint                     string
 	Local, Supported, OriginRemoved              bool
 	Feeds                                        []uiFeedOrigin
 }
@@ -44,10 +44,8 @@ func uiInbox(r *http.Request, p inboxPage) (any, error) {
 		item := uiFinding{
 			ID: uiID(d.ID), Title: cmp.Or(strings.TrimSpace(d.Title), "Публикация №"+uiID(d.ID)), Author: d.Author,
 			ArticleID: string(d.ArticleID), Decision: d.Decision, Reaction: cmp.Or(d.Reaction, "none"), Local: d.Local,
+			Site: d.Site, Original: d.URL, Supported: d.Supported, Hint: d.Hint,
 			FirstSeen: uiTime(d.FirstSeen), LastSeen: uiTime(d.LastSeen), OriginRemoved: d.OriginRemoved, Feeds: make([]uiFeedOrigin, 0, len(d.Feeds)),
-		}
-		if u, err := httpclient.ValidateURL(d.URL); err == nil {
-			item.Site, item.Original, item.Supported = u.Host, u.String(), d.Supported
 		}
 		if d.PublishedAt != "" {
 			item.Published = &d.PublishedAt

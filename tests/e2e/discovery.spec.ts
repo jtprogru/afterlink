@@ -76,6 +76,12 @@ test.describe('Доставка и локальный поиск', () => {
     await expect(page.locator('main')).toContainText('Статья 31');
     const save = page.getByRole('button', { name: 'В библиотеку', exact: true });
     await expect(save).toHaveCount(1);
+    await expect(save).toHaveAccessibleDescription(/извлечь текст.*расписании.*следующая партия/);
+    for (const view of ['compact', 'grid', 'list']) {
+      await page.locator(`.views [value=${view}]`).check();
+      await expect(page.locator('article').getByText(/извлечь текст/)).toBeVisible();
+      await fits(page);
+    }
     await submit(page.getByRole('button', { name: 'Пропустить' }));
     await expect(save).toHaveCount(0);
     await open(page, '/inbox?state=skipped&q=31&subscription_id=1');

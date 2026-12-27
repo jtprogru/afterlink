@@ -18,6 +18,7 @@ interface Finding extends Observation {
   Decision: keyof typeof decisions
   Reaction: keyof typeof reactions
   Supported: boolean
+  Hint: string
   Local: boolean
   OriginRemoved: boolean
   Feeds: (Subscription & Observation)[]
@@ -116,15 +117,14 @@ watch(() => props.data.Options.Page, () => options.value?.focus(), { flush: 'pos
         <span class="tile t1"><Icon name="rss" /></span>
         <div class="copy">
           <h2 class="title" :id="`found-${item.ID}`">{{ item.Title }}</h2>
-          <Metadata :site="item.Site" :author="item.Author" :published="item.Published ?? undefined" />
+          <Metadata :author="item.Author" :published="item.Published ?? undefined" />
           <div class="feed-origins hint" v-if="item.Feeds.length">Из лент:
             <ul><li v-for="sub in item.Feeds.slice(0, 2)" :key="sub.ID"><a :href="`/inbox?subscription_id=${sub.ID}&state=all`">{{ sub.Name }} · №{{ sub.ID }}</a></li></ul>
             <span v-if="item.Feeds.length > 2">Ещё {{ item.Feeds.length - 2 }} в подробностях</span>
           </div>
           <div v-else-if="item.OriginRemoved" class="hint">Удалённая подписка</div>
           <p v-if="data.Reactions && item.Reaction !== 'none'">Отметка: {{ reactions[item.Reaction] }}</p>
-          <p v-if="!item.ArticleID && !item.Supported">Этот сайт пока не поддерживается.</p>
-          <p v-else-if="!item.ArticleID && !caps.readOnly" class="hint">Сохранится только ссылка. Добавление не запускает загрузку.</p>
+          <div class="hint" :id="`effect-${item.ID}`">{{ item.Site }}<template v-if="item.Site && item.Hint"> · </template>{{ item.Hint }}</div>
         </div>
         <span class="badge" :class="{ green: item.ArticleID, blue: !item.ArticleID && item.Decision === 'new' }">{{ item.ArticleID ? 'В библиотеке' : decisions[item.Decision] }}</span>
         <div class="actions row">
@@ -139,7 +139,7 @@ watch(() => props.data.Options.Page, () => options.value?.focus(), { flush: 'pos
           <template v-else-if="!caps.readOnly && caps.inbox && caps.add">
             <form v-if="item.Supported" method="post" :action="`/inbox/${item.ID}/save`" :aria-labelledby="`found-${item.ID}`">
               <input type="hidden" name="decision" :value="item.Decision" />
-              <button type="submit" class="btn" aria-label="В библиотеку" title="В библиотеку"><Icon name="bookmark-plus" /></button>
+              <button type="submit" class="btn" aria-label="В библиотеку" title="В библиотеку" :aria-describedby="`effect-${item.ID}`"><Icon name="bookmark-plus" /></button>
             </form>
             <form method="post" :action="`/inbox/${item.ID}/${item.Decision === 'skipped' ? 'restore' : 'skip'}`" :aria-labelledby="`found-${item.ID}`">
               <input type="hidden" name="decision" :value="item.Decision" />

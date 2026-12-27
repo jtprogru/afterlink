@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -56,6 +57,48 @@ func reactionFixture(t *testing.T, enabled, readOnly bool) (*Server, *reactionSp
 }
 
 const reactionInbox = "/inbox?state=all&subscription_id=9&page=2"
+
+func TestUIInboxSaveHints(t *testing.T) {
+	s, db := coreServer(t)
+	const raw = "https://notes.example/posts/storage"
+	_, err := db.Writer.Exec(`INSERT INTO sources(name,home_url) VALUES('Лента','https://feed.example/');
+		INSERT INTO feeds(url) VALUES('https://feed.example/rss');
+		INSERT INTO subscriptions(subscription_id,source_id,feed_id,state) VALUES(1,1,1,'active');
+		INSERT INTO feed_keys VALUES(1,'guid:post','post'),(1,'guid:hub','hub');
+		INSERT INTO discoveries(identity,url,title,first_seen_at,last_seen_at) VALUES('url:'||?1,?1,'Статья',1,1),('url:https://habr.com/ru/hubs/','https://habr.com/ru/hubs/','Хабы',1,1);
+		INSERT INTO discovery_origins VALUES(1,1,1,'guid:post',1,1),(2,1,1,'guid:hub',1,1)`, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := feedAPI(t, s)
+	const warning = "Получится ли извлечь текст, узнаем при обработке. При включённом расписании ссылку может подобрать следующая партия."
+	check := func(query, hint string, supported, local bool) {
+		t.Helper()
+		path := "/inbox?state=all&q=" + url.QueryEscape(query)
+		var reply struct{ Data struct{ Items []uiFinding } }
+		if err := json.Unmarshal([]byte(api(path, "", 200)), &reply); err != nil || len(reply.Data.Items) != 1 {
+			t.Fatal(err, reply)
+		}
+		item := reply.Data.Items[0]
+		if item.Supported != supported || item.Local != local || !strings.Contains(item.Hint, hint) {
+			t.Fatal(item)
+		}
+		body := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
+		hasSave := strings.Contains(body, `action="/inbox/`+item.ID+`/save"`)
+		if item.Site == "" || !strings.Contains(body, item.Site+"</span> · "+item.Hint) || hasSave != (supported && item.ArticleID == "") {
+			t.Fatal("встроенный интерфейс и API расходятся", item)
+		}
+	}
+	check("Статья", warning, true, false)
+	check("Хабы", "не поддерживается", false, false)
+	api("/inbox/2/save", "decision=new", 422)
+	api("/inbox/1/save", "decision=new", 200)
+	check("Статья", "Локальной копии нет", true, false)
+	if _, err := db.Writer.Exec(`UPDATE articles SET status='html'`); err != nil {
+		t.Fatal(err)
+	}
+	check("Статья", "Есть локальная копия", true, true)
+}
 
 func TestInboxReactionControls(t *testing.T) {
 	s, spy := reactionFixture(t, true, false)

@@ -17,10 +17,18 @@ type inboxReader interface {
 	Inbox(context.Context, store.InboxFilter) (store.InboxPage, error)
 }
 
+type inboxFinding struct {
+	store.Discovery
+	Site, Hint string
+}
+
 type inboxPage struct {
-	store.InboxPage
-	Filter         store.InboxFilter
-	Previous, Next string
+	Items           []inboxFinding
+	Subscriptions   []store.LibrarySubscription
+	Page            int
+	More, Reactions bool
+	Filter          store.InboxFilter
+	Previous, Next  string
 }
 
 func parseInbox(q url.Values) (store.InboxFilter, bool) {
@@ -87,21 +95,31 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
-	if isUI(r) {
-		s.render(w, r, 200, "inbox", "Найдено", inboxPage{InboxPage: rows, Filter: filter})
-		return
-	}
-	if rows.Page != filter.Page {
+	if !isUI(r) && rows.Page != filter.Page {
 		s.redirect(w, r, inboxURL(q, rows.Page), "")
 		return
 	}
-	for i := range rows.Items {
-		if _, err := httpclient.ValidateURL(rows.Items[i].URL); err != nil {
-			rows.Items[i].URL = ""
-			rows.Items[i].Supported = false
+	page := inboxPage{Filter: filter, Page: rows.Page, More: rows.More, Reactions: rows.Reactions,
+		Subscriptions: rows.Subscriptions, Items: make([]inboxFinding, len(rows.Items))}
+	for i, d := range rows.Items {
+		item := &page.Items[i]
+		item.Discovery = d
+		if u, err := httpclient.ValidateURL(d.URL); err == nil {
+			item.Site, item.URL = u.Host, u.String()
+		} else {
+			item.URL, item.Supported = "", false
+		}
+		switch {
+		case item.Local:
+			item.Hint = "Есть локальная копия."
+		case item.ArticleID != "":
+			item.Hint = "Локальной копии нет."
+		case !item.Supported:
+			item.Hint = "Эта ссылка не поддерживается."
+		case !s.readOnly():
+			item.Hint = articleSaveHint(s.processing != nil)
 		}
 	}
-	page := inboxPage{InboxPage: rows, Filter: filter}
 	if rows.Page > 1 {
 		page.Previous = inboxURL(q, rows.Page-1)
 	}

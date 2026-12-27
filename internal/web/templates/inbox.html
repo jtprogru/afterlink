@@ -86,8 +86,7 @@
     {{if $.Postgres}}
       {{if .Feeds}}{{template "feedOrigins" .Feeds}}{{else if .OriginRemoved}}<div class="hint">Удалённая подписка</div>{{end}}
     {{else}}<p class="hint">Откуда: {{.Origins}}</p>{{end}}
-    {{if and (not $.ReadOnly) .Supported (not .ArticleID)}}<p id="effect-{{.ID}}" class="hint">Сохранится ссылка. {{if $.Direct}}Добавление не запускает загрузку.{{else}}При включённом расписании её может подобрать следующая партия.{{end}}</p>{{end}}
-    {{if and (not .Supported) (not .ArticleID)}}<p class="hint">Этот сайт пока не поддерживается.</p>{{end}}
+    <div id="effect-{{.ID}}" class="hint">{{with .Site}}<span>{{.}}</span>{{end}}{{if and .Site .Hint}} · {{end}}{{.Hint}}</div>
   </div>
   {{if .ArticleID}}<span class="badge green">В библиотеке</span>{{else if eq .Decision "skipped"}}<span class="badge">Пропущено</span>{{else}}<span class="badge blue">Новая</span>{{end}}
   <div class="actions">

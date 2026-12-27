@@ -29,6 +29,7 @@ try {
     await trigger.press('Enter');
     const dialog=page.getByRole('dialog',{name:'Добавить статью'});
     const input=dialog.getByLabel('Ссылка на статью');
+    await expect(input).toHaveAccessibleDescription(/извлечь текст.*расписании.*следующая партия/);
     await expect(input).toBeFocused();
     await page.keyboard.press('Control+k'); await expect(input).toBeFocused();
     await page.keyboard.press('Escape');await expect(trigger).toBeFocused();
