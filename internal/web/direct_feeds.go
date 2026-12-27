@@ -112,6 +112,7 @@ func (s *Server) discoverBlog(w http.ResponseWriter, r *http.Request) {
 		show(422, "Не удалось получить страницу блога. Укажите конечный адрес без перенаправлений или добавьте ленту напрямую.")
 	default:
 		p.Candidates = feeds.DiscoverLinks(u, res.Body)
+		observation(r).Results = new(len(p.Candidates))
 		if len(p.Candidates) == 0 {
 			show(422, "На странице не найдена публичная ссылка на RSS или Atom этого сайта. Попробуйте другой раздел или укажите адрес ленты напрямую.")
 			return
@@ -151,6 +152,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 	revision, _ := strconv.ParseInt(v.Get("revision"), 10, 64)
 	var err error
 	message := "Настройки обновлены."
+	outcome := feedOutcomes[action]
 	switch action {
 	case "replace":
 		raw := v.Get("feed_url")
@@ -170,6 +172,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 		}
 		target = "/sources"
 		message = fmt.Sprintf("Подписка №%d перенесена в архив. Подписка №%d на паузе. Проверьте её настройки перед включением.", id, next)
+		id = next
 	case "sources", "edit", "restore":
 		form := store.DirectFeed{ID: id, Revision: revision, Name: v.Get("name"), IntervalMinutes: 30}
 		if action == "edit" || v.Has("interval_minutes") {
@@ -207,6 +210,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 			case err != nil:
 				// Ошибки формы обрабатываются ниже.
 			case !inserted:
+				outcome = "existing"
 				rows, e := s.direct.Feeds(ctx)
 				if e != nil {
 					s.fail(w, r, e)
@@ -218,11 +222,16 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 					message = fmt.Sprintf("Подписка №%d уже есть в архиве. Чтобы вернуть её в текущие, нажмите «Восстановить» и введите прежний адрес.", id)
 				}
 			case enabledAt == nil:
+				outcome = "created"
 				message = fmt.Sprintf("Подписка №%d добавлена и стоит на паузе.", id)
 			default:
 				// Новая подписка уже сохранена. Ошибка GET не требует повторного добавления.
+				outcome = "created"
 				report, pollErr := feeds.PollOne(ctx, s.direct, s.client, id, 1)
-				if pollErr != nil && !errors.Is(pollErr, feeds.ErrPollFailed) {
+				if errors.Is(pollErr, feeds.ErrPollFailed) {
+					observation(r).Reason = "poll_failed"
+				} else if pollErr != nil {
+					observation(r).Reason = "poll_unconfirmed"
 					report = "Результат проверки не подтверждён. Проверьте состояние подписки."
 				}
 				message = fmt.Sprintf("Подписка №%d добавлена. %s", id, report)
@@ -260,6 +269,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 		}
 		message, err = poll(ctx, s.direct, s.client, id, revision)
 		if errors.Is(err, feeds.ErrPollFailed) {
+			outcome = "poll_failed"
 			err = nil
 		}
 	default:
@@ -272,5 +282,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	o := observation(r)
+	o.FeedID, o.Outcome = id, outcome
 	s.redirect(w, r, target, message)
 }

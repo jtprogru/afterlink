@@ -38,11 +38,17 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	obs := observation(r)
 	format := r.PathValue("fmt")
 	for {
 		v, err := s.reader.Snapshot(ctx, id, selected)
-		if errors.Is(err, store.ErrConflict) && r.PathValue("name") != "" {
-			err = store.ErrNotFound
+		obs.SnapshotID = v.ID
+		if errors.Is(err, store.ErrConflict) {
+			if r.PathValue("name") != "" {
+				err = store.ErrNotFound
+			} else {
+				obs.Reason = "artifact_damaged"
+			}
 		}
 		if err != nil {
 			s.fail(w, r, err)
@@ -53,17 +59,21 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, r, err)
 				return
 			}
+			obs.Reason = "snapshot_changed"
 			s.problem(w, r, 409, "Редакция изменилась, повторите поиск.")
 			return
 		}
 		if name := r.PathValue("name"); name != "" {
+			obs.Format = "img"
 			s.articleAsset(w, r, v, name)
 			return
 		}
 		a := v.HTML
 		switch format {
 		case "", "html":
+			obs.Format = "html"
 		case "md":
+			obs.Format = "md"
 			if v.MD.ID == 0 {
 				s.fail(w, r, store.ErrNotFound)
 				return
@@ -89,6 +99,7 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			obs.Reason = "artifact_damaged"
 			s.problem(w, r, 409, "Файл отсутствует или повреждён.")
 			return
 		}
@@ -104,6 +115,7 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeArticleBytes(w http.ResponseWriter, r *http.Request, data []byte) {
+	observation(r).Outcome = "served"
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)
@@ -179,6 +191,7 @@ func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.S
 			return
 		}
 		if current != expected {
+			observation(r).Reason = "snapshot_changed"
 			s.problem(w, r, 409, "Редакция изменилась, повторите поиск.")
 			return
 		}
@@ -191,5 +204,6 @@ func (s *Server) articleReader(w http.ResponseWriter, r *http.Request, v store.S
 		v.Meta.Title = doc.Meta.Title
 	}
 	p := readerPage{Snapshot: v, Content: content, Prefix: prefix, Original: addr.URL, Site: addr.Adapter, Current: v.ID == current, CardURL: withReturn(card, back(r))}
+	observation(r).Outcome = "served"
 	s.render(w, r, 200, "reader", v.Meta.Title, p)
 }

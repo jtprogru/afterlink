@@ -82,6 +82,20 @@ type articleReport struct {
 	Results  []articleResult `json:"results"`
 }
 
+func (o *RequestObservation) articleCounts(added, existing, rejected int) {
+	o.Added, o.Existing, o.Rejected = new(added), new(existing), new(rejected)
+	switch {
+	case added+existing == 0:
+		o.Outcome = "rejected"
+	case rejected > 0:
+		o.Outcome = "partial"
+	case added > 0:
+		o.Outcome = "added"
+	default:
+		o.Outcome = "existing"
+	}
+}
+
 func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
 		apiError(w, 400, "Параметры запроса не поддерживаются")
@@ -100,7 +114,7 @@ func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 415, "Укажите application/json или text/uri-list в UTF-8")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(bodyWriter(w), r.Body, 1<<20))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		apiError(w, 413, "Тело запроса больше 1 МиБ")
@@ -134,6 +148,7 @@ func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 		valid = append(valid, &report.Results[i])
 	}
 	if len(addresses) == 0 {
+		observation(r).articleCounts(0, 0, report.Invalid)
 		apiJSON(w, 422, report)
 		return
 	}
@@ -143,6 +158,7 @@ func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 409, "Конфликт данных статьи")
 		return
 	case store.IsBusy(err):
+		observation(r).Reason = "busy"
 		apiError(w, 503, "Библиотека занята. Повторите попытку позже.")
 		return
 	case err != nil:
@@ -159,5 +175,6 @@ func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 			report.Existing++
 		}
 	}
+	observation(r).articleCounts(report.Added, report.Existing, report.Invalid)
 	apiJSON(w, 200, report)
 }

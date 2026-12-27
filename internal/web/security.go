@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -65,18 +65,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// net/http otherwise logs panic values and a stack trace.
 	defer func() {
 		if recover() != nil {
+			observation(r).Outcome = "panic"
 			reject("Внутренняя ошибка", 500)
 		}
 	}()
 	host := s.host
-	if s.publicHost != "" && !(r.URL.Path == "/healthz" && r.Host == s.host) {
+	if s.publicHost != "" && (r.URL.Path != "/healthz" || r.Host != s.host) {
 		host = s.publicHost
 	}
 	if r.Host != host || r.URL.Host != "" && r.URL.Host != host {
+		observation(r).Reason = "host"
 		reject("Неверный адрес сервера", 400)
 		return
 	}
 	if remote, err := netip.ParseAddrPort(r.RemoteAddr); err != nil || !remote.Addr().IsLoopback() {
+		observation(r).Reason = "remote"
 		reject("Только локальные подключения", http.StatusForbidden)
 		return
 	}
@@ -84,6 +87,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Chromium sends Origin: null on native POSTs under Referrer-Policy: no-referrer.
 	nativeForm := r.Method == http.MethodPost && len(site) == 1 && site[0] == "same-origin" && len(origin) == 1 && origin[0] == "null"
 	if s.protection.Check(r) != nil || len(site) > 1 || len(origin) > 1 || len(origin) == 1 && origin[0] != "http://"+r.Host && !nativeForm {
+		observation(r).Reason = "origin"
 		reject("Недопустимый источник запроса", http.StatusForbidden)
 		return
 	}
@@ -93,6 +97,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ui {
 		if len(site) == 1 && site[0] != "same-origin" && site[0] != "none" || r.Method == "POST" && (len(site) != 1 || site[0] != "same-origin" || len(origin) != 1 || origin[0] != "http://"+r.Host) {
+			observation(r).Reason = "origin"
 			reject("Недопустимый источник запроса", 403)
 			return
 		}
@@ -116,6 +121,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Only the local, non-browser API uses a body other than a CSRF-protected form.
 	if api {
 		if len(origin) != 0 || len(site) != 0 {
+			observation(r).Reason = "origin"
 			reject("API не принимает запросы из браузера", http.StatusForbidden)
 			return
 		}
@@ -124,7 +130,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject("Используйте POST", http.StatusMethodNotAllowed)
 			return
 		}
-		s.mux.ServeHTTP(w, r)
+		s.dispatch(w, r)
 		return
 	}
 	var sess session
@@ -135,6 +141,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if sess.id == "" {
 		if r.Method == http.MethodPost {
+			observation(r).Reason = "csrf"
 			reject("Обновите страницу и повторите отправку формы.", http.StatusForbidden)
 			return
 		}
@@ -158,7 +165,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		defer func() {
 			if r.MultipartForm != nil && r.MultipartForm.RemoveAll() != nil {
-				slog.Warn("Не удалось удалить временные файлы загрузки")
+				logging.From(r.Context()).Warn("Не удалось удалить временные файлы загрузки", "component", "web", "event", "upload.cleanup_failed", "reason", "cleanup")
 			}
 		}()
 		if !s.parsePost(w, r) {
@@ -169,7 +176,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
-	s.mux.ServeHTTP(w, r)
+	s.dispatch(w, r)
 }
 
 func validFields(values url.Values) bool {
@@ -192,7 +199,7 @@ func (s *Server) parsePost(w http.ResponseWriter, r *http.Request) bool {
 	if upload {
 		limit = 21 << 20
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	r.Body = http.MaxBytesReader(bodyWriter(w), r.Body, limit)
 	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch {
 	case r.ContentLength > limit:
@@ -222,6 +229,7 @@ func (s *Server) parsePost(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if !isUI(r) && (len(r.PostForm["csrf"]) != 1 || !hmac.Equal([]byte(r.PostForm.Get("csrf")), []byte(s.sign(r, "")))) {
+		observation(r).Reason = "csrf"
 		s.problem(w, r, 403, "Обновите страницу и повторите отправку формы.")
 		return false
 	}

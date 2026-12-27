@@ -156,6 +156,7 @@ func (s *Server) browserHTMLFailure(w http.ResponseWriter, r *http.Request, raw 
 		s.problem(w, r, 500, "Не удалось проверить файл.")
 		return
 	}
+	observation(r).Reason = code
 	if isUI(r) {
 		uiError(w, 422, code, message)
 		return

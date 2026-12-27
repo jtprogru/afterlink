@@ -28,6 +28,7 @@ func (s *Server) addArticle(w http.ResponseWriter, r *http.Request) {
 	raw := r.PostForm.Get("url")
 	addr, err := source.Resolve(raw)
 	if err != nil || !onlyFields(r.PostForm, "url", "csrf") || r.URL.RawQuery != "" {
+		observation(r).articleCounts(0, 0, 1)
 		if isUI(r) {
 			uiError(w, 422, "invalid_article_url", "Укажите одну прямую HTTPS-ссылку на статью, а не на главную страницу или раздел.")
 			return
@@ -41,7 +42,10 @@ func (s *Server) addArticle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flash := ""
-	if !saved[0].Inserted {
+	if saved[0].Inserted {
+		observation(r).articleCounts(1, 0, 0)
+	} else {
+		observation(r).articleCounts(0, 1, 0)
 		flash = "Уже в библиотеке"
 	}
 	s.redirect(w, r, "/articles/"+string(saved[0].ID), flash)

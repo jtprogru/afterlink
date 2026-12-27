@@ -16,6 +16,14 @@ import (
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
+// UIMode describes the HTTP surface compiled into this binary.
+func UIMode() string {
+	if apiOnly {
+		return "ui_api"
+	}
+	return "embedded"
+}
+
 type Server struct {
 	reader        Reader
 	inboxReader   inboxReader

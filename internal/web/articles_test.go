@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/article"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 	"github.com/jtprogru/afterlink/internal/worker"
@@ -118,6 +120,10 @@ func TestArticleRoutes(t *testing.T) {
 		coreResponse(t, s, cardPost(p, cookie, token, "process", ""), 404)
 		coreResponse(t, s, cardUpload(t, p, cookie, token, cardHTML, ""), 404)
 	}
+	rejected := actionResult(t, s, cardPost(path, cookie, token, "PRIVATE", ""), 422)
+	if rejected.Mode != "" || rejected.JobID != 0 {
+		t.Fatal("в наблюдение попал непроверенный режим", rejected.Mode, rejected.JobID)
+	}
 	coreResponse(t, s, cardPost(path, cookie, token, "browser", ""), 422)
 	coreResponse(t, s, cardPost(path, cookie, token, "retry", ""), 409)
 	coreResponse(t, s, cardPost(path, cookie, token, "process", "//other"), 422)
@@ -127,7 +133,12 @@ func TestArticleRoutes(t *testing.T) {
 	}
 	back := "/catalog?page=2&q=Go"
 	for range 2 {
-		w := coreResponse(t, s, cardPost(path, cookie, token, "process", back), 303)
+		var obs RequestObservation
+		r := cardPost(path, cookie, token, "process", back)
+		w := coreResponse(t, s, r.WithContext(WithObservation(r.Context(), &obs)), 303)
+		if obs.Mode != "process" || obs.JobID != 1 || obs.Outcome != "queued" {
+			t.Fatal("постановка и повтор должны вернуть номер одного задания", obs.Mode, obs.JobID, obs.Outcome)
+		}
 		if w.Header().Get("Location") != path+"?return="+url.QueryEscape(back) {
 			t.Fatal(w.Header().Get("Location"))
 		}
@@ -218,7 +229,18 @@ func TestSnapshotHistoryReader(t *testing.T) {
 	get("/read?snapshot_id=9223372036854775808", 422)
 	get("/read?snapshot_id=999", 404)
 	get("/snapshots/1/read?snapshot_id=2", 422)
-	get(asset, 200)
+	t.Run("одна запись на чтение с картинками", func(t *testing.T) {
+		var out bytes.Buffer
+		observed := logging.WithLogger(ctx, slog.New(slog.NewTextHandler(&out, nil)))
+		h := ObserveHTTP(s)
+		coreResponse(t, h, coreRequest("GET", path+"/read?"+query, nil).WithContext(observed), 200)
+		for range 20 {
+			coreResponse(t, h, coreRequest("GET", path+asset, nil).WithContext(observed), 200)
+		}
+		if bytes.Count(out.Bytes(), []byte{'\n'}) != 1 || !strings.Contains(out.String(), "action=article.read") || !strings.Contains(out.String(), "snapshot_id=2") || strings.Contains(out.String(), string(id)) {
+			t.Fatal("на INFO нужен только итог чтения")
+		}
+	})
 	t.Run("archive system error", func(t *testing.T) {
 		dir := db.Dir
 		defer func() { db.Dir = dir }()

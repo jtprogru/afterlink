@@ -90,6 +90,8 @@ func (s *Server) deleteFeed(w http.ResponseWriter, r *http.Request) {
 		var result store.FeedDeletion
 		result, err = d.DeleteFeed(ctx, id, p.Fingerprint)
 		if err == nil {
+			o := observation(r)
+			o.FeedID, o.Outcome = id, "deleted"
 			s.redirect(w, r, archive, fmt.Sprintf("Подписка №%d удалена. Удалено находок: %d.", id, result.Removed))
 			return
 		}
@@ -105,6 +107,7 @@ func (s *Server) deleteFeed(w http.ResponseWriter, r *http.Request) {
 	status := 200
 	switch {
 	case errors.Is(err, store.ErrCommitUnknown):
+		observation(r).Reason = "commit_unknown"
 		status, page.Retry = 500, true
 		page.Problem = "Результат удаления неизвестен. Проверьте состояние подписки, не повторяйте отправку формы."
 		if isUI(r) {
@@ -130,6 +133,8 @@ func (s *Server) deleteFeed(w http.ResponseWriter, r *http.Request) {
 	default:
 		if r.Method == "POST" {
 			status, page.Problem = 409, "Подтверждение устарело или состав изменился. Проверьте расчёт и подтвердите удаление заново."
+		} else {
+			observation(r).FeedID = p.ID
 		}
 		page.FeedDeletion = p
 		page.Token = s.feedDeleteToken(r, p, s.now().Add(10*time.Minute).Unix())

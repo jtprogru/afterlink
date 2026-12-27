@@ -114,11 +114,20 @@ func TestUIArticleHistory(t *testing.T) {
 func TestUIArticleUploadAndReader(t *testing.T) {
 	s, db, id, path := cardFixture(t)
 	ctx := t.Context()
-	call := articleSession(t, s)
+	session := articleSession(t, s)
+	var obs RequestObservation
+	call := func(r *http.Request, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		obs = RequestObservation{}
+		return session(r.WithContext(WithObservation(r.Context(), &obs)), status)
+	}
 	upload := func(path, raw, version string, status int, code string) {
 		t.Helper()
 		r := cardUploadForm(t, articleAPI+path, &http.Cookie{Name: "test", Value: "1"}, raw, url.Values{"snapshot_id": {version}})
 		w := call(r, status)
+		if status == 422 && obs.Reason != code {
+			t.Fatal("причина отказа HTML", obs.Reason, code)
+		}
 		var resp struct {
 			Error struct{ Code, Message string }
 		}
@@ -143,10 +152,20 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 	post("mode=retry&snapshot_id=0", 422)
 	raw := strings.Replace(cardHTML, "Первый текст", `Первый текст<a href="#foot">1</a><span id="foot">Сноска</span><img src="https://outside.invalid/" onerror="hidden()"><iframe src="https://outside.invalid/"></iframe>`, 1)
 	upload(path, raw, "0", 200, "")
+	if obs.JobID == 0 || obs.Mode != "browser" || obs.Outcome != "queued" || obs.SnapshotID != 0 {
+		t.Fatal("загрузка HTML в SQLite", obs.JobID, obs.Mode, obs.Outcome, obs.SnapshotID)
+	}
+	uploadID := obs.JobID
 	post("mode=process&snapshot_id=0", 409)
+	if obs.JobID != 0 || obs.Mode != "process" || obs.Outcome == "queued" || obs.Reason == "snapshot_changed" {
+		t.Fatal("конфликт при постановке", obs.JobID, obs.Mode, obs.Outcome, obs.Reason)
+	}
 	job, err := db.Claim(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if job.ID != uploadID {
+		t.Fatal("номер задания загрузки", uploadID, job.ID)
 	}
 	h, err := store.ArtifactByID(ctx, db.DB, id, job.HTMLID)
 	if err != nil {
@@ -202,10 +221,20 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 		t.Fatal(count, err)
 	}
 	get("/read?snapshot_id=1", 409)
+	if obs.Reason != "snapshot_changed" || obs.Outcome == "served" {
+		t.Fatal("смена редакции", obs.Reason, obs.Outcome)
+	}
+	get("/files/PRIVATE", 404)
+	if obs.Format != "" {
+		t.Fatal("непроверенный формат", obs.Format)
+	}
 	get("/snapshots/1/read?snapshot_id=2", 422)
 	get("/snapshots/1/files/md", 404)
 	for _, test := range []struct{ suffix, version string }{{"/snapshots/1/read", "1"}, {"/read", "2"}, {"/read?snapshot_id=2", "2"}} {
 		body := get(test.suffix, 200).Body.Bytes()
+		if uiID(obs.SnapshotID) != test.version || obs.Format != "html" || obs.Outcome != "served" {
+			t.Fatal("чтение", obs.SnapshotID, obs.Format, obs.Outcome)
+		}
 		var v struct {
 			Screen string
 			Data   struct {
@@ -230,9 +259,15 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 		if w := call(coreRequest("GET", asset, nil), 200); w.Header().Get("Content-Type") != "image/png" {
 			t.Fatal(w.Header())
 		}
+		if uiID(obs.SnapshotID) != test.version || obs.Format != "img" || obs.Outcome != "served" {
+			t.Fatal("изображение", obs.SnapshotID, obs.Format, obs.Outcome)
+		}
 	}
 	for fmt, want := range map[string]string{"html": raw, "md": "# Первая"} {
 		w := get("/snapshots/2/files/"+fmt, 200)
+		if obs.SnapshotID != 2 || obs.Format != fmt || obs.Outcome != "served" {
+			t.Fatal("файл", obs.SnapshotID, obs.Format, obs.Outcome)
+		}
 		if w.Body.String() != want || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") || w.Header().Get("Content-Type") != "application/octet-stream" {
 			t.Fatal(w.Header())
 		}
@@ -276,6 +311,9 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 	}
 	get("/read", 409)
 	get("/files/html", 409)
+	if obs.Reason != "artifact_damaged" || obs.SnapshotID != 2 || obs.Outcome == "served" {
+		t.Fatal("повреждение файла", obs.Reason, obs.SnapshotID, obs.Outcome)
+	}
 	if body := get("", 200).Body.String(); !strings.Contains(body, `"BadHTML":true`) {
 		t.Fatal(body)
 	}

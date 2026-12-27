@@ -118,21 +118,23 @@ func (s *Store) Card(ctx context.Context, id source.ArticleID) (ArticleCard, err
 }
 
 func (s *Store) EnqueueBrowser(ctx context.Context, html Artifact, now int64) error {
-	return s.EnqueueCard(ctx, html.ArticleID, "browser", 0, 0, &html, now)
+	_, err := s.EnqueueCard(ctx, html.ArticleID, "browser", 0, 0, &html, now)
+	return err
 }
 
 // Check the displayed revision under the same writer lock as the job and upload descriptor.
-func (s *Store) EnqueueCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64) error {
+func (s *Store) EnqueueCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64) (int64, error) {
 	return s.enqueueCard(ctx, id, mode, failed, expected, upload, now, false)
 }
 
 // EnqueueCheckedCard требует точного снимка (0 — копии ещё нет) и свободной карточки.
-func (s *Store) EnqueueCheckedCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64) error {
+func (s *Store) EnqueueCheckedCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64) (int64, error) {
 	return s.enqueueCard(ctx, id, mode, failed, expected, upload, now, true)
 }
 
-func (s *Store) enqueueCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64, checked bool) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+func (s *Store) enqueueCard(ctx context.Context, id source.ArticleID, mode string, failed, expected int64, upload *Artifact, now int64, checked bool) (int64, error) {
+	var jobID int64
+	err := s.Write(ctx, func(tx *sql.Tx) error {
 		if checked {
 			var available bool
 			err := tx.QueryRowContext(ctx, `SELECT NOT busy AND coalesce(current_snapshot_id,0)=?
@@ -163,9 +165,14 @@ func (s *Store) enqueueCard(ctx context.Context, id source.ArticleID, mode strin
 				return err
 			}
 		}
-		_, err := EnqueueTx(ctx, tx, id, mode, htmlID, failed, now)
+		var err error
+		jobID, err = EnqueueTx(ctx, tx, id, mode, htmlID, failed, now)
 		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+	return jobID, nil
 }
 
 func (s *Store) ImageHashes(ctx context.Context, html Artifact) (map[string]bool, error) {

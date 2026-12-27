@@ -27,13 +27,13 @@ type appLibrary struct {
 }
 
 func (a *appLibrary) RequiresArticleSeq() bool { return false }
-func (a *appLibrary) QueueArticle(_ context.Context, _ source.ArticleID, mode string, _, _ int64, _ ...int64) error {
+func (a *appLibrary) QueueArticle(_ context.Context, _ source.ArticleID, mode string, _, _ int64, _ ...int64) (int64, error) {
 	a.action = mode
-	return nil
+	return 1, nil
 }
-func (a *appLibrary) QueueRebuild(_ context.Context, _ source.ArticleID, _ int64, _ ...int64) error {
+func (a *appLibrary) QueueRebuild(_ context.Context, _ source.ArticleID, _ int64, _ ...int64) (int64, error) {
 	a.action = "rebuild"
-	return nil
+	return 1, nil
 }
 func (a *appLibrary) SaveBrowserHTML(_ context.Context, _ source.ArticleID, expected int64, raw []byte, _ ...int64) (int64, error) {
 	if expected != 0 || string(raw) != cardHTML {

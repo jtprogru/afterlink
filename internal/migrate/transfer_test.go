@@ -184,7 +184,7 @@ func TestMigrationQueue(t *testing.T) {
 	if n, err := l.UpdateIndex(ctx); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if err := l.QueueRebuild(ctx, id, card.Current.ID); err != nil {
+	if _, err := l.QueueRebuild(ctx, id, card.Current.ID); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := worker.WorkOnce(ctx, l, &httpclient.Client{Transport: noPublisher{t}}); err != nil || !ok {
@@ -216,11 +216,13 @@ func TestMigrationManualCheckpoint(t *testing.T) {
 		t.Fatal("остановка после сохранения HTML", err)
 	}
 	const warning = "Не все изображения скачаны. Можно дозагрузить позже."
-	rehearsalCheck(t, s.EnqueueCard(ctx, id, "images", 0, j.SnapshotID, nil, ms))
+	_, err = s.EnqueueCard(ctx, id, "images", 0, j.SnapshotID, nil, ms)
+	rehearsalCheck(t, err)
 	images, err := s.Claim(ctx, clock)
 	rehearsalCheck(t, err)
 	rehearsalCheck(t, s.FinishImages(ctx, images, warning, clock))
-	rehearsalCheck(t, s.EnqueueCard(ctx, id, "process", 0, j.SnapshotID, nil, ms))
+	_, err = s.EnqueueCard(ctx, id, "process", 0, j.SnapshotID, nil, ms)
+	rehearsalCheck(t, err)
 	genericDiscoveries(t, s)
 	rehearsalCheck(t, s.Close())
 	l := rehearse(t, dir)

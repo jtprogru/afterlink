@@ -126,6 +126,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	if rows.More {
 		page.Next = inboxURL(q, rows.Page+1)
 	}
+	observation(r).Results = new(len(page.Items))
 	s.render(w, r, 200, "inbox", "Найдено", page)
 }
 
@@ -164,5 +165,6 @@ func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	observation(r).Outcome = map[string]string{"save": "saved", "skip": "skipped", "restore": "restored", "reaction": "updated"}[action]
 	s.redirect(w, r, target, flash)
 }

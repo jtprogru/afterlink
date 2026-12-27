@@ -45,22 +45,23 @@ func (d *articleDeleteSpy) ArticleTarget(context.Context, source.ArticleID) (sou
 	return d.card.Address, d.card.Current.ID, d.card.Busy, nil
 }
 
-func (d *articleDeleteSpy) QueueArticle(_ context.Context, _ source.ArticleID, _ string, _, _ int64, seq ...int64) error {
+func (d *articleDeleteSpy) QueueArticle(_ context.Context, _ source.ArticleID, _ string, _, _ int64, seq ...int64) (int64, error) {
 	if !d.enabled && !d.requireSeq && len(seq) == 0 {
-		return nil
+		return 77, nil
 	}
 	if len(seq) != 1 || seq[0] != d.card.Seq {
-		return store.ErrConflict
+		return 0, store.ErrConflict
 	}
-	return nil
+	return 77, nil
 }
 
-func (d *articleDeleteSpy) QueueRebuild(ctx context.Context, id source.ArticleID, expected int64, seq ...int64) error {
+func (d *articleDeleteSpy) QueueRebuild(ctx context.Context, id source.ArticleID, expected int64, seq ...int64) (int64, error) {
 	return d.QueueArticle(ctx, id, "rebuild", 0, expected, seq...)
 }
 
 func (d *articleDeleteSpy) SaveBrowserHTML(ctx context.Context, id source.ArticleID, expected int64, _ []byte, seq ...int64) (int64, error) {
-	return 1, d.QueueArticle(ctx, id, "browser", 0, expected, seq...)
+	_, err := d.QueueArticle(ctx, id, "browser", 0, expected, seq...)
+	return 1, err
 }
 
 func (d *articleDeleteSpy) RequiresArticleSeq() bool { return d.requireSeq }
@@ -161,7 +162,10 @@ func TestArticleActionsAfterReaddition(t *testing.T) {
 			t.Helper()
 			v := url.Values{"csrf": {csrf}, "seq": seq}
 			if mode == "browser" {
-				coreResponse(t, s, cardUploadForm(t, path, cookie, cardHTML, v), status)
+				obs := actionResult(t, s, cardUploadForm(t, path, cookie, cardHTML, v), status)
+				if status == 303 && (obs.Outcome != "published" || obs.SnapshotID != 1 || obs.JobID != 0) {
+					t.Fatal("немедленная публикация", obs.Outcome, obs.SnapshotID, obs.JobID)
+				}
 				return
 			}
 			v.Set("mode", mode)
@@ -174,7 +178,10 @@ func TestArticleActionsAfterReaddition(t *testing.T) {
 			r := coreRequest("POST", path+"/jobs", strings.NewReader(v.Encode()))
 			r.AddCookie(cookie)
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			coreResponse(t, s, r, status)
+			obs := actionResult(t, s, r, status)
+			if status == 303 && (obs.Outcome != "queued" || obs.JobID != 77 || obs.Mode != mode) {
+				t.Fatal("постановка задания", obs.Outcome, obs.JobID, obs.Mode)
+			}
 		}
 		for _, mode := range []string{"process", "refresh", "retry", "images", "rebuild", "browser"} {
 			if state == "disabled" {
@@ -196,7 +203,12 @@ func TestDeleteArticlePost(t *testing.T) {
 	cookie, csrf, _ := coreSession(t, s)
 	post := func(fields string, status int) string {
 		t.Helper()
-		w := coreResponse(t, s, deleteRequest(path, cookie, "csrf="+csrf+"&"+fields), status)
+		var obs RequestObservation
+		r := deleteRequest(path, cookie, "csrf="+csrf+"&"+fields)
+		w := coreResponse(t, s, r.WithContext(WithObservation(r.Context(), &obs)), status)
+		if want := map[int]string{303: "deleted", 503: "cleanup_pending"}[status]; want != "" && obs.Outcome != want {
+			t.Fatal("итог удаления", obs.Outcome, want)
+		}
 		if status == 303 {
 			return w.Header().Get("Location")
 		}

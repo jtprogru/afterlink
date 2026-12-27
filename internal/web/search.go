@@ -38,6 +38,10 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		page.Subscriptions = subs
 	}
 	status := http.StatusOK
+	o := observation(r)
+	if errors.Is(err, search.ErrMissing) {
+		o.Reason = "index_missing"
+	}
 	switch {
 	case errors.Is(err, store.ErrInvalid):
 		page.Invalid = true
@@ -57,6 +61,14 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		page.Partial = page.Skipped || page.Unreadable+page.Extraction+page.Report.Changed > 0
+		if page.Changed {
+			o.Reason = "index_changed"
+		} else if !page.Empty {
+			o.Results = new(len(page.Hits))
+			if page.Partial || page.Incomplete {
+				o.Outcome = "partial"
+			}
+		}
 		if isUI(r) {
 			if page.Changed {
 				page.Problem = "Индекс или условия поиска изменились."
@@ -96,17 +108,24 @@ func (s *Server) searchFragment(w http.ResponseWriter, r *http.Request) {
 	e, err := s.reader.Fragment(r.Context(), id, int64(snapshot), int(number), q.Get("version"))
 	switch {
 	case err == nil:
+		observation(r).SnapshotID = e.SnapshotID
 		s.render(w, r, 200, "fragment", "Проверка фрагмента", e)
 	case errors.Is(err, store.ErrNotFound):
 		s.fail(w, r, err)
-	case isUI(r) && errors.Is(err, search.ErrChanged):
-		uiError(w, 409, "fragment_changed", search.ErrChanged.Error())
-	case isUI(r) && errors.Is(err, search.ErrFile):
-		uiError(w, 409, "fragment_unverified", search.ErrFile.Error())
 	case errors.Is(err, search.ErrChanged):
-		s.problem(w, r, 409, search.ErrChanged.Error())
+		observation(r).Reason = "snapshot_changed"
+		if isUI(r) {
+			uiError(w, 409, "fragment_changed", search.ErrChanged.Error())
+		} else {
+			s.problem(w, r, 409, search.ErrChanged.Error())
+		}
 	case errors.Is(err, search.ErrFile):
-		s.problem(w, r, 409, search.ErrFile.Error())
+		observation(r).Reason = "artifact_damaged"
+		if isUI(r) {
+			uiError(w, 409, "fragment_unverified", search.ErrFile.Error())
+		} else {
+			s.problem(w, r, 409, search.ErrFile.Error())
+		}
 	case s.store == nil || isUI(r):
 		s.problem(w, r, 503, "Индекс недоступен.")
 	default:

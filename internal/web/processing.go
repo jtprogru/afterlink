@@ -44,6 +44,9 @@ func (s *Server) processingRoutes(mux *http.ServeMux) {
 				s.fail(w, r, err)
 				return
 			}
+			o := observation(r)
+			o.BatchID = id
+			o.Outcome = map[string]string{"pause": "paused", "resume": "resumed", "stop": "stopped"}[action]
 			s.redirect(w, r, fmt.Sprintf("/processing#batch-%d", id), "")
 		})
 	}
@@ -58,6 +61,7 @@ func (s *Server) processingRoutes(mux *http.ServeMux) {
 			s.fail(w, r, err)
 			return
 		}
+		observation(r).Outcome = "disabled"
 		s.redirect(w, r, "/processing", "Расписание выключено")
 	})
 }
@@ -185,6 +189,7 @@ func (s *Server) enableSchedule(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	observation(r).Outcome = "enabled"
 	s.redirect(w, r, "/processing", "Расписание включено")
 }
 
@@ -251,6 +256,7 @@ func (s *Server) startBatch(w http.ResponseWriter, r *http.Request) {
 	v := r.PostForm
 	now := s.now().UnixMilli()
 	var id int64
+	var size int
 	var err error
 	var preview url.Values
 	switch v.Get("mode") {
@@ -271,6 +277,7 @@ func (s *Server) startBatch(w http.ResponseWriter, r *http.Request) {
 			err = store.ErrConflict
 		} else {
 			id, err = s.processing.StartBatch(r.Context(), count, digest, now)
+			size = int(count)
 		}
 	case "retry":
 		fields := 3 // mode, retry и csrf у встроенной формы
@@ -293,6 +300,7 @@ func (s *Server) startBatch(w http.ResponseWriter, r *http.Request) {
 			selected[article] = job
 		}
 		id, err = s.processing.RetryBatch(r.Context(), selected, now)
+		size = len(selected)
 	default:
 		err = store.ErrInvalid
 	}
@@ -304,5 +312,7 @@ func (s *Server) startBatch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	o := observation(r)
+	o.BatchID, o.Size, o.Outcome = id, new(size), "queued"
 	s.redirect(w, r, fmt.Sprintf("/processing#batch-%d", id), "Партия добавлена в очередь")
 }

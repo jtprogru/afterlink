@@ -154,6 +154,8 @@ func (s *Server) uiRequest(w http.ResponseWriter, r *http.Request, query url.Val
 		}
 	}
 	if r.URL.Path == "/bootstrap" && r.Method == "GET" && len(query) == 0 {
+		o := observation(r)
+		o.route, o.action = "GET /bootstrap", "ui.bootstrap"
 		s.bootstrap(w, r)
 		return false
 	}
@@ -167,6 +169,7 @@ func (s *Server) uiRequest(w http.ResponseWriter, r *http.Request, query url.Val
 		_, pattern := s.mux.Handler(r)
 		if pattern != "" {
 			if r.Method == "POST" && (len(r.Header.Values("X-CSRF-Token")) != 1 || !hmac.Equal([]byte(r.Header.Get("X-CSRF-Token")), []byte(s.sign(r, "")))) {
+				observation(r).Reason = "csrf"
 				uiError(w, 403, "", "Обновите сессию и повторите действие.")
 				return false
 			}

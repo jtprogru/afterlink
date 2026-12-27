@@ -148,12 +148,16 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrLease):
 		s.problem(w, r, 409, "Состояние изменилось. Обновите страницу.")
 	case store.IsBusy(err):
+		observation(r).Reason = "busy"
 		s.problem(w, r, 503, "Библиотека занята. Повторите попытку позже.")
 	case errors.Is(err, store.ErrBinding):
+		observation(r).Reason = "binding"
 		s.problem(w, r, 503, "Не совпадает идентификатор или версия библиотеки.")
 	case errors.Is(err, store.ErrDatabase):
+		observation(r).Reason = "database"
 		s.problem(w, r, 503, "База данных недоступна.")
 	case errors.Is(err, store.ErrBucket):
+		observation(r).Reason = "bucket"
 		s.problem(w, r, 503, "Хранилище файлов недоступно.")
 	case s.installed:
 		s.problem(w, r, 503, "Не удалось выполнить запрос к библиотеке.")

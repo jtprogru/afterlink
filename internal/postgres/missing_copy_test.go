@@ -67,7 +67,7 @@ func TestMissingCopy(t *testing.T) {
 		if retry != 0 {
 			mode = "retry"
 		}
-		if err := l.QueueArticle(ctx, id, mode, retry, 0); err != nil {
+		if _, err := l.QueueArticle(ctx, id, mode, retry, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

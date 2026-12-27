@@ -18,8 +18,8 @@ import (
 
 type cardActions interface {
 	RequiresArticleSeq() bool
-	QueueArticle(context.Context, source.ArticleID, string, int64, int64, ...int64) error
-	QueueRebuild(context.Context, source.ArticleID, int64, ...int64) error
+	QueueArticle(context.Context, source.ArticleID, string, int64, int64, ...int64) (int64, error)
+	QueueRebuild(context.Context, source.ArticleID, int64, ...int64) (int64, error)
 	SaveBrowserHTML(context.Context, source.ArticleID, int64, []byte, ...int64) (int64, error)
 }
 
@@ -103,7 +103,7 @@ func (s *Server) articleSeq(v url.Values) ([]int64, bool) {
 	return []int64{seq}, ok
 }
 
-func (s *Server) enqueueCard(r *http.Request, id source.ArticleID, mode string, failed, expected int64, upload *store.Artifact) error {
+func (s *Server) enqueueCard(r *http.Request, id source.ArticleID, mode string, failed, expected int64, upload *store.Artifact) (int64, error) {
 	enqueue := s.store.EnqueueCard
 	if isUI(r) {
 		enqueue = s.store.EnqueueCheckedCard
@@ -145,18 +145,22 @@ func (s *Server) articleJob(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
+	obs := observation(r)
+	obs.Mode = mode
+	var jobID int64
 	switch {
 	case s.actions == nil:
-		err = s.enqueueCard(r, id, mode, failed, expected, nil)
+		jobID, err = s.enqueueCard(r, id, mode, failed, expected, nil)
 	case mode == "rebuild":
-		err = s.actions.QueueRebuild(r.Context(), id, expected, seq...)
+		jobID, err = s.actions.QueueRebuild(r.Context(), id, expected, seq...)
 	default:
-		err = s.actions.QueueArticle(r.Context(), id, mode, failed, expected, seq...)
+		jobID, err = s.actions.QueueArticle(r.Context(), id, mode, failed, expected, seq...)
 	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	obs.JobID, obs.Outcome = jobID, "queued"
 	s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), expected), back(r)), "Задание в очереди")
 }
 
@@ -178,6 +182,7 @@ func (s *Server) deleteArticle(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.deleter.DeleteArticle(r.Context(), id, seq, snapshot, lastJob)
 	if errors.Is(err, store.ErrCleanupPending) {
+		observation(r).Outcome = "cleanup_pending"
 		const message = "Ссылка удалена, но удаление файлов не подтверждено и будет продолжено при следующем запуске сервера."
 		if isUI(r) {
 			uiError(w, http.StatusServiceUnavailable, "cleanup_pending", message)
@@ -190,6 +195,7 @@ func (s *Server) deleteArticle(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	observation(r).Outcome = "deleted"
 	target := "/catalog"
 	if from.Path == target && from.Query().Get("missing") == "1" {
 		target += "?missing=1"
@@ -209,6 +215,8 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
+	obs := observation(r)
+	obs.Mode = "browser"
 	ctx := r.Context()
 	addr, current, busy, err := s.reader.ArticleTarget(ctx, id)
 	if err != nil {
@@ -216,6 +224,7 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (isUI(r) || expected != 0 || s.actions != nil) && current != expected {
+		obs.Reason = "snapshot_changed"
 		s.problem(w, r, 409, "Редакция изменилась, откройте карточку заново.")
 		return
 	}
@@ -246,17 +255,20 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+		obs.SnapshotID, obs.Outcome = version, "published"
 		s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), version), back(r)), "HTML и Markdown сохранены")
 		return
 	}
+	var jobID int64
 	h, err := archive.Put(ctx, s.store.Dir, id, "html", "manual", raw)
 	if err == nil {
-		err = s.enqueueCard(r, id, "browser", 0, expected, &h)
+		jobID, err = s.enqueueCard(r, id, "browser", 0, expected, &h)
 	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	obs.JobID, obs.Outcome = jobID, "queued"
 	s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), expected), back(r)), "HTML передан на обработку")
 }
 
@@ -394,6 +406,11 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 		p.Meta.Title = title
 	} else if title == "" {
 		title = "Статья · " + p.Address.Adapter + " · " + p.Address.ExternalKey
+	}
+	obs := observation(r)
+	obs.SnapshotID = p.Current.ID
+	if p.BadHTML || p.BadMD {
+		obs.Reason = "artifact_damaged"
 	}
 	s.render(w, r, 200, "article", title, p)
 }

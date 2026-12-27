@@ -146,10 +146,23 @@ func (s *Server) saveSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if attach {
+	o := observation(r)
+	switch {
+	case create:
+		o.Outcome = "created"
+	case attach:
+		o.Outcome = "attached"
 		target = "/sources"
+	default:
+		o.Outcome = "updated"
 	}
 	s.redirect(w, r, target, "Источник сохранён. Новые подписки на паузе.")
+}
+
+// Успешный возврат poll и import может означать отсрочку, а не приём выпуска.
+var feedOutcomes = map[string]string{
+	"enable": "enabled", "pause": "paused", "retire": "retired", "unblock": "unblocked",
+	"interval": "updated", "edit": "updated", "replace": "replaced", "restore": "restored",
 }
 
 func (s *Server) sourceAction(w http.ResponseWriter, r *http.Request) {
@@ -173,10 +186,12 @@ func (s *Server) sourceAction(w http.ResponseWriter, r *http.Request) {
 	revision, _ := strconv.ParseInt(v.Get("revision"), 10, 64)
 	var err error
 	message := "Настройки обновлены."
+	outcome := feedOutcomes[action]
 	switch action {
 	case "poll":
 		message, err = feeds.PollOne(ctx, s.store, s.client, id, revision)
 		if errors.Is(err, feeds.ErrPollFailed) {
+			outcome = "poll_failed"
 			err = nil
 		}
 	case "unblock":
@@ -193,6 +208,11 @@ func (s *Server) sourceAction(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	o := observation(r)
+	o.Outcome = outcome
+	if action == "poll" || action == "unblock" || action == "interval" {
+		o.FeedID = id
 	}
 	s.redirect(w, r, target, message)
 }

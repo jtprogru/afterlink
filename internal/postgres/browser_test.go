@@ -88,19 +88,19 @@ func TestBrowserPublication(t *testing.T) {
 	if err != nil || c.Busy || c.Latest.ResumeUpload || !c.ManualPair || len(c.History) != 2 || c.Current.ID != second {
 		t.Fatal("повтор не завершил загрузку", err)
 	}
-	if err := l.QueueRebuild(ctx, id, first); !errors.Is(err, store.ErrConflict) {
+	if _, err := l.QueueRebuild(ctx, id, first); !errors.Is(err, store.ErrConflict) {
 		t.Fatal("чужая редакция", err)
 	}
-	if err := l.QueueRebuild(ctx, id, second, c.Seq+1); !errors.Is(err, store.ErrConflict) {
+	if _, err := l.QueueRebuild(ctx, id, second, c.Seq+1); !errors.Is(err, store.ErrConflict) {
 		t.Fatal("пересборка по чужому seq", err)
 	}
 	client := offlineRebuildClient(t)
 	rebuild := func(c store.ArticleCard) store.ArticleCard {
 		t.Helper()
-		if err := l.QueueRebuild(ctx, c.ID, c.Current.ID); err != nil {
+		if _, err := l.QueueRebuild(ctx, c.ID, c.Current.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.QueueRebuild(ctx, c.ID, c.Current.ID); !errors.Is(err, store.ErrConflict) {
+		if jobID, err := l.QueueRebuild(ctx, c.ID, c.Current.ID); jobID != 0 || !errors.Is(err, store.ErrConflict) {
 			t.Fatal("дубль пересборки", err)
 		}
 		if taken, err := worker.WorkOnce(ctx, l, client); err != nil || !taken {
@@ -119,7 +119,7 @@ func TestBrowserPublication(t *testing.T) {
 	if !manual.ManualPair || manual.Meta.Title != "Заголовок вручную" || manual.Meta.Author != "Автор" {
 		t.Fatal("пересборка потеряла происхождение или правки")
 	}
-	if err := l.QueueRebuild(ctx, id, manual.Current.ID); err != nil {
+	if _, err := l.QueueRebuild(ctx, id, manual.Current.ID); err != nil {
 		t.Fatal(err)
 	}
 	broken.objects = missingHTML{l.objects}

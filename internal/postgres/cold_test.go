@@ -118,7 +118,7 @@ func TestColdQueueRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.QueueRebuild(ctx, c.ID, c.Current.ID); err != nil {
+	if _, err := l.QueueRebuild(ctx, c.ID, c.Current.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Максимальные ID исчезнут до дампа, но пересчитывать последовательности по max(id) нельзя.

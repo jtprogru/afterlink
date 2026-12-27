@@ -29,8 +29,12 @@ func TestCardJobs(t *testing.T) {
 	}
 	queue := func(mode string, failed, expected int64, want error, seq ...int64) {
 		t.Helper()
-		if err := l.QueueArticle(ctx, id, mode, failed, expected, seq...); !errors.Is(err, want) {
+		jobID, err := l.QueueArticle(ctx, id, mode, failed, expected, seq...)
+		if !errors.Is(err, want) {
 			t.Fatalf("%s, ошибка №%d, снимок №%d, seq=%v: %v, ожидалось %v", mode, failed, expected, seq, err, want)
+		}
+		if err != nil && jobID != 0 || err == nil && (jobID == 0 || jobID != card().Latest.ID) {
+			t.Fatalf("%s: неверный номер задания %d при ошибке %v", mode, jobID, err)
 		}
 	}
 	finish := func(failure string) {
@@ -115,12 +119,13 @@ func TestCardJobs(t *testing.T) {
 	if c := card(); c.RetryID != c.Latest.ID || c.RetryStage != "download" {
 		t.Fatal("ошибка загрузки", c.Latest, c.RetryStage)
 	}
-	if err := l.QueueRebuild(ctx, id, version); err != nil {
+	jobID, err := l.QueueRebuild(ctx, id, version)
+	if err != nil {
 		t.Fatal(err)
 	}
 	finish("convert")
 	c = card()
-	if c.Latest.Operation != "rebuild" {
+	if c.Latest.Operation != "rebuild" || c.Latest.ID != jobID {
 		t.Fatal("пересборка", c.Latest)
 	}
 	queue("retry", c.RetryID, version, nil)
@@ -148,7 +153,7 @@ func TestCardJobs(t *testing.T) {
 	}
 	queue("process", 0, c.Current.ID, store.ErrConflict)
 	queue("retry", c.Latest.ID, c.Current.ID, store.ErrConflict)
-	if err := l.QueueRebuild(ctx, id, c.Current.ID); err != nil {
+	if _, err := l.QueueRebuild(ctx, id, c.Current.ID); err != nil {
 		t.Fatal(err)
 	}
 	finish("extract")
