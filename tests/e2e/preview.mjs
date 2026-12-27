@@ -136,7 +136,7 @@ try {
     await page.locator('#filters-more summary').click();
     await page.locator('#author').fill('Редакция');
     await page.locator('#subscription_id').selectOption(retired);
-    await page.locator('#site').selectOption({ label: 'habr.com' });
+    await page.locator('#site').fill('habr.com');
     await page.locator('#published_from').fill('2026-03-10');
     await page.locator('#published_to').fill('2026-03-10');
     await page.locator('#filters-more').getByRole('button', { name: 'Применить' }).click();

@@ -53,6 +53,23 @@ func (l *Library) find(ctx context.Context, v url.Values, budget int) (search.Re
 	if err != nil {
 		return r, err
 	}
+	rows, err := l.conn.Query(ctx, `SELECT DISTINCT adapter COLLATE "C" FROM public.articles ORDER BY 1 LIMIT 100`)
+	if err != nil {
+		return r, search.ErrUnavailable
+	}
+	r.Sites, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return r, search.ErrUnavailable
+	}
+	if err := q.IncludeSite(&r, func(site string) (bool, error) {
+		var found bool
+		if err := l.conn.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.articles WHERE adapter=$1)`, site).Scan(&found); err != nil {
+			return false, search.ErrUnavailable
+		}
+		return found, nil
+	}); err != nil {
+		return r, err
+	}
 	r.Coverage, err = l.searchCoverage(ctx)
 	if err != nil {
 		return r, err

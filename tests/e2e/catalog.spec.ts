@@ -2,6 +2,12 @@ import { expect, fits, open, submit, test, upload } from './fixtures';
 
 test.use({ library: 'corpus' });
 
+test('Точный сайт за пределами подсказок в каталоге и поиске', async ({ app, page }) => {
+  const { check } = await import('./spa-site-filter.mjs');
+  app.run('search', 'rebuild');
+  await check(page);
+});
+
 test('Метрики, быстрый фильтр, виды, размер страницы и возврат из читалки после постановки', async ({ page, javaScriptEnabled }) => {
   await open(page, '/');
   await expect(page.locator('#count-total')).toHaveText('22');

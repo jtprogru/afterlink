@@ -84,7 +84,7 @@ export async function check(page) {
   await fits();
   await expect(dialog.locator('#size option')).toHaveText(['10', '25', '50', '100', '500']);
   await dialog.locator('#topic').selectOption('C++ & Go');
-  await dialog.locator('#site').selectOption('habr.com');
+  await dialog.locator('#site').fill('habr.com');
   await dialog.locator('#readable').check();
   await dialog.getByRole('button', { name: 'Применить', exact: true }).click();
   await expect(dialog).toHaveCount(0);

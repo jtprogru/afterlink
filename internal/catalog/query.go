@@ -64,7 +64,7 @@ func Parse(v url.Values) (Query, error) {
 			}
 			q.Sort = value
 		case "site":
-			if value != "" && !slices.Contains(source.Domains(), value) {
+			if value != "" && !source.PublicHost(value) {
 				return Query{}, store.ErrInvalid
 			}
 		case "year":

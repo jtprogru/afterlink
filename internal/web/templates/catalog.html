@@ -25,13 +25,18 @@
     <summary class="btn outline">{{template "icon" "sliders-horizontal"}} Фильтры</summary>
     <div class="fields">
       {{range .Fields}}
-        <label class="field" for="{{.Key}}">{{.Label}}
-          <select id="{{.Key}}" name="{{.Key}}" data-live>
-            <option value="">Все</option>
-            {{$current := .Current}}
-            {{range .Options}}<option value="{{.Value}}" {{if eq .Value $current}}selected{{end}}>{{.Label}}</option>{{end}}
-          </select>
-        </label>
+        {{if eq .Key "site"}}
+          {{template "siteFilter" .Current}}
+          <datalist id="sites" data-live>{{range .Options}}<option value="{{.Value}}"></option>{{end}}</datalist>
+        {{else}}
+          <label class="field" for="{{.Key}}">{{.Label}}
+            <select id="{{.Key}}" name="{{.Key}}" data-live>
+              <option value="">Все</option>
+              {{$current := .Current}}
+              {{range .Options}}<option value="{{.Value}}" {{if eq .Value $current}}selected{{end}}>{{.Label}}</option>{{end}}
+            </select>
+          </label>
+        {{end}}
       {{end}}
       <label class="field" for="status">Статус
         <select id="status" name="status">

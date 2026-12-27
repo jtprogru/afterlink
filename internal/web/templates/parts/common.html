@@ -24,6 +24,15 @@
   </fieldset>
 {{end}}
 
+{{define "siteFilter"}}
+  <div class="field">
+    <label for="site">Сайт</label>
+    <span class="hint" id="site-help">Точный домен без https://</span>
+    <input id="site" name="site" list="sites" value="{{.}}" placeholder="Все сайты" aria-describedby="site-help"
+      inputmode="url" autocorrect="off" autocapitalize="none" spellcheck="false">
+  </div>
+{{end}}
+
 {{define "filterActions"}}
   <footer class="row">
     <a class="btn" href="{{.}}">Сбросить</a>

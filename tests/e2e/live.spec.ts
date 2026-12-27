@@ -105,6 +105,24 @@ test('ETag, интервалы, 503 и восстановление: не пот
   expect((await resumed).status()).toBe(200);
 });
 
+test('Обновление подсказок сайтов сохраняет ввод и фокус в фильтрах', async ({ page }) => {
+  await page.clock.install();
+  await open(page, '/catalog');
+  await page.locator('#filters-more summary').press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Фильтры' });
+  const input = dialog.getByLabel('Сайт');
+  await input.fill('habr');
+  const scroll = await dialog.evaluate(el => el.scrollTop);
+  const other = await page.context().newPage();
+  await add(other, 89);
+  await other.close();
+  expect((await tick(page)).status()).toBe(200);
+  await expect(dialog.locator('#sites option')).toHaveAttribute('value', 'habr.com');
+  await expect(input).toHaveValue('habr');
+  await expect(input).toBeFocused();
+  expect(await dialog.evaluate(el => el.scrollTop)).toBe(scroll);
+});
+
 test.describe('Динамические области', () => {
   test.use({ library: 'corpus' });
   test('Прогресс, история и повторы обновляются без потери фокуса, правок и подтверждения', async ({ app, page }) => {

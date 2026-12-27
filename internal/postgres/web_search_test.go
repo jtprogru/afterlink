@@ -5,11 +5,14 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jtprogru/afterlink/internal/catalog"
 	"github.com/jtprogru/afterlink/internal/search"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
@@ -143,5 +146,48 @@ func testWebSearch(t *testing.T, ctx context.Context, l, second *Library) {
 	index(id)
 	if _, err := l.Fragment(ctx, id, snapshot, number, search.MapVersion); !errors.Is(err, search.ErrChanged) {
 		t.Fatal("старая редакция", err)
+	}
+	testWebSearchSites(t, ctx, l)
+}
+
+func testWebSearchSites(t *testing.T, ctx context.Context, l *Library) {
+	t.Helper()
+	var addresses []source.Address
+	var sites []string
+	for i := 0; i <= 100; i++ {
+		a, err := source.Resolve(fmt.Sprintf("https://0notes-%03d.example/post", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		addresses = append(addresses, a)
+		sites = append(sites, a.Adapter)
+	}
+	if _, err := l.AddArticles(ctx, addresses, fixtureTime); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := l.Find(ctx, nil); err != nil || !slices.Equal(r.Sites, sites[:100]) {
+		t.Fatal("подсказки без запроса", r.Sites, err)
+	}
+	v := url.Values{"site": {sites[100]}}
+	snapshot, err := l.Library(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := catalog.Parse(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := catalog.New(snapshot.Articles, q, true).Select(q); err != nil || p.Total != 1 || p.Items[0].Original() != addresses[100].URL {
+		t.Fatal("последний сайт в каталоге", p, err)
+	}
+	v.Set("q", "Вебпоиск")
+	if r, err := l.Find(ctx, v); err != nil || !slices.Equal(r.Sites, sites) || len(r.Hits) != 0 {
+		t.Fatal("последний сайт без Markdown", r, err)
+	}
+	if _, err := l.conn.Exec(ctx, `DELETE FROM public.articles WHERE adapter=ANY($1)`, sites); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Find(ctx, v); !errors.Is(err, store.ErrInvalid) {
+		t.Fatal("удалена последняя статья сайта", err)
 	}
 }

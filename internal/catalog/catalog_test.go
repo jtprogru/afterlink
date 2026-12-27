@@ -29,7 +29,7 @@ func TestCatalogQuery(t *testing.T) {
 	if q := parse(t, "missing=1"); !q.Filtered || !q.Values.Has("missing") {
 		t.Fatal("потерян режим недоступных без копии")
 	}
-	for _, raw := range []string{"q=a%0ab", "page=0", "page=+1", "page=1&page=2", "page=9223372036854775808", "size=3", "status=other", "sort=", "sort=bad", "site=other.test", "year=0000", "year=002", "year=%2B012", "year=２０２０", "year=2020+", "readable=0", "attention=2", "manual_html=", "known=yes", "unavailable=0", "missing=", "missing=0", "missing=1&missing=1", "status=missing", "subscription_id=-1", "subscription_id=9223372036854775808", "collection=1"} {
+	for _, raw := range []string{"q=a%0ab", "page=0", "page=+1", "page=1&page=2", "page=9223372036854775808", "size=3", "status=other", "sort=", "sort=bad", "site=Other.test", "site=other.test/", "site=other.test:443", "site=*.test", "site=127.0.0.1", "site=a.test&site=b.test", "year=0000", "year=002", "year=%2B012", "year=２０２０", "year=2020+", "readable=0", "attention=2", "manual_html=", "known=yes", "unavailable=0", "missing=", "missing=0", "missing=1&missing=1", "status=missing", "subscription_id=-1", "subscription_id=9223372036854775808", "collection=1"} {
 		v, _ := url.ParseQuery(raw)
 		if _, err := Parse(v); err == nil {
 			t.Errorf("accepted %s", raw)
@@ -37,6 +37,23 @@ func TestCatalogQuery(t *testing.T) {
 	}
 	for _, raw := range []string{"", "site=&year=", "year=0001", "year=9999", "topic=Unknown", "subscription_id=1", "size=500", "size=25", "size=50", "size=100"} {
 		parse(t, raw)
+	}
+}
+
+func TestCatalogSite(t *testing.T) {
+	empty := New(nil, Query{}, false)
+	if _, err := empty.Select(parse(t, "site=other.test")); err != store.ErrInvalid {
+		t.Fatalf("сайт не из библиотеки: %v", err)
+	}
+	for _, site := range source.Domains() {
+		if _, err := empty.Select(parse(t, "site="+site)); err != nil {
+			t.Fatal(site, err)
+		}
+	}
+	rows := []store.LibraryRow{{Adapter: "other.test", MissingCopy: true}}
+	q := parse(t, "site=other.test")
+	if p, err := New(rows, q, true).Select(q); err != nil || p.Total != 0 {
+		t.Fatal("сайт скрыт фильтром, но есть в библиотеке", p, err)
 	}
 }
 

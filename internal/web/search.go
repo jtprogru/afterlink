@@ -19,7 +19,6 @@ func (s *Server) searchRoutes(mux *http.ServeMux) {
 type searchPage struct {
 	search.Results
 	Query                            url.Values
-	Sites                            []string
 	Version, Problem, Previous, Next string
 	Invalid, Partial, Missing        bool
 }
@@ -27,7 +26,7 @@ type searchPage struct {
 func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	v := r.URL.Query()
-	page := searchPage{Query: v, Sites: source.Domains(), Version: search.MapVersion}
+	page := searchPage{Query: v, Version: search.MapVersion}
 	var err error
 	page.Results, err = s.reader.Find(ctx, v)
 	if s.store != nil {

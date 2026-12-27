@@ -43,7 +43,7 @@ export async function check(page) {
   const phrase = '"свежесть данных"';
   await query.fill(phrase);
   await filters.press('Enter');
-  await dialog.getByLabel('Сайт').selectOption('habr.com');
+  await dialog.getByLabel('Сайт').fill('habr.com');
   await dialog.getByLabel('На странице').selectOption('10');
   await dialog.getByLabel('Опубликовано с').fill('2020-05-01');
   await dialog.getByLabel('По день включительно').fill('2020-05-01');

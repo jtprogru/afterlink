@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -73,6 +74,12 @@ func TestLiteralQuery(t *testing.T) {
 
 func TestQueryValidation(t *testing.T) {
 	check(t, ValidateQuery(url.Values{}))
+	check(t, ValidateQuery(url.Values{"site": {"other.test"}}))
+	for _, site := range []string{"Other.test", "other.test/", "other.test:443", "*.test", "127.0.0.1"} {
+		if err := ValidateQuery(url.Values{"site": {site}}); !errors.Is(err, store.ErrInvalid) {
+			t.Fatal(site, err)
+		}
+	}
 	s := library(t)
 	for _, q := range []string{`"`, `""`, `- *`, `()`, strings.Repeat("а ", 17), strings.Repeat("а", 513)} {
 		if _, err := Find(t.Context(), s, url.Values{"q": {q}}); !errors.Is(err, store.ErrInvalid) {
@@ -85,6 +92,42 @@ func TestQueryValidation(t *testing.T) {
 		if _, err = Find(t.Context(), s, v); !errors.Is(err, store.ErrInvalid) {
 			t.Fatal(qs, err)
 		}
+	}
+}
+
+func TestFindSite(t *testing.T) {
+	s := library(t)
+	ctx := t.Context()
+	_, err := s.Writer.Exec(`INSERT INTO feeds(url) VALUES('https://other.test/rss')`)
+	check(t, err)
+	v := url.Values{"site": {"other.test"}}
+	if _, err = Find(ctx, s, v); !errors.Is(err, store.ErrInvalid) {
+		t.Fatal("сайт только из ленты, индекс не построен", err)
+	}
+	_, err = Rebuild(ctx, s)
+	check(t, err)
+	for _, site := range source.Domains() {
+		r, err := Find(ctx, s, url.Values{"site": {site}})
+		if err != nil || len(r.Sites) != 1 || r.Sites[0] != site {
+			t.Fatal(site, r.Sites, err)
+		}
+	}
+	publish(t, s, "1", "Документ", "совпадение")
+	_, err = Rebuild(ctx, s)
+	check(t, err)
+	addr, err := source.Resolve("https://other.test/post")
+	check(t, err)
+	_, _, err = s.AddArticle(ctx, addr, 1)
+	check(t, err)
+	v.Set("q", "совпадение")
+	r, err := Find(ctx, s, v)
+	if err != nil || len(r.Sites) != 2 || len(r.Hits) != 0 {
+		t.Fatal("статья без Markdown", r, err)
+	}
+	_, err = s.Writer.Exec(`DELETE FROM articles WHERE id=?`, addr.ArticleID())
+	check(t, err)
+	if _, err = Find(ctx, s, v); !errors.Is(err, store.ErrInvalid) {
+		t.Fatal("удалена последняя статья сайта", err)
 	}
 }
 

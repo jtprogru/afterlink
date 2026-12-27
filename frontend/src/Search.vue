@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { href, time, useView, type Paging } from './ui'
+import SiteFilter from './SiteFilter.vue'
 
 interface Subscription { ID: string; Name: string }
 interface Hit {
@@ -79,12 +80,7 @@ const examples = ['Kubernetes', 'Linux', '"бюджет ошибок"']
           <form id="filters-more" action="/search" method="get" aria-label="Фильтры поиска">
             <input type="hidden" name="q" :value="q">
             <div class="fields">
-              <label class="field" for="site">Сайт
-                <select id="site" name="site" :value="filters.site" autofocus>
-                  <option value="">Все сайты</option>
-                  <option v-for="site in data.Sites" :key="site" :value="site">{{ site }}</option>
-                </select>
-              </label>
+              <SiteFilter :site="filters.site" :sites="data.Sites" autofocus />
               <label class="field" for="author">Автор<input id="author" name="author" :value="filters.author" placeholder="Полное имя"></label>
               <label class="field" for="published_from">Опубликовано с<input type="date" id="published_from" name="published_from" :value="filters.published_from"></label>
               <label class="field" for="published_to">По день включительно<input type="date" id="published_to" name="published_to" :value="filters.published_to"></label>

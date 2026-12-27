@@ -11,7 +11,6 @@ import (
 	"golang.org/x/text/cases"
 
 	"github.com/jtprogru/afterlink/internal/catalog"
-	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -103,7 +102,7 @@ func (p *catalogPage) filters(l catalog.Library, subs []store.LibrarySubscriptio
 		current := p.Values.Get(key)
 		switch key {
 		case "site":
-			for _, site := range source.Domains() {
+			for _, site := range p.Sites {
 				f.Options = append(f.Options, catalogOption{site, site})
 			}
 		case "subscription_id":

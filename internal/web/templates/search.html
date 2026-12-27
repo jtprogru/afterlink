@@ -2,12 +2,8 @@
 <details data-modal id="filters-more">
   <summary class="btn outline">{{template "icon" "sliders-horizontal"}} Фильтры</summary>
   <div class="fields">
-    <label class="field" for="site">Сайт
-      <select id="site" name="site">
-        <option value="">Все сайты</option>
-        {{range .Data.Sites}}<option {{if eq . ($.Data.Query.Get "site")}}selected{{end}}>{{.}}</option>{{end}}
-      </select>
-    </label>
+    {{template "siteFilter" (.Data.Query.Get "site")}}
+    <datalist id="sites">{{range .Data.Sites}}<option value="{{.}}"></option>{{end}}</datalist>
     <label class="field" for="author">Автор<input id="author" name="author" value="{{.Data.Query.Get "author"}}"></label>
     <label class="field" for="published_from">Опубликовано с<input type="date" id="published_from" name="published_from" value="{{.Data.Query.Get "published_from"}}"></label>
     <label class="field" for="published_to">По день включительно<input type="date" id="published_to" name="published_to" value="{{.Data.Query.Get "published_to"}}"></label>

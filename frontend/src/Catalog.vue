@@ -3,6 +3,7 @@ import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { caps, href, time, useView } from './ui'
 import type { CatalogItem, CatalogOption, CatalogSummary } from './catalog'
 import ArticleList from './ArticleList.vue'
+import SiteFilter from './SiteFilter.vue'
 
 interface Catalog extends CatalogSummary {
   Items: CatalogItem[]
@@ -70,12 +71,15 @@ onMounted(async () => {
               <input type="hidden" name="q" :value="query">
               <input type="hidden" name="sort" :value="sort">
               <div class="fields">
-                <label v-for="field in data.Fields" :key="field.Key" :for="field.Key" class="field">{{ field.Label }}
-                  <select :id="field.Key" :name="field.Key" :value="field.Current" :autofocus="field.Key === 'topic'">
-                    <option value="">Все</option>
-                    <option v-for="option in field.Options" :key="option.Value" :value="option.Value">{{ option.Label }}</option>
-                  </select>
-                </label>
+                <template v-for="field in data.Fields" :key="field.Key">
+                  <SiteFilter v-if="field.Key === 'site'" :site="field.Current" :sites="field.Options.map(option => option.Value)" />
+                  <label v-else :for="field.Key" class="field">{{ field.Label }}
+                    <select :id="field.Key" :name="field.Key" :value="field.Current" :autofocus="field.Key === 'topic'">
+                      <option value="">Все</option>
+                      <option v-for="option in field.Options" :key="option.Value" :value="option.Value">{{ option.Label }}</option>
+                    </select>
+                  </label>
+                </template>
                 <label class="field" for="status">Статус
                   <select id="status" name="status" :value="data.Status">
                     <option v-for="status in data.Statuses" :key="status" :value="status">{{ data.Labels[status] }}</option>

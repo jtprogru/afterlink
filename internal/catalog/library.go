@@ -3,6 +3,7 @@ package catalog
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -97,6 +98,7 @@ type Library struct {
 	Missing, Unavailable int
 	Articles, Candidates []*Article
 	Counts               map[string]int
+	sites                map[string]bool
 }
 
 func count(counts map[string]int, a *Article) {
@@ -111,9 +113,10 @@ func count(counts map[string]int, a *Article) {
 func New(rows []store.LibraryRow, q Query, separateUnavailable bool) Library {
 	missing := q.Values.Has("missing")
 	unavailable := separateUnavailable && q.Values.Has("unavailable")
-	l := Library{Articles: make([]*Article, 0, len(rows)), Counts: make(map[string]int)}
+	l := Library{Articles: make([]*Article, 0, len(rows)), Counts: make(map[string]int), sites: make(map[string]bool)}
 	for i := range rows {
 		r := &rows[i]
+		l.sites[r.Adapter] = true
 		if r.MissingCopy {
 			l.Missing++
 		}
@@ -199,12 +202,18 @@ func (l Library) Older(now time.Time, start source.ArticleID) []*Article {
 type Result struct {
 	Query
 	Items                    []*Article
+	Sites                    []string
 	Counts                   map[string]int
 	Total, Pages, Start, End int
 }
 
 func (l Library) Select(q Query) (Result, error) {
-	p := Result{Query: q, Counts: make(map[string]int)}
+	site := q.Values.Get("site")
+	if site != "" && !l.sites[site] && !slices.Contains(source.Domains(), site) {
+		return Result{}, store.ErrInvalid
+	}
+	sites := slices.Sorted(maps.Keys(l.sites))
+	p := Result{Query: q, Counts: make(map[string]int), Sites: sites[:min(100, len(sites))]}
 	term := fold.String(q.Values.Get("q"))
 	facets := make(map[string]string)
 	for _, key := range Facets {
@@ -214,7 +223,7 @@ func (l Library) Select(q Query) (Result, error) {
 	}
 articles:
 	for _, a := range l.Articles {
-		if site := q.Values.Get("site"); site != "" && a.Adapter != site {
+		if site != "" && a.Adapter != site {
 			continue
 		}
 		if q.SubscriptionID != 0 && !slices.ContainsFunc(a.Subscriptions, func(s store.LibrarySubscription) bool { return s.ID == q.SubscriptionID }) {

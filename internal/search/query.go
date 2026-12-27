@@ -39,6 +39,7 @@ type Hit struct {
 type Results struct {
 	Coverage
 	Hits                                      []Hit
+	Sites                                     []string
 	Subscriptions                             []store.LibrarySubscription
 	Page, Size                                int
 	Empty, Skipped, Incomplete, More, Changed bool
@@ -95,7 +96,7 @@ func ParseQuery(v url.Values, r *Results) (Query, error) {
 			}
 			r.Size, _ = strconv.Atoi(s)
 		case "site":
-			if s != "" && !slices.Contains(source.Domains(), s) {
+			if s != "" && !source.PublicHost(s) {
 				return q, store.ErrInvalid
 			}
 		case "subscription_id":
@@ -168,6 +169,49 @@ func (r *Results) BindGeneration(v url.Values) {
 	r.Changed = v.Has("generation") && r.Generation != v.Get("generation")
 }
 
+// IncludeSite проверяет сайт по всей библиотеке, независимо от лимита подсказок.
+func (q Query) IncludeSite(r *Results, exists func(string) (bool, error)) error {
+	if q.site == "" {
+		return nil
+	}
+	if !slices.Contains(source.Domains(), q.site) {
+		ok, err := exists(q.site)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return store.ErrInvalid
+		}
+	}
+	if !slices.Contains(r.Sites, q.site) {
+		r.Sites = append(r.Sites, q.site)
+	}
+	return nil
+}
+
+func (q Query) sites(ctx context.Context, db *sql.DB, r *Results) error {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT adapter FROM articles ORDER BY adapter LIMIT 100`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var site string
+		if err := rows.Scan(&site); err != nil {
+			return err
+		}
+		r.Sites = append(r.Sites, site)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return q.IncludeSite(r, func(site string) (bool, error) {
+		var found bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM articles WHERE adapter=?)`, site).Scan(&found)
+		return found, err
+	})
+}
+
 func Find(ctx context.Context, s *store.Store, v url.Values) (Results, error) {
 	var r Results
 	q, err := ParseQuery(v, &r)
@@ -176,6 +220,9 @@ func Find(ctx context.Context, s *store.Store, v url.Values) (Results, error) {
 	}
 	budget, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+	if err := q.sites(budget, s.DB, &r); err != nil {
+		return r, safeError(err)
+	}
 	err = readIndex(budget, s, func(tx *sql.Tx) error {
 		var err error
 		r.Coverage, err = coverage(budget, tx)
