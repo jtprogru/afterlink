@@ -136,6 +136,42 @@ func TestJobManual(t *testing.T) {
 	}
 }
 
+func TestReadGenericJobRedirect(t *testing.T) {
+	ctx := t.Context()
+	a, err := source.Resolve(genericPost + "?a=1&b=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ original, target string }{
+		{a.URL, a.URL},
+		{a.URL, genericPost + "/?a=1&b=2"},
+		{a.URL, genericPost + "?b=2&a=1"},
+		{a.URL, "https://elsewhere.example/posts/storage?a=1&b=2"},
+		{genericPost, a.URL}, // Подмена URL карточки при неизменных ID и ключе.
+	} {
+		s, _ := jobSource(t)
+		_, err := s.Writer.ExecContext(ctx, `INSERT INTO articles(id,adapter,external_key,url,seq,origin,created_at,updated_at)
+			VALUES(?,?,?,?,2,'manual',1,1)`, a.ArticleID(), a.Adapter, a.ExternalKey, tc.original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Enqueue(ctx, a.ArticleID(), "process", 0, 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Writer.ExecContext(ctx, `UPDATE jobs SET state='retry_wait',next_at=100,attempts=1,stage='download',redirect_url=?,redirect_hops=1`, tc.target); err != nil {
+			t.Fatal(err)
+		}
+		p, err := readJobs(ctx, s.DB, s.Dir)
+		if tc.original != tc.target {
+			if err == nil {
+				t.Error("принят переход на другой URL", tc)
+			}
+		} else if err != nil || p.unfinished != 1 || p.jobs[0].redirect != a.URL || p.jobs[0].hops != 1 {
+			t.Error("потерян переход", err)
+		}
+	}
+}
+
 func TestJobScheduleAndRetry(t *testing.T) {
 	ctx := t.Context()
 	s, id := jobSource(t)
@@ -148,7 +184,8 @@ func TestJobScheduleAndRetry(t *testing.T) {
 	if _, err := s.Enqueue(ctx, id, "process", 0, 0, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Writer.ExecContext(ctx, `UPDATE jobs SET state='retry_wait',next_at=199999,attempts=2,stage='download';
+	if _, err := s.Writer.ExecContext(ctx, `UPDATE jobs SET state='retry_wait',next_at=199999,attempts=2,stage='download',
+		redirect_url='https://habr.com/ru/companies/acme/articles/42/',redirect_hops=1;
 		INSERT INTO http_limits VALUES('habr.com',200000,'rate_limit');`); err != nil {
 		t.Fatal(err)
 	}

@@ -381,7 +381,7 @@ func TestFeedXMLBase(t *testing.T) {
 func TestFeedBoundary(t *testing.T) {
 	base, err := httpclient.ValidateURL("https://blog.example/team/atom")
 	must(t, err)
-	for _, raw := range []string{"x", "?ref=x", "//else.example/x", "/team/atom#self", "../outside", "a%2fb", "я%2fb", "a%252fb", "./a", "//user@blog.example/team/a", "https://blog.example:443/a", "#x", "http://example.org/a", "a%5cb", "a%0db", "a\\b", "hello world", "https://blog.example/../x", "https://blog.example/%2E%2e/x"} {
+	for _, raw := range []string{"x", "?ref=x", "//else.example/x", "/team/atom#self", "../outside", "a%2fb", "я%2fb", "/тема/%41", "a%252fb", "./a", "//user@blog.example/team/a", "https://blog.example:443/a", "#x", "http://example.org/a", "a%5cb", "a%0db", "a\\b", "hello world", "https://blog.example/../x", "https://blog.example/%2E%2e/x"} {
 		if u, err := resolveLink(base, raw); err == nil {
 			t.Errorf("unsafe ref %q: %v", raw, u)
 		}
@@ -427,8 +427,12 @@ func TestAtomOriginsAndNoBackfill(t *testing.T) {
 	if len(page.Items) != 1 || page.Items[0].Origins != "Блог, Инфраструктура" || !page.Items[0].Supported {
 		t.Fatal(page)
 	}
-	if !errors.Is(s.DecideDiscovery(ctx, 2, "new", "save", f.now), store.ErrInvalid) {
-		t.Fatal("unsupported site saved")
+	if number(t, s, `SELECT count(*) FROM discoveries WHERE identity LIKE 'article:blog.example:url-v1:%'`) != 2 {
+		t.Fatal("разные параметры общего адреса не должны склеиваться")
+	}
+	must(t, s.DecideDiscovery(ctx, 2, "new", "save", f.now))
+	if number(t, s, `SELECT count(*) FROM articles WHERE adapter='blog.example'`) != 1 || number(t, s, `SELECT count(*) FROM jobs`) != 0 || len(f.requests) != 2 {
+		t.Fatal("сохранение находки должно создать только карточку")
 	}
 	f.now += 1800000
 	f.body = rss("https://blog.example/team/old", habr+"42/")

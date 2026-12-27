@@ -86,6 +86,35 @@ func TestImages(t *testing.T) {
 	}
 }
 
+func TestGenericImagesFromSavedHTML(t *testing.T) {
+	f := setupURL(t, genericURL)
+	const image = "https://cdn.example/diagram.png"
+	f.browser(genericHead + strings.Replace(genericBody, "</div>", `<img src="`+image+`"></div>`, 1))
+	f.once()
+	before := f.current()
+	if len(f.calls) != 0 {
+		t.Fatal("ручной файл не должен сам инициировать внешний запрос")
+	}
+	f.send = func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != image {
+			t.Fatal("при дозагрузке разрешена только картинка")
+		}
+		if len(f.calls) == 1 {
+			return reply(404, "text/html", ""), nil
+		}
+		return reply(200, "image/png", png), nil
+	}
+	for i := 1; i <= 2; i++ {
+		f.ms += 7000
+		id := f.enqueue("images")
+		f.once()
+		f.job(id, "succeeded", 0)
+		if len(f.calls) != i || f.current().ID != before.ID || f.number(`SELECT count(*) FROM jobs WHERE warning IS NOT NULL`) != 1 || f.number(`SELECT count(*) FROM images`) != int64(i-1) {
+			t.Fatal("дозагрузка потеряла предупреждение, изменила текст или не сохранила файл", i)
+		}
+	}
+}
+
 func TestImages429(t *testing.T) {
 	f := setup(t)
 	id := f.browser(illustrated(imageURL, imageURL+"2"))

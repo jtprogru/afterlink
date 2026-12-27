@@ -108,7 +108,7 @@ func pollTestDiscoveries(t *testing.T, ctx context.Context, l *Library) error {
 		}
 	}
 	// Две ленты наблюдают 99501 и 99503 в разном порядке, 99502 встречается в обеих.
-	reflected := `<item><link>https://other.example/` + secret + `/</link></item><item><link>https://other.example/public</link><title>` + secret + `</title></item>`
+	reflected := `<item><link>https://other.example/` + secret + `/</link></item><item><link>https://other.example/</link><title>` + secret + `</title></item>`
 	old := strings.Replace(item("old", "99506"), "</item>", "<pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item>", 1)
 	poll(a, one, rss(item("id-"+secret, "99502")+item("second-id", "99502")+item("third-id", "99503")+item("undated", "99506")+old+reflected), nil)
 	f.SubscriptionID, f.Reaction = a, "like"
@@ -138,13 +138,15 @@ func pollTestDiscoveries(t *testing.T, ctx context.Context, l *Library) error {
 		t.Fatal("отбор новых ссылок", len(p.Items), err)
 	}
 	for _, d := range p.Items {
-		if !d.Supported {
-			if d.Title != "" || d.URL != "https://other.example/public" {
-				t.Fatal("неверная ссылка без адаптера")
+		if d.URL == "https://other.example/" {
+			if d.Supported || d.Title != "" {
+				t.Fatal("разрешено сохранение главной страницы или сохранён персональный маркер")
 			}
 			if err := l.DecideDiscovery(ctx, d.ID, "new", "save", now.UnixMilli()); !errors.Is(err, store.ErrInvalid) {
 				t.Fatal("сохранение без адаптера", err)
 			}
+		} else if !d.Supported {
+			t.Fatal("нет поддержки статьи", d.ID)
 		}
 	}
 	if requests != 7 {

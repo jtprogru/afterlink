@@ -19,6 +19,16 @@ type ArticleID string
 
 type Address struct{ Adapter, ExternalKey, URL string }
 
+// IsGeneric отличает проверенный общий адрес от адреса специального адаптера.
+func (a Address) IsGeneric() bool {
+	return a.Adapter != "" && byDomain(a.Adapter).domain == ""
+}
+
+// SameArticle сравнивает разрешённые адреса. Только специальные правила допускают разные URL.
+func (a Address) SameArticle(other Address) bool {
+	return a.Adapter == other.Adapter && a.ExternalKey == other.ExternalKey && (!a.IsGeneric() || a.URL == other.URL)
+}
+
 func (a Address) ArticleID() ArticleID {
 	sum := sha256.Sum256([]byte(a.Adapter + ":" + a.ExternalKey))
 	return ArticleID(hex.EncodeToString(sum[:]))
@@ -46,7 +56,7 @@ type Document struct {
 // ErrUnsupported отличает страницу без адаптера от неверного или неоднозначного адреса.
 var ErrUnsupported = errors.New("нет адаптера для этой страницы")
 
-var ErrPaywall = errors.New("доступен только фрагмент статьи, требуется подписка")
+var ErrPaywall = errors.New("доступ к полному тексту ограничен")
 
 type adapter struct {
 	domain                   string
@@ -162,6 +172,12 @@ func articleURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// net/url теряет исходные %XX в некоторых путях со смешанным экранированием и Unicode.
+func ambiguousPath(u *url.URL) bool {
+	return strings.Contains(u.RawPath, "%") && u.RawPath != u.EscapedPath()
+}
+
+// Resolve определяет ключ статьи без сети. Успех не гарантирует извлечения текста.
 func Resolve(raw string) (Address, error) {
 	u, err := articleURL(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
@@ -181,8 +197,23 @@ func Resolve(raw string) (Address, error) {
 			return Address{}, errURL
 		}
 	}
-	if a.Adapter == "" {
+	if a.Adapter != "" {
+		return a, nil
+	}
+	// Неподдерживаемые пути и поддомены площадок не получают запасного разбора.
+	for _, site := range sites {
+		domain := strings.TrimPrefix(site.domain, "www.")
+		if u.Host == domain || strings.HasSuffix(u.Host, "."+domain) {
+			return Address{}, ErrUnsupported
+		}
+	}
+	if !PublicTarget(u, false) {
+		return Address{}, errURL
+	}
+	if u.Path == "" || u.Path == "/" {
 		return Address{}, ErrUnsupported
 	}
-	return a, nil
+	normalized := u.String()
+	sum := sha256.Sum256([]byte(normalized))
+	return Address{Adapter: u.Host, ExternalKey: "url-v1:" + hex.EncodeToString(sum[:]), URL: normalized}, nil
 }

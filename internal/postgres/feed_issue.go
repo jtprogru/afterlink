@@ -3,7 +3,6 @@ package postgres
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -25,23 +24,15 @@ func observations(issue store.FeedIssue) ([]*observation, error) {
 	byDigest := make(map[string]*observation)
 	keys := make(map[string]string)
 	for _, item := range issue.Candidates {
-		if item.Digest != feeds.Digest(item.Identity) || item.Key == "" {
-			return nil, store.ErrInvalid
-		}
-		a, err := source.Resolve(item.URL)
-		if err == nil {
-			if a != item.Address || store.ArticleIdentity(a) != item.Identity {
-				return nil, store.ErrConflict
-			}
-		} else if !errors.Is(err, source.ErrUnsupported) || item.Identity != "url:"+item.URL || item.Address != (source.Address{}) {
-			return nil, store.ErrInvalid
+		if err := item.ValidateIdentity(); err != nil {
+			return nil, err
 		}
 		o := byDigest[item.Digest]
 		if o == nil {
 			o = &observation{FeedCandidate: item}
 			ordered = append(ordered, o)
 			byDigest[item.Digest] = o
-		} else if o.Identity != item.Identity {
+		} else if o.Identity != item.Identity || item.Address.IsGeneric() && o.URL != item.URL {
 			return nil, store.ErrConflict
 		}
 		o.Meta.Title = cmp.Or(o.Meta.Title, item.Meta.Title)
@@ -165,12 +156,11 @@ func (c *feedCounts) observe(ctx context.Context, tx pgx.Tx, f store.FeedLease, 
 			linked = &id
 		}
 	}
-	var id int64
-	var identity string
-	var previous *source.ArticleID
-	err = tx.QueryRow(ctx, `SELECT discovery_id,identity,article_id FROM public.discoveries WHERE identity_digest=$1`, o.Digest).Scan(&id, &identity, &previous)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	id, _, err := existingDiscovery(ctx, tx, o.Identity, o.Address, linked)
+	if err != nil {
+		return err
+	}
+	if id == 0 {
 		if !eligible {
 			return nil
 		}
@@ -181,12 +171,7 @@ func (c *feedCounts) observe(ctx context.Context, tx pgx.Tx, f store.FeedLease, 
 		} else {
 			c.added++
 		}
-	case err != nil:
-		return err
-	default:
-		if identity != o.Identity || previous != nil && (linked == nil || *linked != *previous) {
-			return store.ErrConflict
-		}
+	} else {
 		if eligible {
 			c.duplicates++
 		}

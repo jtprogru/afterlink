@@ -40,11 +40,11 @@ func (l *Library) DecideDiscovery(ctx context.Context, id int64, expected, actio
 		return err
 	}
 	return l.write(ctx, func(tx pgx.Tx) error {
-		var current, identity, raw string
-		var linked *string
+		var current, identity string
+		var d store.Discovery
 		var meta source.Metadata
-		err := tx.QueryRow(ctx, `SELECT decision,identity,url,article_id,title,author,coalesce(published_at,'')
-			FROM public.discoveries WHERE discovery_id=$1`, id).Scan(&current, &identity, &raw, &linked, &meta.Title, &meta.Author, &meta.PublishedAt)
+		err := tx.QueryRow(ctx, `SELECT decision,identity,url,coalesce(article_id,''),title,author,coalesce(published_at,'')
+			FROM public.discoveries WHERE discovery_id=$1`, id).Scan(&current, &identity, &d.URL, &d.ArticleID, &meta.Title, &meta.Author, &meta.PublishedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return store.ErrNotFound
 		}
@@ -55,26 +55,25 @@ func (l *Library) DecideDiscovery(ctx context.Context, id int64, expected, actio
 			return store.ErrConflict
 		}
 		if action == "save" {
-			a, err := source.Resolve(raw)
+			a, err := source.Resolve(d.URL)
 			if err != nil {
 				return store.ErrInvalid
 			}
-			legacy := linked == nil && store.LegacyDiscovery(a, identity, raw)
-			if !legacy && store.ArticleIdentity(a) != identity || linked != nil && *linked != string(a.ArticleID()) {
+			if !d.SupportsIdentity(identity) {
 				return store.ErrConflict
 			}
 			aliases := make(legacyAliases)
-			aliases.add(a, raw)
+			aliases.add(a, d.URL)
 			if err := aliases.adopt(ctx, tx); err != nil {
 				return err
 			}
 			if _, err := l.addArticle(ctx, tx, a, "inbox", meta, now); err != nil {
 				return err
 			}
-			if linked != nil {
+			if d.ArticleID != "" {
 				return nil
 			}
-		} else if linked != nil {
+		} else if d.ArticleID != "" {
 			return store.ErrConflict
 		}
 		if current == next {

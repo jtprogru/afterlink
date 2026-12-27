@@ -43,8 +43,8 @@ func (s *Store) DecideDiscovery(ctx context.Context, id int64, expected, action 
 			if err != nil {
 				return ErrInvalid
 			}
-			legacy := !article.Valid && LegacyDiscovery(addr, identity, raw)
-			if !legacy && ArticleIdentity(addr) != identity || article.Valid && article.String != string(addr.ArticleID()) {
+			d := Discovery{URL: raw, ArticleID: source.ArticleID(article.String)}
+			if !d.matchesIdentity(addr, identity) {
 				return ErrConflict
 			}
 			if _, _, err := AddArticleTx(ctx, tx, addr, "inbox", meta, now); err != nil {
@@ -104,11 +104,18 @@ type Discovery struct {
 
 // SupportsIdentity распознаёт старую находку и в режиме только для чтения.
 func (d Discovery) SupportsIdentity(identity string) bool {
-	if strings.HasPrefix(identity, "article:") {
-		return true
-	}
 	a, err := source.Resolve(d.URL)
-	return err == nil && d.ArticleID == "" && LegacyDiscovery(a, identity, d.URL)
+	return err == nil && d.matchesIdentity(a, identity)
+}
+
+func (d Discovery) matchesIdentity(a source.Address, identity string) bool {
+	if a.IsGeneric() && d.URL != a.URL {
+		return false
+	}
+	if d.ArticleID != "" {
+		return identity == ArticleIdentity(a) && d.ArticleID == a.ArticleID()
+	}
+	return identity == ArticleIdentity(a) || LegacyDiscovery(a, identity, d.URL)
 }
 
 type InboxPage struct {

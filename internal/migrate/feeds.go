@@ -131,17 +131,19 @@ func (p *feedPlan) readDiscoveries(ctx context.Context, db *sql.DB, bases map[in
 		return store.ErrConflict
 	}
 	var prevID int64
+	genericKeys := make(map[string]bool)
 	return each(ctx, db, `SELECT d.discovery_id,d.identity,d.url,d.title,d.author,d.published_at,d.first_seen_at,d.last_seen_at,d.decision,d.article_id,
 		o.feed_id,min(o.first_seen_at),max(o.last_seen_at),min(k.identity_digest),max(k.identity_digest),
-		count(x.subscription_id)=count(*) AND min(o.first_seen_at<=o.last_seen_at)
-		FROM discoveries d LEFT JOIN discovery_origins o USING(discovery_id) LEFT JOIN feed_keys k USING(feed_id,item_key)
+		count(x.subscription_id)=count(*) AND min(o.first_seen_at<=o.last_seen_at),a.url IS d.url
+		FROM discoveries d LEFT JOIN articles a ON a.id=d.article_id
+		LEFT JOIN discovery_origins o USING(discovery_id) LEFT JOIN feed_keys k USING(feed_id,item_key)
 		LEFT JOIN subscription_seen x ON x.subscription_id=o.subscription_id AND x.identity_digest=k.identity_digest
 		GROUP BY d.discovery_id,o.feed_id ORDER BY d.discovery_id,o.feed_id`, func(rows *sql.Rows) error {
 		var id, first, last, feed, from, to int64
 		var identity, raw, title, author, decision, low, high string
 		var published, article sql.NullString
-		var seen bool
-		if err := rows.Scan(&id, &identity, &raw, &title, &author, &published, &first, &last, &decision, &article, &feed, &from, &to, &low, &high, &seen); err != nil {
+		var seen, sameURL bool
+		if err := rows.Scan(&id, &identity, &raw, &title, &author, &published, &first, &last, &decision, &article, &feed, &from, &to, &low, &high, &seen, &sameURL); err != nil {
 			return err
 		}
 		digest := feeds.Digest(identity)
@@ -155,9 +157,17 @@ func (p *feedPlan) readDiscoveries(ctx context.Context, db *sql.DB, bases map[in
 		if id != prevID {
 			a, err := source.Resolve(raw)
 			if err == nil {
+				key := store.ArticleIdentity(a)
 				legacy := !article.Valid && store.LegacyDiscovery(a, identity, raw)
-				if !legacy && identity != store.ArticleIdentity(a) || article.Valid && article.String != string(a.ArticleID()) {
+				if !legacy && identity != key || article.Valid && article.String != string(a.ArticleID()) {
 					return store.ErrConflict
+				}
+				if a.IsGeneric() {
+					// Одновременные url: и article: нельзя объединить без потери истории.
+					if genericKeys[key] || raw != a.URL || article.Valid && !sameURL {
+						return store.ErrConflict
+					}
+					genericKeys[key] = true
 				}
 			} else if !errors.Is(err, source.ErrUnsupported) || identity != "url:"+raw || article.Valid {
 				return store.ErrConflict

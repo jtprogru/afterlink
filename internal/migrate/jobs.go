@@ -73,7 +73,7 @@ func readJobs(ctx context.Context, db *sql.DB, dir string) (jobPlan, error) {
 		j.attempts,j.next_at,coalesce(j.redirect_url,''),j.redirect_hops,j.error,j.warning,j.source_failure,
 		coalesce(j.html_id,0),coalesce(cp.id,0),coalesce(v.md_id,0),coalesce(v.metadata,cp.metadata,''),
 		coalesce(cp.id,(SELECT id FROM snapshots WHERE article_id=j.article_id AND job_id<j.id ORDER BY id DESC LIMIT 1),0),
-		coalesce(a.current_snapshot_id,0),b.state,
+		coalesce(a.current_snapshot_id,0),b.state,j.redirect_url IS a.url,
 		(cp.id IS NULL OR cp.html_id IS j.html_id) AND (v.id IS NULL OR v.html_id IS j.html_id)
 		FROM jobs j JOIN articles a ON a.id=j.article_id JOIN batches b ON b.id=j.batch_id
 		LEFT JOIN snapshots cp ON cp.job_id=j.id AND cp.md_id IS NULL AND cp.article_id=j.article_id
@@ -82,10 +82,10 @@ func readJobs(ctx context.Context, db *sql.DB, dir string) (jobPlan, error) {
 		var j legacyJob
 		var current int64
 		var batchState string
-		var sameHTML bool
+		var sameURL, sameHTML bool
 		if err := rows.Scan(&j.id, &j.article, &j.batch, &j.created, &j.updated, &j.operation, &j.state, &j.stage,
 			&j.attempts, &j.next, &j.redirect, &j.hops, &j.message, &j.warning, &j.sourceFailure,
-			&j.html.ID, &j.checkpoint, &j.md.ID, &j.metadata, &j.expected, &current, &batchState, &sameHTML); err != nil {
+			&j.html.ID, &j.checkpoint, &j.md.ID, &j.metadata, &j.expected, &current, &batchState, &sameURL, &sameHTML); err != nil {
 			return err
 		}
 		if !sameHTML || len(p.jobs) > 0 && p.jobs[len(p.jobs)-1].id == j.id {
@@ -96,7 +96,7 @@ func readJobs(ctx context.Context, db *sql.DB, dir string) (jobPlan, error) {
 		}
 		if j.hops != 0 || j.redirect != "" {
 			a, err := source.Resolve(j.redirect)
-			if err != nil || j.hops == 0 || j.attempts == 0 || a.ArticleID() != j.article || a.URL != j.redirect || j.html.ID != 0 {
+			if err != nil || j.hops == 0 || j.attempts == 0 || a.ArticleID() != j.article || a.URL != j.redirect || a.IsGeneric() && !sameURL || j.html.ID != 0 {
 				return store.ErrInvalid
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/source"
@@ -27,12 +28,38 @@ type FeedIssue struct {
 	Unsupported, UnsupportedBase int
 }
 
+func identityDigest(identity string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+}
+
+// ValidateIdentity сверяет ключи выпуска до записи в любое из хранилищ.
+func (item FeedCandidate) ValidateIdentity() error {
+	if item.Digest != identityDigest(item.Identity) || item.Key == "" {
+		return ErrInvalid
+	}
+	if strings.HasPrefix(item.Key, "link:") && item.Key != "link:"+item.Digest {
+		return ErrConflict
+	}
+	a, err := source.Resolve(item.URL)
+	if err != nil {
+		if !errors.Is(err, source.ErrUnsupported) || item.Identity != "url:"+item.URL || item.Address != (source.Address{}) {
+			return ErrInvalid
+		}
+	} else if a != item.Address || item.Identity != ArticleIdentity(a) || a.IsGeneric() && item.URL != a.URL {
+		return ErrConflict
+	}
+	return nil
+}
+
 type feedCounts struct{ duplicates, baseline, old, added, library, links int }
 
 func (s *Store) AcceptFeed(ctx context.Context, f FeedLease, clock func() time.Time, issue FeedIssue) (string, int64, error) {
 	// An undated alias cannot make an older publication new just by appearing first.
 	earliest := make(map[string]int64)
 	for _, item := range issue.Candidates {
+		if err := item.ValidateIdentity(); err != nil {
+			return "", 0, err
+		}
 		if item.Meta.PublishedAt == "" {
 			continue
 		}
@@ -89,49 +116,58 @@ func adoptLegacyDiscovery(ctx context.Context, tx *sql.Tx, a source.Address, raw
 	if keys == nil {
 		return nil
 	}
-	if resolved, err := source.Resolve(raw); err != nil || resolved != a {
-		return ErrConflict
+	identity := ArticleIdentity(a)
+	var rows *sql.Rows
+	var err error
+	if a.IsGeneric() {
+		rows, err = tx.QueryContext(ctx, `SELECT identity,url,coalesce(article_id,'') FROM discoveries
+			WHERE identity=? OR identity=? OR article_id=?`, "url:"+a.URL, identity, a.ArticleID())
+	} else {
+		// У Reddit один ID допускает разные пути. У остальных ключ — путь, в том числе с буквами в виде %XX.
+		host := "url:https://" + a.Adapter + "/"
+		prefix := host + a.ExternalKey
+		if a.Adapter == "www.reddit.com" {
+			prefix = host
+		}
+		rows, err = tx.QueryContext(ctx, `SELECT identity,url,coalesce(article_id,'') FROM discoveries
+			WHERE identity GLOB ? OR identity GLOB ?`, prefix+"*", host+"*%*")
 	}
-	// У Reddit один ID допускает разные пути. У остальных ключ — путь, в том числе с буквами в виде %XX.
-	host := "url:https://" + a.Adapter + "/"
-	prefix := host + a.ExternalKey
-	if a.Adapter == "www.reddit.com" {
-		prefix = host
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT identity,url FROM discoveries
-		WHERE identity GLOB ? OR identity GLOB ?`, prefix+"*", host+"*%*")
 	if err != nil {
 		return err
 	}
 	defer closeRows(rows)
 	var legacy string
 	for rows.Next() {
-		var key, link string
-		if err := rows.Scan(&key, &link); err != nil {
+		var key string
+		var d Discovery
+		if err := rows.Scan(&key, &d.URL, &d.ArticleID); err != nil {
 			return err
 		}
-		addr, err := source.Resolve(link)
-		if err != nil || addr.Adapter != a.Adapter || addr.ExternalKey != a.ExternalKey {
-			continue
+		if !a.IsGeneric() {
+			addr, err := source.Resolve(d.URL)
+			if err != nil || addr.Adapter != a.Adapter || addr.ExternalKey != a.ExternalKey {
+				continue
+			}
+			maps.Copy(keys, LegacyKeys(addr, d.URL))
 		}
-		if legacy != "" || !LegacyDiscovery(a, key, link) {
+		if !d.matchesIdentity(a, key) || key != identity && legacy != "" {
 			return ErrConflict
 		}
-		legacy = key
-		maps.Copy(keys, LegacyKeys(addr, link))
+		if key != identity {
+			legacy = key
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	identity := ArticleIdentity(a)
 	if legacy != "" {
 		if err := sourceChanged(tx.ExecContext(ctx, `UPDATE OR IGNORE discoveries SET identity=? WHERE identity=? AND article_id IS NULL`, identity, legacy)); err != nil {
 			return err
 		}
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+	digest := identityDigest(identity)
 	for key := range keys {
-		old := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
+		old := identityDigest(key)
 		// Поиск по обеим частям первичного ключа вместо обхода всей истории.
 		result, err := tx.ExecContext(ctx, `UPDATE OR REPLACE subscription_seen SET identity_digest=?
 			WHERE identity_digest=? AND subscription_id IN (SELECT subscription_id FROM subscriptions)`, digest, old)
@@ -144,6 +180,14 @@ func adoptLegacyDiscovery(ctx context.Context, tx *sql.Tx, a source.Address, raw
 		}
 		if n == 0 {
 			continue
+		}
+		var conflict bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed_keys WHERE feed_id IN (SELECT feed_id FROM feeds)
+			AND ((item_key='link:'||?1 AND identity_digest<>?1) OR (item_key='link:'||?2 AND identity_digest<>?2)))`, old, digest).Scan(&conflict); err != nil {
+			return err
+		}
+		if conflict {
+			return ErrConflict
 		}
 		// link: содержит сам отпечаток. Перевязываем происхождение до удаления старого ключа.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO feed_keys SELECT feed_id,'link:'||?2,?2 FROM feed_keys
@@ -204,21 +248,22 @@ func (c *feedCounts) observe(ctx context.Context, tx *sql.Tx, feedID int64, item
 	if !baseline && !old && !fresh {
 		c.duplicates++
 	}
-	if len(deliver) == 0 {
-		return nil
-	}
 	var articleID sql.NullString
-	if item.Address.Adapter != "" {
+	if item.Address.Adapter != "" && (len(deliver) != 0 || item.Address.IsGeneric()) {
 		a := item.Address
 		id := a.ArticleID()
 		var valid bool
-		err := tx.QueryRowContext(ctx, `SELECT id,id=? AND adapter=? AND external_key=? FROM articles WHERE id=? OR (adapter=? AND external_key=?)`, id, a.Adapter, a.ExternalKey, id, a.Adapter, a.ExternalKey).Scan(&articleID, &valid)
+		err := tx.QueryRowContext(ctx, `SELECT id,id=?1 AND adapter=?2 AND external_key=?3 AND (NOT ?4 OR url=?5)
+			FROM articles WHERE id=?1 OR (adapter=?2 AND external_key=?3)`, id, a.Adapter, a.ExternalKey, a.IsGeneric(), a.URL).Scan(&articleID, &valid)
 		if err == nil && !valid {
 			return ErrConflict
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+	}
+	if len(deliver) == 0 {
+		return nil
 	}
 	var id int64
 	err := tx.QueryRowContext(ctx, `INSERT INTO discoveries(identity,url,title,author,published_at,first_seen_at,last_seen_at,article_id) VALUES(?,?,?,?,nullif(?,''),?,?,?) ON CONFLICT(identity) DO NOTHING RETURNING discovery_id`, item.Identity, item.URL, item.Meta.Title, item.Meta.Author, item.Meta.PublishedAt, now, now, articleID).Scan(&id)

@@ -113,7 +113,7 @@ func testFeeds(t *testing.T, ctx context.Context, l, second *Library) {
 	if _, err := l.Session(ctx, second.conn); !errors.Is(err, ErrBinding) {
 		t.Fatal("новая сессия на несовместимом формате", err)
 	}
-	const late = "https://late.example/article"
+	const late = "https://late.example/"
 	issue := store.FeedIssue{Format: "RSS", Read: 1, Candidates: []store.FeedCandidate{{
 		Key: "guid:late", URL: late, Identity: "url:" + late, Digest: feeds.Digest("url:" + late),
 	}}}

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/jtprogru/afterlink/internal/article"
-	"golang.org/x/net/html"
 )
 
 const blogURL = "https://notes.example/posts/storage"
@@ -66,9 +65,7 @@ func blogAdapter(host string, path *regexp.Regexp) adapter {
 		if firstTag(p.root, tag) == nil {
 			tag = "main"
 		}
-		return extractBlog(p, tag, func(n *html.Node) bool {
-			return token(attr(n, "itemprop"), "articleBody") || class(n, "entry-content") || class(n, "gh-content") || class(n, "post-content")
-		})
+		return extractBlog(p, tag, genericBody)
 	}}
 }
 
@@ -87,9 +84,8 @@ func TestBlogRoutes(t *testing.T) {
 	for _, raw := range []string{habrURL, mediumURL, xakepURL, toptalPostURL} {
 		before[raw] = address(t, raw)
 	}
-	if _, err := Resolve(blogURL); !errors.Is(err, ErrUnsupported) {
-		t.Fatal("тестовый сайт разрешён в рабочем реестре")
-	}
+	checkGenericHost(t, blogURL)
+	checkGenericHost(t, "https://unknown.example/posts/storage")
 	registerTestBlogs(t)
 	for raw, a := range before {
 		if address(t, raw) != a {
@@ -97,30 +93,45 @@ func TestBlogRoutes(t *testing.T) {
 		}
 	}
 	a := address(t, blogURL+"#read")
-	if a.URL != blogURL || a.ExternalKey != "/posts/storage" || a != address(t, a.URL) || len(ImageHosts(a.Adapter)) != 0 {
+	if a.IsGeneric() || a.URL != blogURL || a.ExternalKey != "/posts/storage" || a != address(t, a.URL) || len(ImageHosts(a.Adapter)) != 0 {
 		t.Fatal(a)
 	}
-	for _, raw := range []string{blogURL + "/", blogURL + "?", blogURL + "?id=2", "https://notes.example/posts/%73torage", "https://notes.example/posts/one/extra", "https://notes.example/2026/storage/", "https://notes.example.invalid/posts/storage", "https://www.notes.example/posts/storage", "https://unknown.example/posts/storage"} {
+	for _, raw := range []string{blogURL + "/", blogURL + "?", blogURL + "?id=2", "https://notes.example/posts/%73torage", "https://notes.example/posts/one/extra", "https://notes.example/2026/storage/", "https://notes.example.invalid/posts/storage", "https://www.notes.example/posts/storage"} {
 		if _, err := Resolve(raw); err == nil {
 			t.Errorf("лишний адрес: %s", raw)
 		}
 	}
 }
 
+type blogLayout struct{ name, raw, wrapper string }
+
+type blogExtractor func(t *testing.T, rawURL, page string) (*Document, error)
+
+func registeredBlog(t *testing.T, rawURL, page string) (*Document, error) {
+	return Extract(t.Context(), address(t, rawURL), []byte(page))
+}
+
 func TestBlogLayouts(t *testing.T) {
 	registerTestBlogs(t)
-	for _, tc := range []struct{ name, raw, wrapper string }{
+	checkBlogLayouts(t, registeredBlog)
+}
+
+func checkBlogLayouts(t *testing.T, extract blogExtractor, extra ...blogLayout) {
+	t.Helper()
+	layouts := []blogLayout{
 		{"microdata", blogURL, `<article><header><h1>Копии</h1></header><div itemprop="articleBody">BODY</div><footer>noise</footer></article>`},
 		{"entry", "https://journal.example/2026/storage/", `<main><article><h1>Копии</h1><div class="entry-content prose">BODY<section class="related-posts">noise</section></div></article></main>`},
 		{"ghost", blogURL, `<article><h1>Копии</h1><section class="gh-content">BODY</section><p>noise</p></article>`},
 		{"static", blogURL, `<main><header><h1>Копии</h1></header><div class="post-content">BODY</div></main>`},
-	} {
+	}
+	for _, tc := range append(layouts, extra...) {
 		t.Run(tc.name, func(t *testing.T) {
 			head := strings.Replace(blogHead, "/posts/storage", tc.raw, 1)
-			content := blogText + `<aside>noise</aside><nav>noise</nav><script>noise</script><img src="https://cdn.example/diagram.png" alt="Схема">`
+			content := blogText + `<ul><li>Проверить архив</li></ul><aside>noise</aside><nav>noise</nav><script>noise</script>
+			<div class="advertisement">noise</div><div class="comments">noise</div><iframe src="https://noise.example"></iframe>
+			<a onclick="noise()" href="javascript:noise()">Ссылка</a><img src="https://cdn.example/diagram.png" alt="Схема" onerror="noise()">`
 			raw := head + `<nav><h1>noise</h1></nav>` + strings.Replace(tc.wrapper, "BODY", content, 1)
-			a := address(t, tc.raw)
-			d, err := Extract(t.Context(), a, []byte(raw))
+			d, err := extract(t, tc.raw, raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,8 +146,12 @@ func TestBlogLayouts(t *testing.T) {
 			if err != nil || strings.Contains(string(reader), "cdn.example") {
 				t.Fatal("внешняя иллюстрация", err)
 			}
+			base, err := url.Parse(tc.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, out := range []string{string(md), string(reader)} {
-				for _, part := range []string{"Первый абзац", "Восстановление", "check --offline", "оставляем в конце", "https://" + a.Adapter + "/guide"} {
+				for _, part := range []string{"Первый абзац", "Восстановление", "check --offline", "оставляем в конце", "Проверить архив", "https://" + base.Host + "/guide"} {
 					if strings.Count(out, part) != 1 {
 						t.Errorf("потеря или дубль %q: %s", part, out)
 					}
@@ -151,30 +166,38 @@ func TestBlogLayouts(t *testing.T) {
 
 func TestBlogRefusals(t *testing.T) {
 	registerTestBlogs(t)
-	a := address(t, blogURL)
+	checkBlogRefusals(t, registeredBlog, "article", ErrNoContent)
+}
+
+func checkBlogRefusals(t *testing.T, extract blogExtractor, bareTag string, missingCanonical error) {
+	t.Helper()
 	body := `<div class="entry-content">` + blogText + `</div>`
 	post := `<article><h1>Копии</h1>` + body + `</article>`
-	for name, raw := range map[string]string{
-		"no canonical":       `<meta property="og:url" content="/posts/storage">` + post,
-		"wrong canonical":    strings.Replace(blogHead, "storage", "another", 1) + post,
-		"wrong og":           blogHead + `<meta property="og:url" content="/posts/another">` + post,
-		"login":              blogHead + post + `<form><input type="password"></form>`,
-		"paywall":            blogHead + post + `<aside class="paywall">Войдите</aside>`,
-		"short":              blogHead + strings.Replace(post, blogText, `<p>Анонс.</p><p>Войдите.</p>`, 1),
-		"excerpt":            blogHead + strings.Replace(post, "entry-content", "entry-content excerpt", 1),
-		"links":              blogHead + strings.Replace(post, blogText, strings.Repeat(`<p><a href="/">`+strings.Repeat("Навигация ", 20)+`</a></p>`, 2), 1),
-		"login without form": blogHead + strings.Replace(post, "entry-content", "entry-content login-required", 1),
-		"canonical in body":  strings.Replace(post, blogText, blogHead+blogText, 1),
-		"one long paragraph": blogHead + strings.Replace(post, blogText, `<p>`+strings.Repeat("Анонс ", 100)+`</p>`, 1),
-		"two articles":       blogHead + post + post,
-		"two bodies":         blogHead + strings.Replace(post, body, body+body, 1),
-		"no title":           blogHead + `<article>` + body + `</article>`,
-		"no container":       blogHead + `<article><h1>Копии</h1>` + blogText + `</article>`,
-		"only hidden":        blogHead + strings.Replace(post, blogText, `<div hidden>`+blogText+`</div>`, 1),
+	for _, tc := range []struct {
+		name, raw string
+		want      error
+	}{
+		{"no canonical", `<meta property="og:url" content="/posts/storage">` + post, missingCanonical},
+		{"wrong canonical", strings.Replace(blogHead, "storage", "another", 1) + post, ErrMismatchedID},
+		{"wrong og", blogHead + `<meta property="og:url" content="/posts/another">` + post, ErrMismatchedID},
+		{"login", blogHead + post + `<form><input type="password"></form>`, ErrPaywall},
+		{"paywall", blogHead + post + `<aside class="paywall">Войдите</aside>`, ErrPaywall},
+		{"short", blogHead + strings.Replace(post, blogText, `<p>Анонс.</p><p>Войдите.</p>`, 1), ErrNoContent},
+		{"excerpt", blogHead + strings.Replace(post, "entry-content", "entry-content excerpt", 1), ErrNoContent},
+		{"links", blogHead + strings.Replace(post, blogText, strings.Repeat(`<p><a href="/">`+strings.Repeat("Навигация ", 20)+`</a></p>`, 2), 1), ErrNoContent},
+		{"login without form", blogHead + strings.Replace(post, "entry-content", "entry-content login-required", 1), ErrPaywall},
+		{"canonical in body", strings.Replace(post, blogText, blogHead+blogText, 1), missingCanonical},
+		{"one long paragraph", blogHead + strings.Replace(post, blogText, `<p>`+strings.Repeat("Анонс ", 100)+`</p>`, 1), ErrNoContent},
+		{"two articles", blogHead + post + post, ErrNoContent},
+		{"two bodies", blogHead + strings.Replace(post, body, body+body, 1), ErrNoContent},
+		{"no title", blogHead + `<article>` + body + `</article>`, ErrNoContent},
+		{"no container", blogHead + `<` + bareTag + `><h1>Копии</h1>` + blogText + `</` + bareTag + `>`, ErrNoContent},
+		{"only hidden", blogHead + strings.Replace(post, blogText, `<div hidden>`+blogText+`</div>`, 1), ErrNoContent},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := Extract(t.Context(), a, []byte(raw)); err == nil {
-				t.Error("принята неподтверждённая или неполная статья")
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := extract(t, blogURL, tc.raw)
+			if d != nil || !errors.Is(err, tc.want) {
+				t.Errorf("получено %v, ожидалось %v", err, tc.want)
 			}
 		})
 	}

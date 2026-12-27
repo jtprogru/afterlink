@@ -77,7 +77,7 @@ func TestReadFeeds(t *testing.T) {
 
 func TestFeedUnsupported(t *testing.T) {
 	s := oldFeeds(t)
-	const raw = "https://other.example/part?from=feed&from=site"
+	const raw = "https://other.example/?from=feed&from=site"
 	const identity = "url:" + raw
 	_, err := s.Writer.ExecContext(t.Context(), `INSERT INTO subscription_seen VALUES(3,?1);
 		INSERT INTO feed_keys VALUES(9,'id:other',?1);
@@ -98,6 +98,7 @@ func TestReadLegacyDiscovery(t *testing.T) {
 		"https://stackabuse.com/example-post",
 		"https://www.atlassian.com/blog/bitbucket/example-post/?utm_source=rss",
 		"https://www.reddit.com/r/Example/comments/1abcdef/example_post/",
+		"https://other.example/part?from=feed&from=site",
 	} {
 		t.Run(raw, func(t *testing.T) { testReadLegacyDiscovery(t, raw) })
 	}
@@ -144,6 +145,88 @@ func testReadLegacyDiscovery(t *testing.T, raw string) {
 	}
 	if _, err := readFeeds(ctx, s.DB); err != nil {
 		t.Fatal("не перенесены обновлённые ключи", err)
+	}
+}
+
+const genericPost = "https://notes.example/posts/storage"
+
+func genericDiscoveries(t *testing.T, s *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	_, err := s.Writer.ExecContext(ctx, `INSERT INTO sources(source_id,name,home_url) VALUES(1,'Блог','https://notes.example/');
+		INSERT INTO source_scopes VALUES(1,'notes.example','/');
+		INSERT INTO feeds(feed_id,url) VALUES(1,'https://rss.example/list'),(2,'https://atom.example/list');
+		INSERT INTO subscriptions VALUES(1,1,1,'active',1,2),(2,1,2,'active',1,2)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, raw := range []string{genericPost, genericPost + "/"} {
+		_, err := s.Writer.ExecContext(ctx, `INSERT INTO subscription_seen VALUES(1,?1),(2,?1);
+			INSERT INTO feed_keys VALUES(1,'guid:'||?2,?1),(2,'link:'||?1,?1);
+			INSERT INTO discoveries(discovery_id,identity,url,first_seen_at,last_seen_at,decision) VALUES(?2,'url:'||?3,?3,10,40,'skipped');
+			INSERT INTO discovery_origins VALUES(?2,1,1,'guid:'||?2,10,20),(?2,2,2,'link:'||?1,30,40)`, feeds.Digest("url:"+raw), i+1, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DecideDiscovery(ctx, 2, "skipped", "save", 50); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadGenericDiscoveries(t *testing.T) {
+	s, _ := jobSource(t)
+	genericDiscoveries(t, s)
+	ctx := t.Context()
+	a, err := source.Resolve(genericPost + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := readFeeds(ctx, s.DB)
+	if err != nil || p.discoveries != 2 || p.origins != 4 {
+		t.Fatal("потеряны находки или происхождения", err)
+	}
+	for i, identity := range []string{"url:" + genericPost, store.ArticleIdentity(a)} {
+		id, digest := int64(i+1), feeds.Digest(identity)
+		if !reflect.DeepEqual(p.finds[i][:3], []any{id, identity, digest}) ||
+			!reflect.DeepEqual(p.links[2*i:2*i+2], [][]any{{id, int64(1), int64(10), int64(20)}, {id, int64(2), int64(30), int64(40)}}) {
+			t.Fatal("изменён ключ или даты происхождений", id)
+		}
+	}
+	if p.finds[0][9] != "skipped" || p.finds[0][10] != nil || p.finds[1][9] != "saved" || p.finds[1][10] != string(a.ArticleID()) {
+		t.Fatal("потеряны решения или связь со статьёй")
+	}
+	// Обе строки по отдельности корректны, но после перевода у них будет один ключ.
+	_, err = s.Writer.ExecContext(ctx, `INSERT INTO subscription_seen VALUES(1,?1);
+		INSERT INTO feed_keys VALUES(1,'guid:other',?1);
+		INSERT INTO discoveries(discovery_id,identity,url,first_seen_at,last_seen_at) VALUES(3,'url:'||?2,?2,10,20);
+		INSERT INTO discovery_origins VALUES(3,1,1,'guid:other',10,20)`, feeds.Digest("url:"+a.URL), a.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFeeds(ctx, s.DB); err == nil {
+		t.Fatal("приняты конфликтующие старый и новый ключи")
+	}
+}
+
+func TestReadGenericDiscoveryWrongArticleURL(t *testing.T) {
+	s := oldFeeds(t)
+	a, err := source.Resolve(genericPost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := store.ArticleIdentity(a)
+	_, err = s.Writer.ExecContext(t.Context(), `INSERT INTO articles(id,adapter,external_key,url,seq,origin,created_at,updated_at)
+		VALUES(?1,?2,?3,?4||'/',2,'manual',1,1);
+		INSERT INTO subscription_seen VALUES(3,?5);
+		INSERT INTO feed_keys VALUES(9,'id:other',?5);
+		INSERT INTO discoveries(discovery_id,identity,url,first_seen_at,last_seen_at,article_id) VALUES(14,?6,?4,10,20,?1);
+		INSERT INTO discovery_origins VALUES(14,3,9,'id:other',10,20)`, a.ArticleID(), a.Adapter, a.ExternalKey, a.URL, feeds.Digest(identity), identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFeeds(t.Context(), s.DB); err == nil {
+		t.Fatal("принята привязка к статье с другим URL")
 	}
 }
 

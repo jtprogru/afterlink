@@ -90,28 +90,29 @@ func (l *Library) DeferDownload(ctx context.Context, j Job, until int64, redirec
 	if until <= 0 || hops < 0 || hops > 3 || (redirect == "") != (hops == 0) {
 		return store.ErrInvalid
 	}
-	var target source.ArticleID
+	var target source.Address
 	if redirect != "" {
 		a, err := source.Resolve(redirect)
 		if err != nil || a.URL != redirect {
 			return store.ErrInvalid
 		}
-		target = a.ArticleID()
+		target = a
 	}
 	return l.write(ctx, func(tx pgx.Tx) error {
 		var id source.ArticleID
+		var original string
 		err := tx.QueryRow(ctx, `UPDATE public.jobs j SET next_at=$3,redirect_url=$4,redirect_hops=$5,token=NULL,lease_until=NULL
    FROM public.articles a WHERE j.article_id=a.id AND j.expected_snapshot_id IS NOT DISTINCT FROM a.current_snapshot_id
    AND j.operation_id=$1 AND j.token=$2 AND j.lease_until>clock_timestamp() AND j.html_origin='auto' AND NOT j.images_only
-   RETURNING j.article_id`, j.Operation, j.Token, until, redirect, hops).Scan(&id)
+   RETURNING j.article_id,a.url`, j.Operation, j.Token, until, redirect, hops).Scan(&id, &original)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return store.ErrLease
 		}
-		if err == nil && target != "" && target != id {
-			return store.ErrInvalid
-		}
 		if err != nil {
 			return err
+		}
+		if redirect != "" && (target.ArticleID() != id || target.IsGeneric() && target.URL != original) {
+			return store.ErrInvalid
 		}
 		if check != nil {
 			if err := recordPageFailure(ctx, tx, j, check); err != nil {

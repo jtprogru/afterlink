@@ -174,17 +174,25 @@ func safeURL(base *url.URL, raw string, image bool) string {
 }
 
 // Keep only the attributes consumed by the Markdown and reader renderers.
-func cleanBody(base *url.URL, body *html.Node) error {
+func cleanBody(base *url.URL, body *html.Node, generic bool) error {
 	prune(body, func(n *html.Node) bool { return n.Data == "meta" || n.Data == "footer" || n.Data == "link" })
 	body.Attr = nil
 	size := 0
 	for n := range body.Descendants() {
 		size += len(n.Data)
+		var image string
+		if n.Type == html.ElementNode && n.Data == "img" {
+			if generic {
+				image = genericImage(base, n)
+			} else {
+				image = safeURL(base, attr(n, "src"), true)
+			}
+		}
 		attrs := n.Attr[:0]
 		for _, a := range n.Attr {
 			switch {
-			case n.Data == "a" && a.Key == "href", n.Data == "img" && a.Key == "src":
-				a.Val = safeURL(base, a.Val, n.Data == "img")
+			case n.Data == "a" && a.Key == "href":
+				a.Val = safeURL(base, a.Val, false)
 				if a.Val == "" {
 					continue
 				}
@@ -196,6 +204,10 @@ func cleanBody(base *url.URL, body *html.Node) error {
 			}
 			size += len(a.Key) + len(a.Val)
 			attrs = append(attrs, a)
+		}
+		if image != "" {
+			attrs = append(attrs, html.Attribute{Key: "src", Val: image})
+			size += len("src") + len(image)
 		}
 		n.Attr = attrs
 		if size > maxHTML {

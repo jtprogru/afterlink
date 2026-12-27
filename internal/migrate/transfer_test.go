@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/archive"
+	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/httpclient"
 	"github.com/jtprogru/afterlink/internal/pgconfig"
 	"github.com/jtprogru/afterlink/internal/postgres"
@@ -220,8 +221,10 @@ func TestMigrationManualCheckpoint(t *testing.T) {
 	rehearsalCheck(t, err)
 	rehearsalCheck(t, s.FinishImages(ctx, images, warning, clock))
 	rehearsalCheck(t, s.EnqueueCard(ctx, id, "process", 0, j.SnapshotID, nil, ms))
+	genericDiscoveries(t, s)
 	rehearsalCheck(t, s.Close())
 	l := rehearse(t, dir)
+	t.Run("generic discoveries", func(t *testing.T) { checkGenericDiscoveries(t, l) })
 	if ok, err := worker.WorkOnce(ctx, l, &httpclient.Client{Transport: noPublisher{t}, Policy: httpclient.DefaultPolicy()}); err != nil || !ok {
 		t.Fatal("продолжение из ручного HTML", err)
 	}
@@ -231,6 +234,72 @@ func TestMigrationManualCheckpoint(t *testing.T) {
 	}
 	if !strings.Contains(migratedPage(t, l, "/processing"), warning) {
 		t.Fatal("потеряно предупреждение о дозагрузке")
+	}
+}
+
+type migratedFeeds struct{ t *testing.T }
+
+func (m migratedFeeds) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body, mime string
+	switch r.URL.String() {
+	case "https://rss.example/list":
+		mime = "application/rss+xml"
+		body = `<rss version="2.0"><channel><item><guid>2</guid><link>` + genericPost + `/</link></item><item><guid>1</guid><link>` + genericPost + `</link></item></channel></rss>`
+	case "https://atom.example/list":
+		mime = "application/atom+xml"
+		body = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="` + genericPost + `"/></entry><entry><link href="` + genericPost + `/"/></entry></feed>`
+	default:
+		m.t.Fatal("запрошена не лента")
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {mime}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func checkGenericDiscoveries(t *testing.T, l *postgres.Library) {
+	ctx := t.Context()
+	filter := store.InboxFilter{State: "all", Sort: "seen", Page: 1}
+	before, err := l.Inbox(ctx, filter)
+	rehearsalCheck(t, err)
+	if len(before.Items) != 2 || before.Items[0].Decision != "saved" || before.Items[0].ArticleID == "" ||
+		!before.Items[1].Supported || before.Items[1].Decision != "skipped" || before.Items[1].ArticleID != "" {
+		t.Fatal("старая находка недоступна для сохранения")
+	}
+	conn, _ := targetPair(t)
+	var key string
+	rehearsalCheck(t, conn.QueryRow(ctx, `SELECT identity FROM public.discoveries WHERE discovery_id=1`).Scan(&key))
+	if key != "url:"+genericPost {
+		t.Fatal("перенос или просмотр изменил прежний ключ")
+	}
+	rehearsalCheck(t, l.DecideDiscovery(ctx, 1, "skipped", "save", 60))
+	client := &httpclient.Client{Now: func() time.Time { return time.UnixMilli(100) }, Policy: httpclient.DefaultPolicy(), Transport: migratedFeeds{t}}
+	for _, id := range []int64{1, 2} {
+		rehearsalCheck(t, l.ControlFeed(ctx, id, 1, "enable", 90))
+		_, err := feeds.PollOne(ctx, l, client, id, 0)
+		rehearsalCheck(t, err)
+	}
+	after, err := l.Inbox(ctx, filter)
+	rehearsalCheck(t, err)
+	if len(after.Items) != 2 {
+		t.Fatal("повтор выпуска создал или потерял находку")
+	}
+	for i, raw := range []string{genericPost + "/", genericPost} {
+		a, err := source.Resolve(raw)
+		rehearsalCheck(t, err)
+		d := after.Items[i]
+		if d.ID != int64(2-i) || d.ArticleID != a.ArticleID() || d.Decision != "saved" || len(d.Feeds) != 2 || d.LastSeen != 100 {
+			t.Fatal("изменились привязка, решение или происхождения", d.ID)
+		}
+		for _, f := range d.Feeds {
+			if f.FirstSeen != map[int64]int64{1: 10, 2: 30}[f.ID] || f.LastSeen != 100 {
+				t.Fatal("потеряны даты наблюдений", f.ID)
+			}
+		}
+	}
+	var ok bool
+	rehearsalCheck(t, conn.QueryRow(ctx, `SELECT (SELECT count(*)=4 FROM public.feed_keys) AND (SELECT count(*)=4 FROM public.feed_seen)
+		AND (SELECT count(*)=2 FROM public.articles WHERE adapter='notes.example')
+		AND NOT EXISTS(SELECT FROM public.jobs j JOIN public.articles a ON a.id=j.article_id WHERE a.adapter='notes.example')`).Scan(&ok))
+	if !ok {
+		t.Fatal("дубли наблюдений, ключей, статей или лишние задания")
 	}
 }
 

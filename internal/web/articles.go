@@ -237,11 +237,7 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err = source.Extract(ctx, addr, raw); err != nil {
-		if isUI(r) {
-			uiHTMLFailure(w, raw, err)
-			return
-		}
-		s.problem(w, r, 422, "Выберите полный HTML этой статьи в кодировке UTF-8.")
+		s.browserHTMLFailure(w, r, raw, err)
 		return
 	}
 	if s.actions != nil {

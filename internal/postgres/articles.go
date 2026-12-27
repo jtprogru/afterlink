@@ -120,7 +120,7 @@ func existingArticle(ctx context.Context, tx pgx.Tx, a source.Address) (bool, er
 	if err != nil {
 		return false, err
 	}
-	if resolved, err := source.Resolve(existing.URL); err != nil || resolved != existing || found != id || existing.Adapter != a.Adapter || existing.ExternalKey != a.ExternalKey {
+	if resolved, err := source.Resolve(existing.URL); err != nil || resolved != existing || found != id || !a.SameArticle(existing) {
 		return false, store.ErrConflict
 	}
 	return true, nil
@@ -154,21 +154,42 @@ func (l *Library) addArticle(ctx context.Context, tx pgx.Tx, a source.Address, o
 			return store.ArticleAddition{}, err
 		}
 	}
-	identity := store.ArticleIdentity(a)
-	var raw, key string
-	var linked *string
-	err = tx.QueryRow(ctx, `SELECT identity,url,article_id FROM public.discoveries WHERE identity_digest=$1 OR article_id=$2`, feeds.Digest(identity), id).Scan(&key, &raw, &linked)
-	if err == nil {
-		addr, parseErr := source.Resolve(raw)
-		if parseErr != nil || key != identity || store.ArticleIdentity(addr) != key || linked != nil && *linked != string(id) {
-			return store.ArticleAddition{}, store.ErrConflict
-		}
-		if linked == nil {
-			_, err = tx.Exec(ctx, `UPDATE public.discoveries SET article_id=$1 WHERE identity_digest=$2`, id, feeds.Digest(identity))
-		}
-	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	discovery, linked, err := existingDiscovery(ctx, tx, store.ArticleIdentity(a), a, &id)
+	if err != nil {
 		return store.ArticleAddition{}, err
 	}
+	if discovery != 0 && !linked {
+		if _, err := tx.Exec(ctx, `UPDATE public.discoveries SET article_id=$1 WHERE discovery_id=$2`, id, discovery); err != nil {
+			return store.ArticleAddition{}, err
+		}
+	}
 	return store.ArticleAddition{ID: id, Inserted: !exists}, nil
+}
+
+// При двух строках сначала проверяем занятую связь: чужой article_id нельзя перепривязать.
+func existingDiscovery(ctx context.Context, tx pgx.Tx, identity string, a source.Address, article *source.ArticleID) (int64, bool, error) {
+	var id int64
+	var key, raw string
+	var linked *source.ArticleID
+	err := tx.QueryRow(ctx, `SELECT discovery_id,identity,url,article_id FROM public.discoveries
+		WHERE identity_digest=$1 OR article_id=$2 ORDER BY article_id NULLS LAST LIMIT 1`, feeds.Digest(identity), article).Scan(&id, &key, &raw, &linked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if key != identity || linked != nil && (article == nil || *linked != *article) {
+		return 0, false, store.ErrConflict
+	}
+	if a.IsGeneric() && raw != a.URL {
+		return 0, false, store.ErrConflict
+	}
+	if a.Adapter != "" && raw != a.URL {
+		addr, err := source.Resolve(raw)
+		if err != nil || store.ArticleIdentity(addr) != identity {
+			return 0, false, store.ErrConflict
+		}
+	}
+	return id, linked != nil, nil
 }

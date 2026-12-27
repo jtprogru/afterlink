@@ -49,6 +49,11 @@ func (f *fixture) check(err error) {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
+	return setupURL(t, original)
+}
+
+func setupURL(t *testing.T, raw string) *fixture {
+	t.Helper()
 	f := &fixture{T: t, ms: 100_000}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	f.check(err)
@@ -64,7 +69,7 @@ func setup(t *testing.T) *fixture {
 	})}
 	f.restart()
 	t.Cleanup(func() { f.check(f.Close()) })
-	a, err := source.Resolve(original)
+	a, err := source.Resolve(raw)
 	f.check(err)
 	f.id, _, err = f.AddArticle(f.Context(), a, f.ms)
 	f.check(err)
@@ -351,4 +356,41 @@ func TestRetryBeforeSpacing(t *testing.T) {
 	f.send = func(*http.Request) (*http.Response, error) { return reply(200, "text/html", page), nil }
 	f.once()
 	f.job(id, "succeeded", 2)
+}
+
+func TestGenericRetryAndRedirectAfterRestart(t *testing.T) {
+	f := setupURL(t, genericURL)
+	first := f.enqueue("process")
+	other, err := source.Resolve(strings.Replace(genericURL, "notes.example", "other.example", 1))
+	f.check(err)
+	_, _, err = f.AddArticle(t.Context(), other, f.ms)
+	f.check(err)
+	second, err := f.Enqueue(t.Context(), other.ArticleID(), "process", 0, 0, f.ms)
+	f.check(err)
+	f.send = func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == other.URL {
+			return reply(200, "text/html", genericHead+genericBody), nil
+		}
+		resp := reply(429, "", "")
+		resp.Header.Set("Retry-After", "60")
+		return resp, nil
+	}
+	f.once()
+	until := f.job(first, "retry_wait", 1)
+	if until != f.ms+60_000 || f.number(`SELECT until FROM http_limits WHERE key='notes.example'`) != until {
+		t.Fatal("потеряна пауза хоста")
+	}
+	f.once()
+	f.job(second, "succeeded", 1)
+	_, err = f.Writer.Exec(`UPDATE jobs SET redirect_url='https://notes.example/posts/storage',redirect_hops=1 WHERE id=?`, first)
+	f.check(err)
+	f.restart()
+	f.ms, f.send = until, nil
+	f.once()
+	f.job(first, "failed", 1)
+	card, err := f.Card(t.Context(), f.id)
+	f.check(err)
+	if card.Address.URL != genericURL || card.CheckError != "HTTP 429" || card.UnavailableSince != nil || len(f.calls) != 2 {
+		t.Fatal("подмена перехода изменила адрес или проверку оригинала")
+	}
 }

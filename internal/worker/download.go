@@ -71,7 +71,7 @@ func redirect(base source.Address, location string) (source.Address, error) {
 		return source.Address{}, httpclient.ErrUnsafe
 	}
 	next, err := source.Resolve(u.ResolveReference(ref).String())
-	if err != nil || next.Adapter != base.Adapter || next.ExternalKey != base.ExternalKey {
+	if err != nil || !next.SameArticle(base) {
 		return source.Address{}, httpclient.ErrUnsafe
 	}
 	_, err = httpclient.ValidateURL(next.URL)

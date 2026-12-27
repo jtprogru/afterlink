@@ -134,6 +134,7 @@ func TestFeedResume(t *testing.T) {
 	now += 300000
 	testPersonalIssue(t, l, ids[1], c, now)
 	testBlogSubscription(t, l, now)
+	testGenericHistory(t, l, now)
 }
 
 func testBlogSubscription(t *testing.T, l *Library, now int64) {

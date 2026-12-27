@@ -268,7 +268,7 @@ func (s *Store) FailDownload(ctx context.Context, j Job, reason string, unavaila
 func (s *Store) Wait(ctx context.Context, j Job, nextAt int64, redirectURL string, hops int, now func() time.Time) error {
 	if redirectURL != "" {
 		addr, err := source.Resolve(redirectURL)
-		if err != nil || addr.Adapter != j.Address.Adapter || addr.ExternalKey != j.Address.ExternalKey || hops < 1 || hops > 3 {
+		if err != nil || addr.ArticleID() != j.ArticleID || !addr.SameArticle(j.Address) || hops < 1 || hops > 3 {
 			return ErrInvalid
 		}
 		redirectURL = addr.URL

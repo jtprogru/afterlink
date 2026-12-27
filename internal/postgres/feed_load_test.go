@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -59,12 +60,12 @@ func TestFeedLoad(t *testing.T) {
 	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: id, State: "new", Sort: "seen", Page: 1})
 	missing := map[string]bool{link + "a": true, link + "b": true}
 	for _, d := range page.Items {
-		if !d.Supported {
+		if d.Supported {
 			delete(missing, d.URL)
 		}
 	}
 	if err != nil || len(page.Items) != 2 || len(missing) != 0 {
-		t.Fatal("ожидались две разные ссылки без адаптера с исходным query и без фрагмента")
+		t.Fatal("ожидались две разные общие ссылки с исходным query и без фрагмента")
 	}
 
 	const batch, rounds = 500, 5
@@ -153,13 +154,17 @@ func TestFeedLoad(t *testing.T) {
 	}
 	explain := feedLoadExplain(t, ctx, tx)
 	d := page.Items[0]
-	digest := feeds.Digest("url:" + d.URL)
+	a, err := source.Resolve(d.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := feeds.Digest(store.ArticleIdentity(a))
 	explain("сроки", "SELECT feed_id FROM public.feeds", len(ids), due)
 	explain("обратный поиск", "WITH origins AS (", 1, d.ID, digest)
 	explain("фильтр происхождений", "SELECT d.discovery_id,d.url", 21, id, 21, "")
 	explain("фильтр по отметке и подписке", "SELECT d.discovery_id,d.url", 1, id, 21, "dislike")
-	explain("дедупликация находки", "SELECT discovery_id,identity,article_id FROM public.discoveries", 1, digest)
-	explain("повтор наблюдения", "INSERT INTO public.feed_seen", 1, id, digest, due)
+	explain("дедупликация находки", "SELECT discovery_id,identity,url,article_id FROM public.discoveries", 1, digest, nil)
+	explain("повтор наблюдения", "INSERT INTO public.feed_seen AS s VALUES", 1, id, digest, due)
 	explain("повтор ключа", "WITH added_keys AS (", 1, id, digest, []string{feeds.Digest("link:" + digest)})
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal("не удалось откатить проверку планов")

@@ -113,8 +113,12 @@ func TestPollSubscription(t *testing.T) {
 		t.Fatal("неверный адрес, группа или условие при установке границы")
 	}
 	i := s.accepted
-	if i == nil || i.Read != 3 || len(i.Candidates) != 3 || i.Unsupported != 2 || i.Outside != 0 || i.ETag != "" {
+	if i == nil || i.Read != 3 || len(i.Candidates) != 3 || i.Unsupported != 1 || i.Outside != 0 || i.ETag != "" {
 		t.Fatal("не все ссылки переданы на запись или сохранён старый ETag")
+	}
+	candidate := i.Candidates[2]
+	if !candidate.Address.IsGeneric() || candidate.Identity != "article:other.example:url-v1:"+Digest("https://other.example/x") || candidate.Key != "link:"+Digest(candidate.Identity) {
+		t.Fatal("неверный ключ общего адреса", candidate)
 	}
 	a, b := i.Candidates[0], i.Candidates[1]
 	if a.Key != "guid:First" || a.Identity != "article:habr.com:42" || a.Digest != Digest(a.Identity) || len(a.Matches) != 0 || b.Identity != "url:https://rss.habr.com/root?ref=a%2Fb" || b.Key != "link:"+Digest(b.Identity) {

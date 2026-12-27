@@ -33,8 +33,8 @@ const (
 	atomURL    = "https://habr.com/en/atom"
 	blogsURL   = "https://news.example/path-marker/rss?user=query-marker"
 	mediumFeed = "https://medium.com/feed"
-	blog1      = "https://one.example/team/post"
-	blog2      = "https://two.example/team/post"
+	blog1      = "https://one.reddit.com/team/post"
+	blog2      = "https://two.reddit.com/team/post"
 	oldPhrase  = "свежесть показателей"
 )
 
@@ -175,8 +175,8 @@ func (f *installation) discover(a store.Snapshot) {
 	for _, s := range []struct{ name, host, prefix, feed string }{
 		{"Раздел 1", "habr.com", "/ru/", rssURL},
 		{"Раздел 2", "habr.com", "/en/", atomURL},
-		{"Блог 1", "one.example", "/team/", blogsURL},
-		{"Блог 2", "two.example", "/team/", blogsURL},
+		{"Блог 1", "one.reddit.com", "/team/", blogsURL},
+		{"Блог 2", "two.reddit.com", "/team/", blogsURL},
 		{"Другая площадка", "medium.com", "/", mediumFeed},
 		{"Выключена", "off.example", "/", "https://off.example/rss"},
 	} {
@@ -190,7 +190,7 @@ func (f *installation) discover(a store.Snapshot) {
 	for _, id := range []int{3, 4} {
 		f.subscription(id, "enable")
 	}
-	f.pending = []response{rss(blogsURL, "https://one.example/team/old", "https://two.example/team/old")}
+	f.pending = []response{rss(blogsURL, "https://one.reddit.com/team/old", "https://two.reddit.com/team/old")}
 	check(f.T, feeds.PollDue(ctx, f.Store, f.client, io.Discard))
 	f.consumed()
 	for _, id := range []int{1, 2, 5} {

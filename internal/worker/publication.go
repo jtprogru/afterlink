@@ -134,9 +134,8 @@ func processPublication(ctx context.Context, s DownloadStore, w store.Work, c *h
 	doc, err := source.Extract(ctx, addr, raw)
 	if err != nil {
 		if fromSite {
-			check = &store.PageCheck{Message: "Не удалось извлечь статью из HTML"}
-			if errors.Is(err, source.ErrPaywall) {
-				check.Message, check.Unavailable = source.ErrPaywall.Error(), true
+			check = &store.PageCheck{Message: err.Error(), Unavailable: errors.Is(err, source.ErrPaywall)}
+			if check.Unavailable {
 				return fail("unavailable", err)
 			}
 		}
@@ -219,7 +218,7 @@ func fetchPage(ctx context.Context, s DownloadStore, w *store.Work, c *httpclien
 }
 
 func downloadImages(ctx context.Context, s DownloadStore, j store.Publication, c *httpclient.Client, addr source.Address, doc *source.Document) (bool, error) {
-	urls, _, _, skipped := imageSources(doc, addr.Adapter)
+	urls, _, _, skipped := imageSources(doc, addr)
 	budget := int64(64 << 20)
 	var pending []string
 	for _, url := range urls {

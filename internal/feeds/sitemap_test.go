@@ -90,7 +90,7 @@ func TestSitemapScopeAndFailure(t *testing.T) {
 		t.Fatal("принята часть карты")
 	}
 	fresh, err := probe.accept(urlset(article, "https://news.example/team-two/x", "https://sub.news.example/team/x"))
-	if err != nil || !slices.Equal(fresh, []string{"url:" + article}) || len(probe.seen) != 2 {
+	if err != nil || !slices.Equal(fresh, []string{"article:news.example:url-v1:" + Digest(article)}) || len(probe.seen) != 2 {
 		t.Fatal(fresh, err)
 	}
 }

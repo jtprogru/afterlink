@@ -119,6 +119,32 @@ func TestClaimConcurrentEnqueueAndLease(t *testing.T) {
 	jobAssert(t, s, `SELECT heartbeat_at=200 FROM worker_status`)
 }
 
+func TestGenericRedirectWait(t *testing.T) {
+	s, _ := jobStore(t)
+	ctx := t.Context()
+	a, err := source.Resolve("https://notes.example/entry?utm_source=rss")
+	jobOK(t, err)
+	id, _, err := s.AddArticle(ctx, a, 1)
+	jobOK(t, err)
+	_, err = s.Enqueue(ctx, id, "process", 0, 0, 1)
+	jobOK(t, err)
+	j := jobClaim(t, s, 1, 1)
+	for _, raw := range []string{"https://notes.example/entry", a.URL + "&x=1"} {
+		if err := s.Wait(ctx, j, 100, raw, 1, jobNow(2)); !errors.Is(err, ErrInvalid) {
+			t.Fatal("изменился ключ", err)
+		}
+	}
+	j.Address.URL += "/"
+	if err := s.Wait(ctx, j, 100, a.URL, 1, jobNow(2)); !errors.Is(err, ErrInvalid) {
+		t.Fatal("подмена адреса задания", err)
+	}
+	j.Address, err = source.Resolve("https://notes.example/other")
+	jobOK(t, err)
+	if err := s.Wait(ctx, j, 100, j.Address.URL, 1, jobNow(2)); !errors.Is(err, ErrInvalid) {
+		t.Fatal("переход к другой статье", err)
+	}
+}
+
 func TestSingleJobRetryAndRedirect(t *testing.T) {
 	s, id := jobStore(t)
 	ctx := t.Context()

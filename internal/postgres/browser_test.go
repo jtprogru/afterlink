@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,7 +138,75 @@ func TestBrowserPublication(t *testing.T) {
 	if hashes, err := l.ImageHashes(ctx, updated.Current.HTML); err != nil || len(hashes) == 0 {
 		t.Fatal("потеря изображений", err)
 	}
+	testGenericBrowser(t, ctx, l, rebuild)
 	if _, err := l.WalkArchive(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testGenericBrowser(t *testing.T, ctx context.Context, l *Library, rebuild func(store.ArticleCard) store.ArticleCard) {
+	t.Helper()
+	a, err := source.Resolve("https://browser.example/posts/storage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.AddArticles(ctx, []source.Address{a}, fixtureTime); err != nil {
+		t.Fatal(err)
+	}
+	id := a.ArticleID()
+	const head = `<link rel="canonical" href="/posts/storage">`
+	raw := []byte(head + `<article><h1>Копия</h1><div itemprop="articleBody">` + strings.Repeat(`<p>`+strings.Repeat("Абзац статьи. ", 10)+`</p>`, 2) + `</div></article>`)
+	if _, err := l.SaveBrowserHTML(ctx, id, 0, []byte(`<link rel="canonical" href="/other">`)); !errors.Is(err, source.ErrMismatchedID) {
+		t.Fatal("принят чужой HTML", err)
+	}
+	v, err := l.SaveBrowserHTML(ctx, id, 0, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := l.StartDownload(ctx, id, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &httpclient.Client{Policy: httpclient.DefaultPolicy(), Now: func() time.Time { return time.UnixMilli(fixtureTime) }, Transport: sliceTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != a.URL {
+			t.Fatal("чужой запрос")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(head + `<main>Включите JavaScript</main>`))}, nil
+	})}
+	if _, err := worker.Download(ctx, l, j, c); !errors.Is(err, source.ErrNoContent) {
+		t.Fatal("обновление", err)
+	}
+	card, err := l.Card(ctx, id)
+	if err != nil || !card.ManualPair || card.Current.ID != v || card.UnavailableSince != nil || card.CheckError != source.ErrNoContent.Error() {
+		t.Fatal("потеряны копия или причина отказа", card.CheckError, err)
+	}
+	before := card.CheckError
+	card = rebuild(card)
+	if !card.ManualPair || card.CheckError != before {
+		t.Fatal("пересборка изменила проверку сайта")
+	}
+
+	j, err = l.StartDownload(ctx, id, card.Current.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixtureTime + 60_000
+	if until, err := l.PageGate(j, 1).Reserve(ctx, []string{a.Adapter}, func() int64 { return now }, 100); err != nil || until != 0 {
+		t.Fatal(until, err)
+	}
+	if _, err := l.conn.Exec(ctx, `UPDATE public.articles SET url=url||'/' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.DeferDownload(ctx, j, now+100, a.URL, 1, nil); !errors.Is(err, store.ErrInvalid) {
+		t.Fatal("сохранён переход при подмене адреса", cancelled, err)
+	}
+	if _, _, err := l.DownloadSource(ctx, j); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("подмена адреса статьи", err)
+	}
+	if _, err := l.conn.Exec(ctx, `UPDATE public.articles SET url=$2 WHERE id=$1`, id, a.URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.FailDownload(ctx, j, "http", nil); err != nil {
 		t.Fatal(err)
 	}
 }

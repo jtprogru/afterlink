@@ -37,7 +37,7 @@ try {
     expect((await page.request.post('/inbox/1/save')).status()).toBe(403);
     await nav.getByRole('link', { name: 'Найдено' }).click();
     await expect(page.locator('article')).toHaveCount(1);
-    await expect(page.locator('article')).toContainText('other.example/public');
+    await expect(page.locator('article')).toContainText('https://other.example/');
     await check();
     const matching = page.locator('#subscription option').filter({ hasText: 'Издания, технологии' });
     await expect(matching).toHaveCount(3);

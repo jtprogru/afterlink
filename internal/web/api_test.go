@@ -62,6 +62,64 @@ func TestAddArticlesAPI(t *testing.T) {
 	}
 }
 
+func TestArticlesAPIAllowGeneric(t *testing.T) {
+	const generic = "https://notes.example/posts/storage"
+	const special = "https://habr.com/ru/articles/42/"
+	const unsupported = "https://habr.com/ru/hubs/"
+	for _, kind := range []string{"application/json", "text/uri-list"} {
+		t.Run(kind, func(t *testing.T) {
+			s, db := coreServer(t)
+			post := func(allow bool, status int, urls ...string) articleReport {
+				t.Helper()
+				body := strings.Join(urls, "\n")
+				if kind == "application/json" {
+					data, err := json.Marshal(urls)
+					if err != nil {
+						t.Fatal(err)
+					}
+					body = string(data)
+				}
+				r := articleRequest(kind, body)
+				if allow {
+					r.Header.Set("Afterlink-Allow-Generic", "1")
+				}
+				w := coreResponse(t, s, r, status)
+				var report articleReport
+				if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || len(report.Results) != len(urls) {
+					t.Fatal(err, report)
+				}
+				return report
+			}
+			if _, err := db.Writer.Exec(`INSERT INTO discoveries(identity,url,first_seen_at,last_seen_at) VALUES('url:'||?1,?1,1,1)`, generic); err != nil {
+				t.Fatal(err)
+			}
+			if got := post(false, 200, generic, special, unsupported); got.Added != 1 || got.Invalid != 2 || got.Results[0] != (articleResult{1, "invalid", ""}) || got.Results[1].Status != "added" {
+				t.Fatal(got)
+			}
+			var untouched bool
+			if err := db.DB.QueryRow(`SELECT identity='url:'||url AND article_id IS NULL FROM discoveries`).Scan(&untouched); err != nil || !untouched {
+				t.Fatal("без разрешения изменилась находка", err)
+			}
+			api := feedAPI(t, s)
+			api("/inbox/1/save", "decision=new", 200)
+			if got := post(false, 422, generic); got.Invalid != 1 || got.Results[0].ID != "" {
+				t.Fatal(got)
+			}
+			got := post(true, 200, generic+"#backup", generic+"/", special, unsupported)
+			if got.Added != 1 || got.Existing != 2 || got.Invalid != 1 || got.Results[0].Status != "existing" || got.Results[1].Status != "added" || got.Results[3].Status != "invalid" {
+				t.Fatal(got)
+			}
+			if body := api("/articles", "url="+generic, 200); !strings.Contains(body, `/articles/`+string(got.Results[0].ID)) || !strings.Contains(body, "Уже в библиотеке") {
+				t.Fatal(body)
+			}
+			var saved bool
+			if err := db.DB.QueryRow(`SELECT article_id=? AND (SELECT count(*) FROM articles)=3 AND NOT EXISTS(SELECT 1 FROM jobs) FROM discoveries`, got.Results[0].ID).Scan(&saved); err != nil || !saved {
+				t.Fatal("потеряна связь, дубль или задание", err)
+			}
+		})
+	}
+}
+
 func TestArticlesAPIJSONLimit(t *testing.T) {
 	s, _ := coreServer(t)
 	const url = `"https://habr.com/ru/articles/42/"`
@@ -91,6 +149,13 @@ func TestArticlesAPIBoundary(t *testing.T) {
 		{"form", func(r *http.Request) { r.Header.Set("Content-Type", "application/x-www-form-urlencoded") }, 415},
 		{"plain", func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, 415},
 		{"duplicate type", func(r *http.Request) { r.Header.Add("Content-Type", "text/plain") }, 415},
+		{"empty generic", func(r *http.Request) { r.Header.Set("Afterlink-Allow-Generic", "") }, 400},
+		{"wrong generic", func(r *http.Request) { r.Header.Set("Afterlink-Allow-Generic", "true") }, 400},
+		{"combined generic", func(r *http.Request) { r.Header.Set("Afterlink-Allow-Generic", "1, 1") }, 400},
+		{"duplicate generic", func(r *http.Request) {
+			r.Header.Add("Afterlink-Allow-Generic", "1")
+			r.Header.Add("afterlink-allow-generic", "1")
+		}, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := articleRequest("application/json", one)

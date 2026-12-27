@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
-	"unicode/utf8"
 
 	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/article"
@@ -15,7 +13,7 @@ import (
 	"golang.org/x/net/html"
 )
 
-func imageSources(doc *source.Document, adapter string) (urls []string, found, duplicates, skipped int) {
+func imageSources(doc *source.Document, addr source.Address) (urls []string, found, duplicates, skipped int) {
 	var withSource int
 	for n := range doc.Body.Descendants() {
 		if n.Type != html.ElementNode || n.Data != "img" || n.Namespace != "" {
@@ -31,13 +29,11 @@ func imageSources(doc *source.Document, adapter string) (urls []string, found, d
 	}
 	all := article.Images(doc.Body)
 	duplicates = withSource - len(all)
-	hosts := source.ImageHosts(adapter)
 	for _, raw := range all {
 		if len(urls) == 100 {
 			break
 		}
-		u, err := httpclient.ValidateURL(raw)
-		if err == nil && utf8.RuneCountInString(raw) <= 4096 && slices.Contains(hosts, u.Host) {
+		if _, err := httpclient.ValidateImageURL(addr, raw); err == nil {
 			urls = append(urls, raw)
 		}
 	}
@@ -48,7 +44,7 @@ func (t *task) images(ctx context.Context, doc *source.Document, stage string) (
 	if err := t.stage(ctx, stage); err != nil {
 		return "", err
 	}
-	urls, found, duplicates, skipped := imageSources(doc, t.j.Address.Adapter)
+	urls, found, duplicates, skipped := imageSources(doc, t.j.Address)
 	if found == 0 {
 		return "", nil
 	}

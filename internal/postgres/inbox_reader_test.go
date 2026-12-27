@@ -145,7 +145,7 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 	}
 	start := len(discoveries)
 	for i := range 21 {
-		raw := fmt.Sprintf("https://reader.example/news/%d", i)
+		raw := fmt.Sprintf("https://habr.com/ru/hubs/%d/", i)
 		add("url:"+raw, raw, "Без адаптера", "new", nil, nil, unnamed)
 	}
 	f = store.InboxFilter{Query: "БЕЗ", State: "new", Sort: "seen", SubscriptionID: unnamed, Page: 1}
@@ -153,6 +153,9 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 		t.Fatal("первая страница", p)
 	}
 	oldest := discoveries[start]
+	if err := l.DecideDiscovery(ctx, oldest, "new", "save", fixtureTime); !errors.Is(err, store.ErrInvalid) {
+		t.Fatal("сохранение без адаптера", err)
+	}
 	if err := l.SetReaction(ctx, oldest, "none", "dislike"); err != nil {
 		t.Fatal(err)
 	}

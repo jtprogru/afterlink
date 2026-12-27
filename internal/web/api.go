@@ -87,6 +87,12 @@ func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "Параметры запроса не поддерживаются")
 		return
 	}
+	values := r.Header.Values("Afterlink-Allow-Generic")
+	allowGeneric := len(values) == 1 && values[0] == "1"
+	if len(values) != 0 && !allowGeneric {
+		apiError(w, 400, "Укажите Afterlink-Allow-Generic: 1 один раз или не передавайте заголовок")
+		return
+	}
 	// Neither type can be sent by a cross-origin HTML form. Never sniff the body.
 	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || len(r.Header.Values("Content-Type")) != 1 || (kind != "application/json" && kind != "text/uri-list") ||
@@ -119,7 +125,7 @@ func (s *Server) addArticlesAPI(w http.ResponseWriter, r *http.Request) {
 	for i, input := range inputs {
 		report.Results[i].Position = input.position
 		addr, err := source.Resolve(input.url)
-		if err != nil {
+		if err != nil || !allowGeneric && addr.IsGeneric() {
 			report.Results[i].Status = "invalid"
 			report.Invalid++
 			continue

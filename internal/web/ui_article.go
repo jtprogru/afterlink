@@ -126,7 +126,7 @@ func (s *Server) uiArticle(r *http.Request, name string, data any) (any, error) 
 	}, nil
 }
 
-func uiHTMLFailure(w http.ResponseWriter, raw []byte, err error) {
+func (s *Server) browserHTMLFailure(w http.ResponseWriter, r *http.Request, raw []byte, err error) {
 	var code, message string
 	switch {
 	case errors.Is(err, source.ErrHTML):
@@ -143,14 +143,22 @@ func uiHTMLFailure(w http.ResponseWriter, raw []byte, err error) {
 	case errors.Is(err, source.ErrMismatchedID), errors.Is(err, source.ErrToptalID):
 		code, message = "html_mismatch", "Адрес или ID в HTML не совпадает с этой статьёй. Проверьте выбранный файл."
 	case errors.Is(err, source.ErrUnverifiedID):
-		code, message = "html_unverified", "В HTML не удалось подтвердить ID статьи. Сохраните страницу целиком."
-	case errors.Is(err, source.ErrNoContent), errors.Is(err, source.ErrEmptyBody):
+		code, message = "html_unverified", "В HTML не удалось подтвердить адрес или ID статьи. Сохраните страницу целиком."
+	case errors.Is(err, source.ErrEmptyBody):
+		code, message = "html_empty", "Текст статьи пуст. Сохраните страницу после полной загрузки."
+	case errors.Is(err, source.ErrAmbiguousArticle):
+		code, message = "html_empty", "В HTML несколько статей. Не удалось однозначно определить основной текст статьи."
+	case errors.Is(err, source.ErrNoContent):
 		code, message = "html_empty", "Не найден заголовок или текст статьи. Сохраните страницу после полной загрузки."
 	case errors.Is(err, source.ErrPaywall):
 		code, message = "html_restricted", "Доступ ограничен. Выберите доступную вам полную версию статьи."
 	default:
-		uiError(w, 500, "internal", "Не удалось проверить файл.")
+		s.problem(w, r, 500, "Не удалось проверить файл.")
 		return
 	}
-	uiError(w, 422, code, message)
+	if isUI(r) {
+		uiError(w, 422, code, message)
+		return
+	}
+	s.problem(w, r, 422, message)
 }

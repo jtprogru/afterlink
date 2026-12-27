@@ -97,24 +97,38 @@ func extractBlog(p page, tag string, match func(*html.Node) bool) (Document, err
 			return Document{}, nil
 		}
 	}
-	m := Metadata{Title: text(title), Author: meta(p.root, "author"), PublishedAt: published(p.root, root), ModifiedAt: timestamp(meta(p.root, "article:modified_time"))}
-	if m.Author == "" && meta(p.root, "twitter:label1") == "Written by" {
-		m.Author = meta(p.root, "twitter:data1")
-	}
-	prune(body, func(n *html.Node) bool {
-		return n.Data == "header" || n.Data == "footer" || class(n, "related-posts") || class(n, "comments") ||
-			attr(n, "id") == "ad-lead-magnet" || class(n, "wp-block-rkv-banner") || class(n, "jp-relatedposts")
-	})
-	if !hasBlogProse(body) {
+	m := blogMetadata(p, root, title)
+	if !prepareBlogBody(body, false) {
 		return Document{}, nil
 	}
 	return Document{Meta: m, Body: body}, nil
 }
 
+func blogMetadata(p page, root, title *html.Node) Metadata {
+	m := Metadata{Title: text(title), Author: meta(p.root, "author"), PublishedAt: published(p.root, root), ModifiedAt: timestamp(meta(p.root, "article:modified_time"))}
+	if m.Author == "" && meta(p.root, "twitter:label1") == "Written by" {
+		m.Author = meta(p.root, "twitter:data1")
+	}
+	return m
+}
+
+func prepareBlogBody(body *html.Node, directOnly bool) bool {
+	prune(body, func(n *html.Node) bool {
+		return n.Data == "header" || n.Data == "footer" || class(n, "related-posts") || class(n, "comments") ||
+			attr(n, "id") == "ad-lead-magnet" || class(n, "wp-block-rkv-banner") || class(n, "jp-relatedposts")
+	})
+	return hasBlogProse(body, directOnly)
+}
+
 // Отсев коротких анонсов, не доказательство полноты: два абзаца по 80 букв вне ссылок.
-func hasBlogProse(body *html.Node) bool {
+func hasBlogProse(body *html.Node, directOnly bool) bool {
+	nodes := body.Descendants()
+	if directOnly {
+		// Без явного блока текста не собираем абзацы из вложенных карточек.
+		nodes = body.ChildNodes()
+	}
 	paragraphs := 0
-	for p := range body.Descendants() {
+	for p := range nodes {
 		if p.Type != html.ElementNode || p.Data != "p" {
 			continue
 		}

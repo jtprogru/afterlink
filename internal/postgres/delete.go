@@ -84,10 +84,11 @@ func (l *Library) DeleteArticle(ctx context.Context, id source.ArticleID, seq, e
 		if !ok {
 			return store.ErrConflict
 		}
-		if _, _, err := articleTarget(ctx, tx, id); err != nil {
+		card, _, err := articleTarget(ctx, tx, id)
+		if err != nil {
 			return err
 		}
-		if err := checkDiscoveryOwner(ctx, tx, id); err != nil {
+		if _, _, err := existingDiscovery(ctx, tx, store.ArticleIdentity(card.Address), card.Address, &id); err != nil {
 			return err
 		}
 		var keys []string
@@ -134,22 +135,6 @@ func (l *Library) DeleteArticle(ctx context.Context, id source.ArticleID, seq, e
 		return err
 	}
 	return l.cleanupArticle(ctx, seq)
-}
-
-func checkDiscoveryOwner(ctx context.Context, tx pgx.Tx, id source.ArticleID) error {
-	var identity, raw string
-	err := tx.QueryRow(ctx, `SELECT identity,url FROM public.discoveries WHERE article_id=$1`, id).Scan(&identity, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	a, err := source.Resolve(raw)
-	if err != nil || a.ArticleID() != id || store.ArticleIdentity(a) != identity {
-		return store.ErrConflict
-	}
-	return nil
 }
 
 // Повторяем только зафиксированные удаления, никогда не удаляем по префиксу.

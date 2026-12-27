@@ -258,6 +258,65 @@ func TestGetReservation(t *testing.T) {
 	}
 }
 
+func TestGenericRequestBoundary(t *testing.T) {
+	calls := 0
+	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.String() == "https://notes.example/feed" {
+			resp := response(429, "text/html", "")
+			resp.Header.Set("Retry-After", "60")
+			return resp, nil
+		}
+		return response(200, "text/html", "OK"), nil
+	})
+	get := func(req Request, want error) Response {
+		t.Helper()
+		r, err := c.Get(t.Context(), req)
+		if !errors.Is(err, want) || want != nil && r.Sent {
+			t.Fatalf("%s: %v, sent=%t", req.Kind, err, r.Sent)
+		}
+		return r
+	}
+	req := testRequest("html")
+	req.URL = "https://notes.example/post?x=1&x=2"
+	var err error
+	req.Address, err = source.Resolve(req.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := req
+	forged.Address.URL += "&other=1"
+	get(forged, ErrUnsafe)
+	image := req
+	image.Kind = "img"
+	for _, image.URL = range []string{"http://cdn.example/a.png", "https://127.0.0.1/a.png", "https://cdn.example/a.png?token=private", "https://host.local/a.png"} {
+		get(image, ErrUnsafe)
+	}
+	image.URL = "https://cdn.example/a.png"
+	image.Address = forged.Address
+	get(image, ErrUnsafe)
+	image.Address = req.Address
+	feed := testRequest("feed")
+	feed.URL, feed.Groups = "https://notes.example/feed", []string{"notes.example"}
+	if r := get(feed, nil); r.Status != 429 {
+		t.Fatal(r)
+	}
+	if r := get(image, nil); r.Sent || r.Until != 160000 {
+		t.Fatal("картинка обошла паузу издателя", r)
+	}
+	if r := get(req, nil); r.Sent || r.Until != 160000 {
+		t.Fatal(r)
+	}
+	req.URL = "https://not-habr.com/ru/articles/1/"
+	req.Address, err = source.Resolve(req.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := get(req, nil); r.Status != 200 || calls != 2 {
+		t.Fatal(r, calls)
+	}
+}
+
 func TestFeedBoundary(t *testing.T) {
 	c := testClient(t, func(*http.Request) (*http.Response, error) { t.Fatal("unexpected GET"); return nil, nil })
 	for kind, u := range map[string]string{"html": "https://habr.com/ru/articles/2/", "img": "https://evil.example/x", "feed": "https://secret@news.example/"} {

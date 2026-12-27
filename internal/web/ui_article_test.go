@@ -380,3 +380,90 @@ func TestUIArticleLongHistory(t *testing.T) {
 		t.Fatal("неверная страница истории")
 	}
 }
+
+func TestGenericBrowserHTMLAndCard(t *testing.T) {
+	s, db := coreServer(t)
+	ctx := t.Context()
+	tr := &sourceTransport{}
+	s.client.Transport = tr
+	a, err := source.Resolve("https://notes.example/posts/storage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := db.AddArticle(ctx, a, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/articles/" + string(id)
+	call := articleSession(t, s)
+	cookie, token, _ := coreSession(t, s)
+	const head = `<link rel="canonical" href="/posts/storage">`
+	const login = `<form><input type="password">PRIVATE</form>`
+	post := `<article><h1>PRIVATE</h1><div itemprop="articleBody">` + strings.Repeat(`<p>`+strings.Repeat("Абзац статьи. ", 10)+`</p>`, 2) + `</div></article>`
+	for _, tc := range []struct{ raw, code string }{
+		{head + post + post, "html_empty"},
+		{login, "html_unverified"},
+		{head + `<meta property="og:url" content="/other?id=PRIVATE">` + login, "html_mismatch"},
+		{head + `<main>Включите JavaScript PRIVATE</main>`, "html_empty"},
+		{head + login, "html_restricted"},
+	} {
+		r := cardUploadForm(t, articleAPI+path, cookie, tc.raw, url.Values{"snapshot_id": {"0"}})
+		w := call(r, 422)
+		var resp struct {
+			Error struct{ Code, Message string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.Code != tc.code || resp.Error.Message == "" || strings.Contains(w.Body.String(), "PRIVATE") {
+			t.Fatal(tc.code, w.Body, err)
+		}
+		if tc.raw == head+post+post && !strings.Contains(resp.Error.Message, "однозначно") {
+			t.Error("не объяснён отказ при нескольких статьях", resp.Error.Message)
+		}
+		body := coreResponse(t, s, cardUpload(t, path, cookie, token, tc.raw, ""), 422).Body.String()
+		if !strings.Contains(body, resp.Error.Message) || strings.Contains(body, "PRIVATE") {
+			t.Errorf("форма не объясняет отказ %s", tc.code)
+		}
+	}
+	var n int
+	if err := db.DB.QueryRow(`SELECT (SELECT count(*) FROM jobs)+(SELECT count(*) FROM artifacts)`).Scan(&n); err != nil || n != 0 {
+		t.Fatal("запись до проверки HTML", n, err)
+	}
+	raw := head + `<article><h1>Проверка</h1><div itemprop="articleBody">` + strings.Repeat(`<p>`+strings.Repeat("Абзац статьи. ", 10)+`</p>`, 2) + `<p>Конец статьи</p><img src="https://habrastorage.org/test.png"><script>PRIVATE</script></div></article>`
+	coreResponse(t, s, cardUpload(t, path, cookie, token, raw, ""), 303)
+	if _, err := worker.New(db, s.client).Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	card, err := db.Card(ctx, id)
+	if err != nil || !card.ManualPair || card.CheckedAt != nil {
+		t.Fatal("неверное происхождение копии", err)
+	}
+	coreResponse(t, s, cardPost(path, cookie, token, "refresh", ""), 303)
+	j, err := db.Claim(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := source.ErrMismatchedID.Error()
+	if err := db.FailDownload(ctx, j, reason, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"", articleAPI} {
+		get := func(suffix string) string {
+			r := coreRequest("GET", prefix+path+suffix, nil)
+			if prefix == "" {
+				return coreResponse(t, s, r, 200).Body.String()
+			}
+			return call(r, 200).Body.String()
+		}
+		if body := get(""); !strings.Contains(body, reason) || !strings.Contains(body, a.URL) {
+			t.Error("в карточке нет причины или оригинала", prefix)
+		}
+		if body := get("/read"); !strings.Contains(body, "Конец статьи") || strings.Contains(body, "PRIVATE") || strings.Contains(body, "habrastorage.org") {
+			t.Error("неверная копия", prefix)
+		}
+		if get("/files/html") != raw || !strings.Contains(get("/files/md"), "Конец статьи") {
+			t.Error("потеряны файлы", prefix)
+		}
+	}
+	if tr.calls != 0 {
+		t.Fatal("запрос сети при загрузке из файла или чтении")
+	}
+}

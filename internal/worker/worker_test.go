@@ -365,3 +365,54 @@ func TestPublicationSearch(t *testing.T) {
 		t.Fatal("повтор не заменил текст в индексе")
 	}
 }
+
+func TestGenericProcessRefreshAndRebuild(t *testing.T) {
+	f := setupURL(t, genericURL)
+	_, err := search.Rebuild(t.Context(), f.Store)
+	f.check(err)
+	raw := genericHead + strings.Replace(genericBody, "</div>", `<img src="/diagram.png"><img src="https://cdn.example/a.png"><img src="/diagram.png"></div>`, 1)
+	f.send = func(r *http.Request) (*http.Response, error) {
+		f.ms += 7000
+		if r.URL.String() == "https://notes.example/diagram.png" || r.URL.String() == "https://cdn.example/a.png" {
+			return reply(200, "image/png", png), nil
+		}
+		if r.URL.String() != genericURL {
+			t.Fatal("лишний GET", r.URL)
+		}
+		return reply(200, "text/html", raw), nil
+	}
+	id := f.enqueue("process")
+	f.once()
+	f.job(id, "succeeded", 1)
+	first := f.current()
+	md, err := archive.ReadVerified(t.Context(), f.dir, first.MD)
+	f.check(err)
+	if first.HTML.HTMLOrigin != "auto" || !strings.Contains(string(md), "Архив проверен") || len(f.calls) != 3 || f.number(`SELECT count(*) FROM images`) != 2 || f.number(`SELECT count(*) FROM jobs WHERE warning IS NOT NULL`) != 0 {
+		t.Fatal("нет полной копии с двумя иллюстрациями")
+	}
+	f.ms += 60_000
+	raw = genericHead + `<article class="teaser"><h1>Анонс</h1></article>`
+	id = f.enqueue("refresh")
+	f.once()
+	f.job(id, "failed", 1)
+	f.restart()
+	card, err := f.Card(t.Context(), f.id)
+	f.check(err)
+	if card.Address.URL != genericURL || card.CheckError != source.ErrNoContent.Error() || card.UnavailableSince != nil || card.Current.ID != first.ID || len(f.calls) != 4 {
+		t.Fatal("анонс изменил копию или доступность оригинала", card.CheckError)
+	}
+	hits, err := search.Find(t.Context(), f.Store, url.Values{"q": {"Архив проверен"}})
+	f.check(err)
+	if len(hits.Hits) != 1 || hits.Hits[0].SnapshotID != first.ID {
+		t.Fatal("не найден конец статьи")
+	}
+	f.send = nil
+	id = f.enqueue("rebuild")
+	f.once()
+	f.job(id, "succeeded", 0)
+	card, err = f.Card(t.Context(), f.id)
+	f.check(err)
+	if card.Current.HTML != first.HTML || card.Current.MD.SHA256 != first.MD.SHA256 || card.CheckError != source.ErrNoContent.Error() {
+		t.Fatal("пересборка изменила текст или проверку оригинала")
+	}
+}

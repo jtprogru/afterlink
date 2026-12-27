@@ -7,10 +7,10 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
@@ -83,14 +83,17 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 	switch r.Kind {
 	case "html":
 		addr, err := source.Resolve(raw)
-		if err != nil || addr.Adapter != r.Address.Adapter || addr.ExternalKey != r.Address.ExternalKey {
+		if err != nil || !addr.SameArticle(r.Address) {
 			return nil, nil, ErrUnsafe
 		}
 		raw = addr.URL
 	case "img":
-		if utf8.RuneCountInString(raw) > 4096 {
-			return nil, nil, ErrUnsafe
+		if r.Address.IsGeneric() {
+			if a, err := source.Resolve(r.Address.URL); err != nil || a != r.Address {
+				return nil, nil, ErrUnsafe
+			}
 		}
+		validate = func(raw string) (*url.URL, error) { return ValidateImageURL(r.Address, raw) }
 	case "feed":
 		groups = r.Groups
 		validate = ValidateFeedURL
@@ -107,9 +110,6 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if r.Kind == "img" && !slices.Contains(source.ImageHosts(r.Address.Adapter), u.Host) {
-		return nil, nil, ErrUnsafe
-	}
 	if r.Kind == "feed" || r.Kind == "blog" {
 		delivery := u.Host
 		for _, domain := range source.Domains() {
@@ -122,7 +122,7 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 			return nil, nil, ErrUnsafe
 		}
 		for _, key := range groups {
-			if !publicName(key) {
+			if !source.PublicHost(key) {
 				return nil, nil, ErrUnsafe
 			}
 		}

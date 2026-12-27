@@ -37,6 +37,8 @@ func TestArticleID(t *testing.T) {
 }
 
 func TestResolve(t *testing.T) {
+	checkGenericHost(t, "https://habr.com.evil/ru/articles/1/")
+	checkGenericHost(t, "https://not-habr.com/ru/articles/1/")
 	for raw, key := range map[string]string{
 		"https://habr.com/en/articles/9223372036854775807":       "9223372036854775807",
 		"https://xakep.ru/2024/02/29/Сеть-1/":                    "2024/02/29/сеть-1",
@@ -52,7 +54,7 @@ func TestResolve(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
-		"", "http://habr.com/ru/articles/1/", "https://user@habr.com/ru/articles/1/", "https://@habr.com/ru/articles/1/", "https://habr.com:443/ru/articles/1/", "https://habr.com:/ru/articles/1/", "https://habr.com.evil/ru/articles/1/",
+		"", "http://habr.com/ru/articles/1/", "https://user@habr.com/ru/articles/1/", "https://@habr.com/ru/articles/1/", "https://habr.com:443/ru/articles/1/", "https://habr.com:/ru/articles/1/",
 		"https://habr.com/ru/articles/0/", "https://habr.com/ru/articles/9223372036854775808/", "https://habr.com/ru/articles/١/", "https://habr.com/ru/companies/../articles/1/", "https://habr.com/ru/articles%2F42/",
 		habrURL + "/", habrURL + "\n", habrURL + "?x=\\", habrURL + "#\t", habrURL + "?x=%ff", habrURL + "?x=%", habrURL + "#%00", habrURL + "#a b", habrURL + "?" + strings.Repeat("a", 8192-len(habrURL)),
 		"https://xakep.ru/2023/02/29/story/", "https://xakep.ru/0000/01/01/story", "https://xakep.ru/2026/01/01/" + strings.Repeat("я", 2000),
@@ -65,6 +67,7 @@ func TestResolve(t *testing.T) {
 }
 
 func TestResolveToptal(t *testing.T) {
+	checkGenericHost(t, "https://www.toptal.com.example.org/developers/ai/example-post")
 	const base = "https://www.toptal.com/developers/"
 	const path = "android/example-post"
 	want := Address{Adapter: "www.toptal.com", ExternalKey: "developers/" + path, URL: base + path}
@@ -73,7 +76,7 @@ func TestResolveToptal(t *testing.T) {
 			t.Errorf("адрес статьи: %+v, %v", got, err)
 		}
 	}
-	for _, raw := range []string{base + "blog", base + "blog.rss", base + "blog/back-end", base + "resume/someone", base + "android", base + "android/interview-questions", base + "android/hiring-guide", base + path + "/more", base + "android/../post", base + "android/a%2Fb", base + "java/x.html", base + "java/" + strings.Repeat("a", 3000), "https://www.toptal.com/designers/ui/example-post", "https://www.toptal.com.example.org/developers/ai/example-post"} {
+	for _, raw := range []string{base + "blog", base + "blog.rss", base + "blog/back-end", base + "resume/someone", base + "android", base + "android/interview-questions", base + "android/hiring-guide", base + path + "/more", base + "android/../post", base + "android/a%2Fb", base + "java/x.html", base + "java/" + strings.Repeat("a", 3000), "https://www.toptal.com/designers/ui/example-post"} {
 		if _, err := Resolve(raw); err == nil {
 			t.Errorf("не статья: %s", raw)
 		}

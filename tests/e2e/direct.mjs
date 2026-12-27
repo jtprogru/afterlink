@@ -291,7 +291,7 @@ try {
     await expect(confirmed).toHaveCount(0);
     if (index === 1) {
       await page.goto('/inbox');
-      await expect(discovery).toContainText('Этот сайт пока не поддерживается');
+      await expect(discovery).toContainText('Эта ссылка не поддерживается');
       await expect(button(discovery, 'В библиотеку')).toHaveCount(0);
       await submit(button(discovery,'Нравится'));
       await expect(button(discovery,'Нравится')).toHaveAttribute('aria-pressed', 'true');

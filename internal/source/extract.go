@@ -3,18 +3,21 @@ package source
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 var (
-	ErrUnverifiedID = errors.New("ID статьи не подтверждён в HTML")
-	ErrMismatchedID = errors.New("адрес или ID статьи не совпадает с HTML")
-	ErrNoContent    = errors.New("не найден заголовок или текст статьи")
-	ErrEmptyBody    = errors.New("пустой текст статьи")
+	ErrUnverifiedID     = errors.New("не удалось подтвердить адрес или ID статьи в HTML")
+	ErrMismatchedID     = errors.New("адрес или ID статьи не совпадает с HTML")
+	ErrNoContent        = errors.New("не найден заголовок или текст статьи")
+	ErrAmbiguousArticle = fmt.Errorf("%w: не удалось однозначно определить основной текст статьи", ErrNoContent)
+	ErrEmptyBody        = errors.New("пустой текст статьи")
 )
 
 type page struct {
@@ -29,12 +32,17 @@ func (a Address) matches(raw string) bool {
 		return false
 	}
 	base, _ := url.Parse(a.URL)
+	if a.IsGeneric() && ambiguousPath(u) {
+		return false
+	}
 	other, err := Resolve(base.ResolveReference(u).String())
-	return err == nil && a.Adapter == other.Adapter && a.ExternalKey == other.ExternalKey
+	return err == nil && a.SameArticle(other)
 }
 
 func (p *page) verify(site adapter) error {
 	var witnesses []*html.Node
+	var canonical *html.Node
+	canonicalCount := 0
 	paywall := false
 	for n := range p.root.Descendants() {
 		if n.Type != html.ElementNode {
@@ -45,7 +53,13 @@ func (p *page) verify(site adapter) error {
 		}
 		switch {
 		case n.Data == "link" && token(attr(n, "rel"), "canonical"):
-			if !p.addr.matches(attr(n, "href")) {
+			canonicalCount++
+			href := attr(n, "href")
+			if site.domain == "" && href == "" {
+				continue
+			}
+			canonical = n
+			if !p.addr.matches(href) {
 				return ErrMismatchedID
 			}
 		case n.Data == "meta" && (strings.EqualFold(attr(n, "property"), "og:url") || strings.EqualFold(attr(n, "name"), "og:url")):
@@ -66,9 +80,20 @@ func (p *page) verify(site adapter) error {
 		if n.Data == "script" && strings.EqualFold(attr(n, "type"), "application/ld+json") && n.FirstChild != nil {
 			p.jsonLD = append(p.jsonLD, n.FirstChild.Data)
 		}
+		if site.domain == "" && n.Data == "picture" {
+			pictureFallback(n)
+		}
+		if site.domain == "" && n.Data == "aside" && genericAside(n) {
+			// Markdown исключает боковые панели; редакционная врезка — часть текста.
+			n.Data, n.DataAtom = "section", atom.Section
+		}
 		return unwanted(n)
 	})
-	if !slices.ContainsFunc(witnesses, func(n *html.Node) bool { return containsNode(p.root, n) }) {
+	if site.domain == "" {
+		if canonicalCount != 1 || !containsNode(p.root, canonical) || canonical.Parent.Data != "head" {
+			return ErrUnverifiedID
+		}
+	} else if !slices.ContainsFunc(witnesses, func(n *html.Node) bool { return containsNode(p.root, n) }) {
 		return ErrUnverifiedID
 	}
 	if paywall {
@@ -91,6 +116,11 @@ func Extract(ctx context.Context, addr Address, raw []byte) (*Document, error) {
 		return nil, err
 	}
 	site := byDomain(addr.Adapter)
+	if addr.IsGeneric() {
+		site = adapter{paywall: genericPaywall, extract: extractGeneric}
+	} else if site.extract == nil {
+		return nil, ErrUnsupported
+	}
 	p := page{root: root, addr: addr}
 	if err := p.verify(site); err != nil {
 		return nil, err
@@ -109,7 +139,7 @@ func Extract(ctx context.Context, addr Address, raw []byte) (*Document, error) {
 		d.Body.Parent.RemoveChild(d.Body)
 	}
 	base, _ := url.Parse(addr.URL)
-	if err := cleanBody(base, d.Body); err != nil {
+	if err := cleanBody(base, d.Body, addr.IsGeneric()); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {

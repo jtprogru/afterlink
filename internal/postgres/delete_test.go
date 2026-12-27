@@ -259,4 +259,30 @@ func TestDeleteArticle(t *testing.T) {
 	if stats, err := l.WalkArchive(ctx, nil); err != nil || stats != before {
 		t.Fatal("первый PUT пришёл после успешного повтора и удаления", stats, err)
 	}
+	testDeleteGeneric(t, l)
+}
+
+func testDeleteGeneric(t *testing.T, l *Library) {
+	t.Helper()
+	ctx := t.Context()
+	s := &deletionSlice{T: t, ctx: ctx, Library: l}
+	a, err := source.Resolve("https://notes.example/delete?x=1&x=2")
+	s.must(err)
+	id, identity := a.ArticleID(), store.ArticleIdentity(a)
+	s.exec(`INSERT INTO discoveries(identity,identity_digest,url,first_seen_at,last_seen_at) VALUES ($1,$2,$3,1,1)`, identity, feeds.Digest(identity), a.URL)
+	_, err = l.AddArticles(ctx, []source.Address{a}, fixtureTime)
+	s.must(err)
+	card, err := l.Card(ctx, id)
+	s.must(err)
+	s.exec(`UPDATE discoveries SET url=url||'#changed' WHERE article_id=$1`, id)
+	if err := l.DeleteArticle(ctx, id, card.Seq, 0, 0); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("удалена находка с другим полным URL", err)
+	}
+	s.exec(`UPDATE discoveries SET url=$2 WHERE article_id=$1`, id, a.URL)
+	s.must(l.DeleteArticle(ctx, id, card.Seq, 0, 0))
+	s.check(`SELECT NOT EXISTS(SELECT FROM discoveries WHERE identity=$1)`, identity)
+	added, err := l.AddArticles(ctx, []source.Address{a}, fixtureTime)
+	if err != nil || !added[0].Inserted || added[0].ID != id {
+		t.Fatal("повторное добавление", added, err)
+	}
 }

@@ -287,6 +287,7 @@ func TestBlogPublications(t *testing.T) {
 		url, container string
 		images         int
 	}{
+		{genericURL, "entry-content", 1},
 		{"https://stackabuse.com/example-post/", "content", 0},
 		{"https://www.atlassian.com/blog/bitbucket/example-post", "entry-content wp-block-post-content", 1},
 	} {
@@ -428,5 +429,90 @@ func TestDownloadPublication(t *testing.T) {
 	q.send = func(*http.Request) (*http.Response, error) { return nil, errors.New("private URL") }
 	if id, err := Download(t.Context(), q, q.work.Publication, q.client); err == nil || id != 0 || strings.Contains(err.Error(), "private") || q.failure != "unavailable" {
 		t.Fatal("ошибка сайта при явной загрузке", id, err)
+	}
+}
+
+const genericURL = "https://notes.example/posts/storage?utm_source=rss"
+const genericHead = `<link rel="canonical" href="/posts/storage?utm_source=rss">`
+const genericBody = `<article><h1>Хранение</h1><div itemprop="articleBody">
+<p>Перед началом переноса сохраните отдельно все файлы архива и проверьте, что они открываются без сети.</p>
+<p>После восстановления сравните содержимое последнего абзаца каждой статьи с оригиналом. Архив проверен.</p></div></article>`
+
+func TestPublicationCheckError(t *testing.T) {
+	const login = `<form><input type="password">PRIVATE</form>`
+	for _, tc := range []struct {
+		url, raw string
+		want     error
+	}{
+		{original, `<article data-article-id="43">PRIVATE</article>`, source.ErrMismatchedID},
+		{original, strings.Replace(page, "Тело публикации", "", 1), source.ErrEmptyBody},
+		{genericURL, login, source.ErrUnverifiedID},
+		{genericURL, genericHead + `<meta property="og:url" content="/other?x=PRIVATE">` + login, source.ErrMismatchedID},
+		{genericURL, genericHead + `<main>Включите JavaScript</main>`, source.ErrNoContent},
+		{genericURL, genericHead + login, source.ErrPaywall},
+	} {
+		t.Run(tc.url+"/"+tc.want.Error(), func(t *testing.T) {
+			q := newPublicationQueue(t)
+			q.pageURL = tc.url
+			send := func(*http.Request) (*http.Response, error) { return reply(200, "text/html", tc.raw), nil }
+			q.send = send
+			q.once(t)
+			want := store.PageCheck{Message: tc.want.Error(), Unavailable: tc.want == source.ErrPaywall}
+			category := "extract"
+			if want.Unavailable {
+				category = "unavailable"
+			}
+			if q.failure != category || q.check == nil || *q.check != want || q.checkpoints != 0 || q.requests != 1 {
+				t.Fatalf("проверка оригинала: %s %+v, ожидалось %s %+v", q.failure, q.check, category, want)
+			}
+			q = newPublicationQueue(t)
+			q.pageURL, q.raw, q.work.LocalOnly = tc.url, []byte(tc.raw), true
+			q.once(t)
+			if q.failure != "extract" || q.check != nil || q.checkpoints != 0 {
+				t.Fatal("ошибка локальной копии изменила проверку оригинала")
+			}
+
+			f := setupURL(t, tc.url)
+			f.send = send
+			id := f.enqueue("process")
+			f.once()
+			f.job(id, "failed", 1)
+			card, err := f.Card(t.Context(), f.id)
+			f.check(err)
+			if card.Current.ID != 0 || card.CheckError != want.Message || (card.UnavailableSince != nil) != want.Unavailable {
+				t.Fatal("неверная проверка оригинала в SQLite", card.CheckError)
+			}
+		})
+	}
+}
+
+func TestGenericRedirect(t *testing.T) {
+	for _, target := range []string{"https://notes.example/posts/storage/?utm_source=rss", "https://notes.example/posts/storage", "https://elsewhere.example/posts/storage?utm_source=rss"} {
+		q := newPublicationQueue(t)
+		q.pageURL = genericURL
+		q.send = func(*http.Request) (*http.Response, error) {
+			r := reply(301, "", "")
+			r.Header.Set("Location", target)
+			return r, nil
+		}
+		q.once(t)
+		if q.requests != 1 || q.failure != "http" || q.check == nil || q.check.Unavailable {
+			t.Fatal("неверный переход", target, q.requests, q.check)
+		}
+		q = newPublicationQueue(t)
+		q.pageURL = genericURL
+		q.work.Attempts, q.work.RedirectURL, q.work.RedirectHops = 1, target, 1
+		q.once(t)
+		if q.failure != "http" || q.check != nil {
+			t.Fatal("возобновление чужого перехода", target)
+		}
+	}
+	a, err := source.Resolve(genericURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.URL = "https://notes.example/posts/storage"
+	if _, err := redirect(a, genericURL); !errors.Is(err, httpclient.ErrUnsafe) {
+		t.Fatal("подмена исходного URL при совпадении ключа", err)
 	}
 }

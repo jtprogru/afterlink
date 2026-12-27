@@ -110,7 +110,9 @@ func (t *task) process(ctx context.Context) (string, error) {
 		return t.fail(ctx, "Не удалось преобразовать статью в Markdown")
 	}
 	var warning string
-	if t.j.Operation != "rebuild" {
+	// Для произвольного HTML из файла обращения к внешним хостам — только по явной дозагрузке.
+	manualGeneric := h.HTMLOrigin == "manual" && t.j.Address.IsGeneric()
+	if t.j.Operation != "rebuild" && !manualGeneric {
 		warning, err = t.images(ctx, doc, "illustrations")
 		if err != nil {
 			return "", err

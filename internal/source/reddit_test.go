@@ -23,9 +23,10 @@ func TestResolveReddit(t *testing.T) {
 	if other.ArticleID() != want.ArticleID() || address(t, other.URL) != other {
 		t.Fatal(other)
 	}
+	checkGenericHost(t, strings.Replace(redditURL, ".com", ".com.example", 1))
 	for _, raw := range []string{
 		strings.Replace(redditURL, "www.", "", 1), strings.Replace(redditURL, "www.", "old.", 1),
-		strings.Replace(redditURL, ".com", ".com.example", 1), strings.Replace(redditURL, "1ab2cd3", "t3_1ab2cd3", 1),
+		strings.Replace(redditURL, "1ab2cd3", "t3_1ab2cd3", 1),
 		strings.Replace(redditURL, "1ab2cd3", strings.Repeat("a", 3000), 1),
 		strings.TrimSuffix(redditURL, "test_post/"), redditURL + "abc123/", redditURL + "extra/path/", redditURL + "/",
 		redditURL + "?comment=abc123", redditURL + "?utm_source=share&con%74ext=3", redditURL + "?utm_source=share;comment=abc123", redditURL + "?sort=new",

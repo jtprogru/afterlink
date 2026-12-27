@@ -36,12 +36,7 @@ func normalizeRule(in *store.SourceInput) error {
 
 // NormalizeURL проверяет адрес подписки без сети, сохраняя исходные параметры.
 func NormalizeURL(raw string) (*url.URL, error) {
-	u, err := normalizeURL(raw, httpclient.ValidateFeedURL)
-	// net/url может потерять исходное %XX в смешанном с Unicode пути.
-	if err == nil && strings.Contains(u.RawPath, "%") && u.RawPath != u.EscapedPath() {
-		return nil, store.ErrInvalid
-	}
-	return u, err
+	return normalizeURL(raw, httpclient.ValidateFeedURL)
 }
 
 func normalizeURL(raw string, validate func(string) (*url.URL, error)) (*url.URL, error) {
