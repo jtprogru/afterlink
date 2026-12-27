@@ -35,8 +35,8 @@ try {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), page.url()).toBe(true);
       expect(unexpected).toEqual([]);
     };
-    const submit = async (control, status = 303) => {
-      const [response] = await Promise.all([page.waitForResponse(r => r.request().method() === 'POST'), control.click()]);
+    const submit = async (control, status = 303, key) => {
+      const [response] = await Promise.all([page.waitForResponse(r => r.request().method() === 'POST'), key ? control.press(key) : control.click()]);
       expect(response.status(), new URL(response.url()).pathname).toBe(status);
       expect(response.headers()['cache-control']).toBe('no-store');
       expect(response.headers()['referrer-policy']).toBe('no-referrer');
@@ -317,7 +317,7 @@ try {
     const archiveName = `Старый выпуск ${id}`;
     await page.locator('#new-feed summary').click();
     await add.locator('#url-0').fill(`https://demo.example/archive/${id}?token=${marker}`);
-    await add.locator('#name-0').fill(archiveName);
+    await add.locator('#name-0').fill(`${archiveName} ${suffix}`);
     const start = await submit(button(add, 'Добавить и проверить'));
     expect(new URLSearchParams(start.postData()).getAll('start')).toEqual(['1']);
     const archive = subscriptions.filter({ hasText: archiveName });
@@ -343,6 +343,62 @@ try {
     await importForm.locator('input[type="checkbox"][name="confirm"][value="1"]').check();
     await submit(button(importForm, 'Импортировать текущий выпуск'));
     await checkIssue();
+
+    await sources();
+    const deletePath = `/feeds/${archiveID}/delete`;
+    await expect(archive.locator(`a[href^="${deletePath}"]`)).toHaveCount(0);
+    await more(archive, 'Отписаться');
+    await submit(button(archive.locator('form[action$="/retire"]'), 'Отписаться'));
+    await archiveLink.press('Enter');
+    const archived = Number(await archiveLink.locator('span').innerText());
+    await page.locator('#q').fill(archiveName);
+    await page.locator('#q').press('Enter');
+    await expect(subscriptions).toHaveCount(1);
+    const filteredArchive = page.url();
+    const form = page.locator(`form[method="post"][action="${deletePath}"]`);
+    const confirm = form.locator('input[type="checkbox"][name="confirm"][value="1"][required]');
+    const openDeletion = async () => {
+      await button(archive, 'Ещё').press('Enter');
+      await archive.getByRole('link', { name: 'Удалить навсегда' }).press('Enter');
+      await expect(confirm).not.toBeChecked();
+      await expect(page.getByRole('link', { name: 'Отмена' })).toBeFocused();
+    };
+    await openDeletion();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(filteredArchive);
+    await expect(archiveLink.locator('span')).toHaveText(String(archived));
+    await openDeletion();
+    await expect(form.locator('input[type="hidden"][name="token"]')).toHaveValue(/\S+/);
+    expect(new URL(page.url()).pathname).toBe(deletePath);
+    expect(new URL(page.url()).searchParams.has('token')).toBe(false);
+    await expect(page.locator('main h2')).toContainText(`${archiveName} ${suffix} · demo.example · №${archiveID}`);
+    for (const text of ['Наблюдений: 1', 'Всего находок: 1', 'Удалится 0 находок', 'Останутся с другими подписками: 1']) {
+      await expect(page.locator('main')).toContainText(text);
+    }
+    await page.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(confirm).toBeChecked();
+    await page.keyboard.press('Tab');
+    const deleteButton = button(form, 'Удалить навсегда');
+    await expect(deleteButton).toBeFocused();
+    await check();
+    const deleted = await submit(deleteButton, 303, 'Enter');
+    expect(deleted.url()).toBe(baseURL + deletePath);
+    expect(new URLSearchParams(deleted.postData()).getAll('confirm')).toEqual(['1']);
+    await expect(page).toHaveURL(filteredArchive);
+    await expect(archiveLink).toHaveAttribute('aria-current', 'page');
+    await expect(archiveLink.locator('span')).toHaveText(String(archived - 1));
+    await expect(page.locator('#q')).toHaveValue(archiveName);
+    await expect(page.getByRole('status')).toContainText(`Подписка №${archiveID} удалена. Удалено находок: 0.`);
+    await expect(subscriptions).toHaveCount(0);
+    await expect(page.locator('.empty')).toContainText('В архиве ничего не найдено');
+    expect((await page.request.get(deletePath)).status()).toBe(404);
+    await page.goto(firstInbox);
+    await expect(reaction).toHaveAttribute('action', reactionURL);
+    await expect(current.getByRole('link', { name: 'Карточка' })).toBeVisible();
+    await expect(current.locator('.feed-origins a')).toHaveCount(2);
+    await expect(page.locator(`#subscription option[value="${archiveID}"]`)).toHaveCount(0);
     await context.close();
     console.log(`OK: подписки, ${width}px, ${colorScheme}, JS=${javaScriptEnabled}`);
   }

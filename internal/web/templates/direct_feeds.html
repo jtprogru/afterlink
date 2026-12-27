@@ -208,7 +208,9 @@
           </form>
         </details>
       {{end}}
-      {{if ne .State "retired"}}
+      {{if eq .State "retired"}}
+        {{if $.Data.CanDelete}}<a class="btn danger" href="{{withReturn (printf "/feeds/%d/delete" .ID) $.Return}}" aria-describedby="title-{{.ID}}">{{template "icon" "trash-2"}}Удалить навсегда</a>{{end}}
+      {{else}}
         <details{{if .URLMask}} open{{end}}>
           <summary class="btn">{{template "icon" "replace"}}Заменить адрес</summary>
           <form class="feed-fields" action="/feeds/{{.ID}}/replace" method="post" aria-label="Заменить адрес подписки №{{.ID}}" aria-describedby="replace-hint-{{.ID}}">

@@ -1,0 +1,31 @@
+{{define "content"}}
+<header class="heading"><h1 id="delete-heading">{{.Title}}</h1></header>
+{{with .Data}}
+<section class="panel padded feed-fields">
+  {{with .Problem}}<p class="error" role="alert">{{.}}</p>{{end}}
+  <div class="row">
+    <a class="btn outline" href="{{.Archive}}" autofocus>{{template "icon" "arrow-left"}}{{if .Token}}Отмена{{else}}В архив{{end}}</a>
+    {{if .Retry}}<a class="btn" href="{{withReturn $.Path .Archive}}">Проверить состояние</a>{{end}}
+  </div>
+  {{if .Token}}
+    <h2>{{if and .Name (ne .Name .Host)}}{{.Name}} · {{end}}{{.Host}} · №{{.ID}}</h2>
+    <p>Наблюдений: {{.Observations}}. Всего находок: {{.Total}}.</p>
+    <p><strong>Удалится {{.Removed}} {{.RemovedLabel}}.</strong> {{if .Removed}}Это новые находки без статьи, отметки и других подписок.{{end}}</p>
+    {{if .Total}}
+      <p>Останутся с другими подписками: {{.Shared}}.</p>
+      <p>Останутся без подписок: {{.WithoutFeeds}}. Со статьёй — {{.KeptArticle}}, пропущенные — {{.KeptSkipped}}, с отметкой — {{.KeptReaction}}.</p>
+      <p class="hint">Каждая находка учтена один раз. У оставшихся находок могут сохраниться исходные данные публикации.</p>
+    {{end}}
+    <p class="warning" id="delete-warning">{{template "icon" "triangle-alert"}}<span>История этой подписки будет потеряна. Повторное добавление ленты её не вернёт. Статьи и история других подписок сохранятся.</span></p>
+    <form class="feed-fields" method="post" action="{{$.Path}}" aria-labelledby="delete-heading">
+      {{template "csrf" $}}
+      <input type="hidden" name="return" value="{{.Archive}}">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <label class="check" for="confirm-delete"><input id="confirm-delete" type="checkbox" name="confirm" value="1" required autocomplete="off" aria-describedby="delete-warning"> Подтверждаю удаление без возможности отмены</label>
+      <footer class="row"><button class="btn destructive" type="submit">{{template "icon" "trash-2"}}Удалить навсегда</button></footer>
+    </form>
+    <p class="hint">Если ответ не придёт, не отправляйте форму повторно. <a href="{{withReturn $.Path .Archive}}">Проверьте состояние подписки №{{.ID}}</a>.</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}

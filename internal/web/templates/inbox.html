@@ -83,7 +83,9 @@
       <span>{{if .PublishedAt}}Опубликовано: <time datetime="{{.PublishedAt}}">{{.PublishedAt}}</time>{{else}}Дата публикации неизвестна{{end}}</span>
       {{if and $.Data.Reactions .Reaction}}<span>Отметка: {{if eq .Reaction "like"}}Нравится{{else}}Не нравится{{end}}</span>{{end}}
     </div>
-    {{if $.Postgres}}{{template "feedOrigins" .Feeds}}{{else}}<p class="hint">Откуда: {{.Origins}}</p>{{end}}
+    {{if $.Postgres}}
+      {{if .Feeds}}{{template "feedOrigins" .Feeds}}{{else if .OriginRemoved}}<div class="hint">Удалённая подписка</div>{{end}}
+    {{else}}<p class="hint">Откуда: {{.Origins}}</p>{{end}}
     {{if and (not $.ReadOnly) .Supported (not .ArticleID)}}<p id="effect-{{.ID}}" class="hint">Сохранится ссылка. {{if $.Direct}}Добавление не запускает загрузку.{{else}}При включённом расписании её может подобрать следующая партия.{{end}}</p>{{end}}
     {{if and (not .Supported) (not .ArticleID)}}<p class="hint">Этот сайт пока не поддерживается.</p>{{end}}
   </div>

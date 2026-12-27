@@ -45,7 +45,7 @@ fi
 
 echo "Afterlink: $url/"
 if [[ $1 == docker-pages ]]; then
-  for path in / /catalog '/catalog?missing=1' /collection /sources /inbox /processing /search; do
+  for path in / /catalog '/catalog?missing=1' /collection /sources '/sources?state=retired' /inbox /processing /search; do
     if [[ -n $public ]]; then
       page=$("${http[@]}" -f "$url$path")
       [[ $page == "$index" ]] || fail "Нет оболочки UI: $path"
@@ -54,6 +54,17 @@ if [[ $1 == docker-pages ]]; then
     fi
     echo "OK: $path"
   done
+  if [[ -n $public && $bootstrap == *'"deleteFeed":true'* ]] && command -v jq >/dev/null; then
+    archive=$("${http[@]}" -f "$url/api/ui/v1/sources?state=retired")
+    feed=$(jq -er 'if .data.Archived == 0 then "empty" else .data.Feeds[0].ID end' <<<"$archive")
+    if [[ $feed != empty ]]; then
+      [[ $feed =~ ^[1-9][0-9]*$ ]] || fail 'Некорректный номер подписки'
+      "${http[@]}" -f "$url/api/ui/v1/feeds/$feed/delete" | jq -e --arg id "$feed" '
+        .screen == "feed_delete" and (.data | .ID == $id and (.Token | length > 0) and
+        .Total == .Removed + .Shared + .KeptArticle + .KeptSkipped + .KeptReaction)' >/dev/null || fail 'Не получен расчёт удаления'
+      echo 'OK: предпросмотр удаления из архива без записи'
+    fi
+  fi
   if [[ -z $public ]]; then
     for path in /static/ui.js /static/css/base.css /static/assets/icons.svg /static/assets/fonts/onest-cyrillic-400-normal.woff2; do
       "${http[@]}" -f -o /dev/null "$url$path"

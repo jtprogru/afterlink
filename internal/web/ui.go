@@ -184,7 +184,9 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		theme = c.Value
 	}
 	uiWrite(w, nil, 200, map[string]any{"version": 1, "theme": theme, "csrf": s.sign(r, ""), "capabilities": map[string]bool{
-		"add": s.intake != nil, "inbox": s.inboxReader != nil, "reactions": s.reactions != nil, "directFeeds": s.direct != nil, "sources": s.store != nil, "processing": s.processing != nil, "deleteArticle": s.deleter != nil, "readOnly": s.readOnly(), "simulated": s.simulated,
+		"add": s.intake != nil, "inbox": s.inboxReader != nil, "reactions": s.reactions != nil,
+		"directFeeds": s.direct != nil, "sources": s.store != nil, "processing": s.processing != nil,
+		"deleteArticle": s.deleter != nil, "deleteFeed": s.canDeleteFeed(r.Context()), "readOnly": s.readOnly(), "simulated": s.simulated,
 	}})
 }
 
@@ -198,7 +200,7 @@ func (s *Server) uiRender(w http.ResponseWriter, r *http.Request, status int, na
 		view, err = s.uiArticle(r, name, data)
 	case "search", "fragment":
 		view, err = s.uiSearch(r, name, data)
-	case "inbox", "sources", "direct_feeds":
+	case "inbox", "sources", "direct_feeds", "feed_delete":
 		view, err = s.uiFeeds(r, name, data)
 	case "processing":
 		view, err = s.uiProcessing(r, name, data)

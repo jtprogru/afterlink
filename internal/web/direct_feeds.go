@@ -30,6 +30,8 @@ func (s *Server) directFeedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /sources", s.directFeeds)
 	mux.HandleFunc("POST /sources", s.directFeedAction)
 	mux.HandleFunc("POST /sources/discover", s.discoverBlog)
+	mux.HandleFunc("GET /feeds/{id}/delete", s.deleteFeed)
+	mux.HandleFunc("POST /feeds/{id}/delete", s.deleteFeed)
 	for _, action := range []string{"edit", "replace", "restore", "enable", "pause", "retire", "poll", "import", "unblock"} {
 		mux.HandleFunc("POST /feeds/{id}/"+action, s.directFeedAction)
 	}
@@ -38,6 +40,7 @@ func (s *Server) directFeedRoutes(mux *http.ServeMux) {
 type directFeedsPage struct {
 	Query, State, Problem, Action string
 	Archived                      int
+	CanDelete                     bool
 	Now                           int64
 	Form                          store.DirectFeed
 	Feeds                         []store.DirectFeed
@@ -77,6 +80,7 @@ func (s *Server) directFeeds(w http.ResponseWriter, r *http.Request) {
 	title := "Подписки"
 	if page.State == "retired" {
 		title = "Архив подписок"
+		page.CanDelete = !isUI(r) && s.canDeleteFeed(r.Context())
 	}
 	s.render(w, r, 200, "direct_feeds", title, page)
 }

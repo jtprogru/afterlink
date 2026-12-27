@@ -21,7 +21,7 @@ type uiFinding struct {
 	Published                                    *string
 	FirstSeen, LastSeen                          *int64
 	Decision, Reaction                           string
-	Local, Supported                             bool
+	Local, Supported, OriginRemoved              bool
 	Feeds                                        []uiFeedOrigin
 }
 
@@ -44,7 +44,7 @@ func uiInbox(r *http.Request, p inboxPage) (any, error) {
 		item := uiFinding{
 			ID: uiID(d.ID), Title: cmp.Or(strings.TrimSpace(d.Title), "Публикация №"+uiID(d.ID)), Author: d.Author,
 			ArticleID: string(d.ArticleID), Decision: d.Decision, Reaction: cmp.Or(d.Reaction, "none"), Local: d.Local,
-			FirstSeen: uiTime(d.FirstSeen), LastSeen: uiTime(d.LastSeen), Feeds: make([]uiFeedOrigin, 0, len(d.Feeds)),
+			FirstSeen: uiTime(d.FirstSeen), LastSeen: uiTime(d.LastSeen), OriginRemoved: d.OriginRemoved, Feeds: make([]uiFeedOrigin, 0, len(d.Feeds)),
 		}
 		if u, err := httpclient.ValidateURL(d.URL); err == nil {
 			item.Site, item.Original, item.Supported = u.Host, u.String(), d.Supported
@@ -162,6 +162,13 @@ func (s *Server) uiFeeds(r *http.Request, name string, data any) (any, error) {
 		return uiSources(r, data.(sourcesPage))
 	case "direct_feeds":
 		return uiDirectFeeds(r, data.(directFeedsPage))
+	case "feed_delete":
+		p := data.(feedDeletePage)
+		return map[string]any{
+			"ID": uiID(p.ID), "Name": p.Name, "Host": p.Host, "Token": p.Token,
+			"Observations": p.Observations, "Total": p.Total, "Removed": p.Removed, "Shared": p.Shared,
+			"KeptArticle": p.KeptArticle, "KeptSkipped": p.KeptSkipped, "KeptReaction": p.KeptReaction,
+		}, nil
 	default:
 		return nil, store.ErrInvalid
 	}

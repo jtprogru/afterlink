@@ -167,3 +167,24 @@ func TestInboxReactionPermissions(t *testing.T) {
 	}
 	coreResponse(t, ro, coreRequest("POST", "/inbox/1/reaction", nil), 403)
 }
+
+func TestInboxOriginRemoved(t *testing.T) {
+	s, spy := reactionFixture(t, true, true)
+	api := feedAPI(t, s)
+	spy.items[2].OriginRemoved = true
+	const path = "/inbox?state=skipped&sort=source&page=2"
+	body := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
+	if strings.Count(body, "Удалённая подписка") != 1 || strings.Contains(body, "Из лент:") || strings.Contains(body, "subscription_id=") {
+		t.Fatal("пояснение вместо ссылки нужно только при явном флаге")
+	}
+	body = api(path, "", 200)
+	if strings.Count(body, `"OriginRemoved":true`) != 1 || strings.Count(body, `"OriginRemoved":false`) != 2 || strings.Count(body, `"Feeds":[]`) != 3 {
+		t.Fatal(body)
+	}
+	spy.items[2].OriginRemoved = false
+	spy.items[2].Feeds = []store.DiscoveryOrigin{{LibrarySubscription: store.LibrarySubscription{ID: 8, Name: "Другая"}}}
+	body = coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
+	if strings.Contains(body, "Удалённая подписка") || !strings.Contains(body, "Другая · №8") {
+		t.Fatal("вернувшееся происхождение не показано")
+	}
+}
