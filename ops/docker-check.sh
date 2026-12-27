@@ -44,7 +44,31 @@ if [[ -n $public ]]; then
 fi
 
 echo "Afterlink: $url/"
-if [[ $1 == docker-pages ]]; then
+if [[ $1 == docker-article-status || $1 == docker-article-retry ]]; then
+  [[ ${ARTICLE_ID:-} =~ ^[0-9a-f]{64}$ ]] || fail 'Укажите ARTICLE_ID из адреса карточки'
+  article="$url/api/ui/v1/articles/$ARTICLE_ID"
+  if [[ $1 == docker-article-retry ]]; then
+    [[ ${FAILED_JOB_ID:-} =~ ^[1-9][0-9]*$ ]] || fail 'Укажите FAILED_JOB_ID из Latest.ID'
+    form=$("${http[@]}" -f "$article" | jq -er --arg id "$ARTICLE_ID" --arg job "$FAILED_JOB_ID" '
+      .data | select(.ID == $id and .Current == null and .CanRetry and .RetryID == $job and
+        .Latest.ID == $job and .Latest.State == "failed" and (.Latest.ResumeUpload | not)) |
+      "mode=retry&snapshot_id=0&failed_job_id=\($job)" + (if .RequiresSeq then "&seq=\(.Seq | @uri)" else "" end)') ||
+      fail 'Проверьте карточку: нужен доступный повтор последнего задания без снимка'
+    session=$("${http[@]}" -fi "$url/api/ui/v1/bootstrap")
+    cookie=$(awk -F';' 'tolower($1) ~ /^set-cookie: afterlink_session=/ {print substr($1, 13)}' <<<"$session")
+    csrf=$(jq -er '.csrf | select(. != "")' <<<"${session#*$'\r\n\r\n'}")
+    [[ -n $cookie && -n $csrf ]] || fail 'Нет сессии Afterlink'
+    printf 'Cookie: %s\nX-CSRF-Token: %s\n' "$cookie" "$csrf" |
+      "${http[@]}" -f -H @- -H "Origin: $url" -H 'Sec-Fetch-Site: same-origin' -d "$form" "$article/jobs" |
+      jq -e '.target != null' >/dev/null || fail 'Проверьте docker-article-status перед повтором'
+    echo 'Повтор отправлен'
+    exit 0
+  fi
+  "${http[@]}" -f "$article" | jq -e --arg id "$ARTICLE_ID" '
+    .data | select(.ID == $id) | {Site: .Meta.Site, Path: (.Original | sub("^https://[^/]+"; "") | split("?")[0]),
+    HasQuery: (.Original | contains("?")), CheckedAt, CheckError, UnavailableSince, Snapshot: .Current.ID,
+    Latest, CanRetry, CanRefresh, CanUpload}'
+elif [[ $1 == docker-pages ]]; then
   for path in / /catalog '/catalog?missing=1' /collection /sources '/sources?state=retired' /inbox /processing /search; do
     if [[ -n $public ]]; then
       page=$("${http[@]}" -f "$url$path")

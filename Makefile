@@ -169,10 +169,12 @@ docker-ui-up: docker-ports ## Перезапустить только Nginx и �
 	$(COMPOSE) --profile ui up -d --no-deps --build --force-recreate --wait --wait-timeout 60 ui
 endif
 
-.PHONY: docker-pages
+.PHONY: docker-pages docker-article-status docker-article-retry
+docker-article-retry: ## Повторить одно неудачное задание без снимка (ARTICLE_ID, FAILED_JOB_ID, jq)
+docker-article-status: ## Показать последнюю проверку и задание одной статьи (ARTICLE_ID, jq)
 docker-check: ## Показать образы и проверить запущенный Afterlink без перезапуска
 docker-pages: ## Проверить страницы и ресурсы интерфейса без вывода содержимого библиотеки
-docker-check docker-pages docker-reactions-check:
+docker-check docker-pages docker-reactions-check docker-article-status docker-article-retry:
 	@bash ops/docker-check.sh $@
 
 docker-logs: ## Показать последние 100 строк журнала Afterlink
