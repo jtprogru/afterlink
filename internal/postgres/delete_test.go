@@ -53,7 +53,7 @@ func (b lostDelete) DeleteArticleObject(ctx context.Context, id source.ArticleID
 	return io.ErrUnexpectedEOF
 }
 
-// Запуск на восстановленной копии схемы 10, с действующим расписанием и чужими заданиями.
+// Запуск на восстановленной копии, с действующим расписанием и чужими заданиями.
 func TestDeleteArticle(t *testing.T) {
 	ctx := t.Context()
 	conn, bucket := connectSlice(t, ctx), sliceBucket(t, "afterlink-slice")

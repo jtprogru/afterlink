@@ -20,6 +20,9 @@ func TestArguments(t *testing.T) {
 		{[]string{"restore", "--dir", dir}, 2}, {[]string{"verify", "--dir", "relative"}, 2},
 		{[]string{"verify", "--dir", dir, "--offline"}, 2}, {[]string{"restore", "--dir", "/", "--offline"}, 2},
 		{[]string{"verify", "--dir", dir}, 1}, {[]string{"create", "--dir", dir, "--offline"}, 1}, {[]string{"restore", "--dir", dir, "--offline"}, 1},
+		{[]string{"verify-legacy", "--dir", dir}, 1}, {[]string{"verify-legacy", "--dir", dir, "--offline"}, 2},
+		{[]string{"upgrade", "--dir", dir}, 2}, {[]string{"upgrade", "--dir", dir, "--offline"}, 1},
+		{[]string{"upgrade", "--dir", "relative", "--offline"}, 2}, {[]string{"upgrade", "--dir", dir, "--force"}, 2},
 	} {
 		var out bytes.Buffer
 		if code := run(t.Context(), tc.args, &out, &out); code != tc.code || strings.Contains(out.String(), "private-") {

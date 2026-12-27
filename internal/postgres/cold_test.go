@@ -214,6 +214,18 @@ func TestColdRestore(t *testing.T) {
 	if _, err := Open(ctx, conn, target); !errors.Is(err, ErrBinding) {
 		t.Fatal("восстановление ещё не завершено", err)
 	}
+	for _, damage := range []string{
+		`UPDATE public.discoveries SET origin_removed=true WHERE discovery_id=(SELECT min(discovery_id) FROM public.discovery_origins)`,
+		`DELETE FROM public.discovery_origins WHERE discovery_id=(SELECT min(discovery_id) FROM public.discovery_origins)`,
+	} {
+		if _, err := conn.Exec(ctx, "BEGIN; "+damage); err != nil {
+			t.Fatal(err)
+		}
+		err := RestoreArchive(ctx, conn, target, m.Library, m.Objects, f)
+		if _, rollbackErr := conn.Exec(ctx, "ROLLBACK"); rollbackErr != nil || !errors.Is(err, store.ErrConflict) {
+			t.Fatal("неверное происхождение в копии", err, rollbackErr)
+		}
+	}
 	if err := RestoreArchive(ctx, conn, target, m.Library, m.Objects[1:], f); err == nil {
 		t.Fatal("пропущен объект")
 	}

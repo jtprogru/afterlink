@@ -98,7 +98,7 @@ func TestCreateVerify(t *testing.T) {
 }
 
 func TestCreateIncomplete(t *testing.T) {
-	for _, reason := range []string{"missing", "empty dump", "empty feeds", "extra", "damaged blob", "duplicate", "bytes", "wrong digest", "unreferenced", "schema", "build", "cancel", "write"} {
+	for _, reason := range []string{"missing", "empty dump", "empty feeds", "extra", "damaged blob", "duplicate", "bytes", "wrong digest", "unreferenced", "schema", "legacy", "build", "cancel", "write"} {
 		t.Run(reason, func(t *testing.T) {
 			dir := filepath.Join(privateDir(t), "copy")
 			ctx, cancel := context.WithCancel(t.Context())
@@ -134,6 +134,8 @@ func TestCreateIncomplete(t *testing.T) {
 					m.Stats.Unreferenced++
 				case "schema":
 					m.Schema++
+				case "legacy":
+					m.Schema = 10
 				case "build":
 					m.Build = ""
 				case "cancel":
@@ -151,8 +153,60 @@ func TestCreateIncomplete(t *testing.T) {
 	}
 }
 
+func rewriteManifest(t *testing.T, dir string, m Manifest) {
+	t.Helper()
+	data, err := json.Marshal(m)
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, manifestName), data, 0600))
+	must(t, os.WriteFile(filepath.Join(dir, manifestSum), fmt.Appendf(nil, "%x\n", sha256.Sum256(data)), 0600))
+}
+
+func TestLegacyBackup(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(privateDir(t), "copy")
+	must(t, Create(ctx, dir, func(f *Files) (Manifest, error) { return sample(t, f, false), nil }))
+	m, err := Verify(ctx, dir)
+	must(t, err)
+	if m.Schema != 11 {
+		t.Fatal("ожидалась схема 11", m.Schema)
+	}
+	// При отказе проверка должна закончиться до любого обращения к хранилищам.
+	rejectUpgrade := func() {
+		t.Helper()
+		if _, err := VerifyLegacy(ctx, dir); err == nil {
+			t.Fatal("verify-legacy принял неподходящий комплект")
+		}
+		if _, timing, err := Upgrade(ctx, dir, nil, nil); !errors.Is(err, errInvalid) || timing != (Timing{}) {
+			t.Fatal("upgrade не отклонил комплект до подключения", timing, err)
+		}
+	}
+	rejectUpgrade()
+	m.Schema = 9
+	rewriteManifest(t, dir, m)
+	rejectUpgrade()
+	m.Schema = 10
+	rewriteManifest(t, dir, m)
+	if _, err := Verify(ctx, dir); err == nil {
+		t.Fatal("обычная проверка приняла схему 10")
+	}
+	if _, _, err := Restore(ctx, dir, nil, nil); !errors.Is(err, errInvalid) {
+		t.Fatal("обычное восстановление приняло схему 10", err)
+	}
+	legacy, err := VerifyLegacy(ctx, dir)
+	must(t, err)
+	if legacy.Schema != 10 || legacy.Library != m.Library || legacy.DumpSHA256 != m.DumpSHA256 {
+		t.Fatal("изменён манифест схемы 10")
+	}
+	legacy.Library = strings.Repeat("z", 32)
+	rewriteManifest(t, dir, legacy)
+	rejectUpgrade()
+	rewriteManifest(t, dir, m)
+	must(t, os.Truncate(filepath.Join(dir, blobName(m.Objects[0].Key)), 1))
+	rejectUpgrade()
+}
+
 func TestVerifyDamaged(t *testing.T) {
-	for _, name := range []string{"postgres.dump", "articles.txt", "feeds.json", "manifest.json", "manifest.sha256", "counter", "blob", "stats", "extra", "missing", "trailing"} {
+	for _, name := range []string{"postgres.dump", "articles.txt", "feeds.json", "manifest.json", "manifest.sha256", "schema", "counter", "blob", "stats", "extra", "missing", "trailing"} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(privateDir(t), "copy")
 			must(t, Create(t.Context(), dir, func(f *Files) (Manifest, error) { return sample(t, f, false), nil }))
@@ -166,6 +220,10 @@ func TestVerifyDamaged(t *testing.T) {
 				must(t, err)
 				must(t, text("{}")(file))
 				must(t, file.Close())
+			case "schema":
+				// Исправный комплект другой версии, не ошибка контрольной суммы.
+				m.Schema++
+				rewriteManifest(t, dir, m)
 			case "counter":
 				m.Unfinished++
 				data, err := json.Marshal(m)

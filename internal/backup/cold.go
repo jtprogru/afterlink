@@ -21,7 +21,7 @@ var (
 	errDump    = errors.New("не удалось создать или прочитать дамп. Проверьте pg_dump, pg_restore и свободное место")
 	errTarget  = errors.New("не подтверждена пустота PostgreSQL и RustFS. Нужна новая пустая пара")
 	errRestore = errors.New("восстановление не подтверждено. Проверьте pg_restore и хранилища. Повторяйте на новой пустой паре")
-	errInvalid = errors.New("комплект не прошёл проверку. Проверьте путь, права и целостность файлов")
+	errInvalid = errors.New("комплект не прошёл проверку. Проверьте версию схемы, путь, права и целостность файлов")
 )
 
 func Diagnostic(err error) string {
@@ -126,13 +126,25 @@ func Capture(ctx context.Context, dir, build string, cfg *pgx.ConnConfig, b post
 type Timing struct{ Archive, Index time.Duration }
 
 func Restore(ctx context.Context, dir string, cfg *pgx.ConnConfig, b postgres.Objects) (Manifest, Timing, error) {
+	return restore(ctx, dir, cfg, b, postgres.SchemaVersion)
+}
+
+// Upgrade возвращает манифест исходной копии. Меняется только новая пара.
+func Upgrade(ctx context.Context, dir string, cfg *pgx.ConnConfig, b postgres.Objects) (Manifest, Timing, error) {
+	if postgres.SchemaVersion != 11 {
+		return Manifest{}, Timing{}, errRestore
+	}
+	return restore(ctx, dir, cfg, b, legacySchema)
+}
+
+func restore(ctx context.Context, dir string, cfg *pgx.ConnConfig, b postgres.Objects, schema int) (Manifest, Timing, error) {
 	start := time.Now()
 	f, err := Open(dir)
 	if err != nil {
 		return Manifest{}, Timing{}, errInvalid
 	}
 	defer func() { _ = f.Close() }()
-	m, err := f.verify(ctx)
+	m, err := f.verify(ctx, schema)
 	if err != nil {
 		return Manifest{}, Timing{}, errInvalid
 	}
@@ -168,6 +180,12 @@ func (f *Files) restore(ctx context.Context, m Manifest, cfg *pgx.ConnConfig, b 
 	if err := cmd.Run(); err != nil {
 		return timing, errRestore
 	}
+	if m.Schema == legacySchema {
+		err = pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error { return upgradeSchema(ctx, tx, m.Library) })
+		if err != nil {
+			return timing, errRestore
+		}
+	}
 	opened, err := postgres.RestoreCold(ctx, c, b, m.Library, m.Objects, f, func(l *postgres.Library) error {
 		id, versions, jobs, err := l.BackupState(ctx)
 		if err != nil || id != m.Library || versions != m.Snapshots || jobs != m.Unfinished {
@@ -194,4 +212,18 @@ func (f *Files) restore(ctx context.Context, m Manifest, cfg *pgx.ConnConfig, b 
 		return timing, errRestore
 	}
 	return timing, nil
+}
+
+// Сверяем версию и установку в самом дампе до первого PUT в RustFS.
+func upgradeSchema(ctx context.Context, tx pgx.Tx, id string) error {
+	tag, err := tx.Exec(ctx, `UPDATE public.library_meta SET schema_version=$1
+		WHERE singleton AND ready AND instance_id=$2 AND schema_version=$3`, postgres.SchemaVersion, id, legacySchema)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return postgres.ErrBinding
+	}
+	_, err = tx.Exec(ctx, postgres.FeedOriginsSchema)
+	return err
 }

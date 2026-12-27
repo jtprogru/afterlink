@@ -93,6 +93,7 @@ type DiscoveryOrigin struct {
 }
 
 type Discovery struct {
+	OriginRemoved                                      bool
 	Feeds                                              []DiscoveryOrigin
 	ID, FirstSeen, LastSeen                            int64
 	URL, Title, Author, PublishedAt, Decision, Origins string

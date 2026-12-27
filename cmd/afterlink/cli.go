@@ -167,6 +167,8 @@ func run(ctx context.Context, args []string, out, diag io.Writer) (code int) {
 		case errors.Is(err, errSettings):
 			_, _ = fmt.Fprintln(diag, errSettings)
 			return 2
+		case errors.Is(err, store.ErrUpgradeRequired):
+			_, _ = fmt.Fprintln(diag, store.ErrUpgradeRequired)
 		case errors.Is(err, store.ErrBinding):
 			_, _ = fmt.Fprintln(diag, store.ErrBinding)
 		case errors.Is(err, store.ErrDatabase):

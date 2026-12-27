@@ -34,7 +34,7 @@ func TestReactionUpgrade(t *testing.T) {
 	ctx := t.Context()
 	l, err := Open(ctx, connectSlice(t, ctx), sliceBucket(t, "afterlink-slice"))
 	if err != nil || !l.ReactionsEnabled() || !l.RequiresArticleSeq() {
-		t.Fatal("расширения схемы 10", err)
+		t.Fatal("расширения схемы", err)
 	}
 	checkFeedHistory(t, ctx, l)
 	second, err := l.Session(ctx, connectSlice(t, ctx))

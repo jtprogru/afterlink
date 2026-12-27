@@ -136,7 +136,7 @@ GRANT USAGE ON SCHEMA public TO afterlink_reader;
 GRANT SELECT ON public.library_meta, public.articles, public.snapshots, public.checked_snapshots, public.artifacts, public.images,
   public.metadata_overrides, public.search_documents, public.search_parts TO afterlink_reader;
 GRANT SELECT (feed_id, name, host) ON public.feeds TO afterlink_reader;
-GRANT SELECT (discovery_id, identity, url, title, author, published_at, first_seen_at, last_seen_at, decision, article_id, reaction)
+GRANT SELECT (discovery_id, identity, url, title, author, published_at, first_seen_at, last_seen_at, decision, article_id, reaction, origin_removed)
   ON public.discoveries TO afterlink_reader;
 GRANT SELECT ON public.discovery_origins TO afterlink_reader;
 GRANT SELECT (id, state) ON public.batches TO afterlink_reader;
@@ -351,6 +351,7 @@ if [[ $# == 1 && $1 != --failures ]]; then
     go build -mod=readonly -trimpath -buildvcs=false -o "$AFTERLINK_MIGRATOR" ./cmd/afterlink-migrate
     scenarios=(TestMigrationInterrupted TestMigrationDatabaseFailure TestMigrationQueue TestMigrationManualCheckpoint TestMigrationRehearsal TestMigrationSwap TestMigrationMismatch)
     if [[ $1 == --backup ]]; then
+      test_package=./internal/backup run_checked TestUpgradeSchema -race
       scenarios=(TestMigrationRehearsal)
       export AFTERLINK_BACKUP_FIXTURE=1
       CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags "-X main.version=$AFTERLINK_BUILD" -o "$work/backup" ./cmd/afterlink-backup

@@ -41,10 +41,15 @@ var inboxSchema string
 //go:embed reactions.sql
 var reactionSchema string
 
-var schema = baseSchema + outboxSchema + httpSchema + imagesSchema + scheduleSchema + feedsSchema + inboxSchema + reactionSchema
+// FeedOriginsSchema применяется и к новой библиотеке, и при восстановлении копии схемы 10.
+//
+//go:embed feed_origins.sql
+var FeedOriginsSchema string
+
+var schema = baseSchema + outboxSchema + httpSchema + imagesSchema + scheduleSchema + feedsSchema + inboxSchema + reactionSchema + FeedOriginsSchema
 
 const (
-	SchemaVersion = 10
+	SchemaVersion = 11
 	markerKey     = "afterlink-library"
 )
 
@@ -67,7 +72,7 @@ type Library struct {
 	conn      *pgx.Conn
 	objects   Objects
 	id        string
-	deletion  bool // есть расширение схемы 10, независимо от прав текущего клиента
+	deletion  bool // есть расширение удаления статей, независимо от прав текущего клиента
 	reactions bool
 	deleter   objectDeleter
 	outboxNow *time.Time // nil uses PostgreSQL time
@@ -156,6 +161,9 @@ func Open(ctx context.Context, conn *pgx.Conn, objects Objects) (*Library, error
 		EXISTS(SELECT FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.discoveries') AND conname='discovery_reaction_v1' AND convalidated)
 		FROM public.library_meta WHERE singleton`).Scan(&l.id, &version, &ready, &l.deletion, &l.reactions); err != nil {
 		return nil, cmp.Or(ctx.Err(), ErrDatabase)
+	}
+	if version == 10 && ready {
+		return nil, store.ErrUpgradeRequired
 	}
 	if version != SchemaVersion || !ready {
 		return nil, ErrBinding

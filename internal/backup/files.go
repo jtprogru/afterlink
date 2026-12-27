@@ -22,6 +22,7 @@ import (
 
 const manifestName = "manifest.json"
 const manifestSum = "manifest.sha256"
+const legacySchema = 10
 
 type Manifest struct {
 	Library, Build, DumpSHA256, ArticlesSHA256, FeedsSHA256 string
@@ -183,12 +184,12 @@ func (f *Files) digest(ctx context.Context, name string) (string, int64, error) 
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-func (m *Manifest) check(ctx context.Context, f *Files, creating bool) error {
+func (m *Manifest) check(ctx context.Context, f *Files, creating bool, schema int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	id, err := hex.DecodeString(m.Library)
-	if err != nil || len(id) != 16 || m.Library != strings.ToLower(m.Library) || m.Schema != postgres.SchemaVersion ||
+	if err != nil || len(id) != 16 || m.Library != strings.ToLower(m.Library) || m.Schema != schema ||
 		strings.TrimSpace(m.Build) == "" || m.Created.IsZero() || m.Snapshots < 0 || m.Unfinished < 0 ||
 		m.Stats.Objects != len(m.Objects) || m.Stats.NotUploaded < 0 || m.Stats.Unreferenced != 0 || m.Stats.UnreferencedBytes != 0 {
 		return errors.New("неверный манифест копии")
@@ -261,7 +262,7 @@ func Create(ctx context.Context, dir string, fill func(*Files) (Manifest, error)
 	if err != nil {
 		return err
 	}
-	if err := m.check(ctx, f, true); err != nil {
+	if err := m.check(ctx, f, true, postgres.SchemaVersion); err != nil {
 		return err
 	}
 	// Манифест публикуем без замены имени после синхронизации всего комплекта.
@@ -290,7 +291,15 @@ func Create(ctx context.Context, dir string, fill func(*Files) (Manifest, error)
 	return nil
 }
 
-func Verify(ctx context.Context, dir string) (m Manifest, err error) {
+func Verify(ctx context.Context, dir string) (Manifest, error) {
+	return verifyDir(ctx, dir, postgres.SchemaVersion)
+}
+
+func VerifyLegacy(ctx context.Context, dir string) (Manifest, error) {
+	return verifyDir(ctx, dir, legacySchema)
+}
+
+func verifyDir(ctx context.Context, dir string, schema int) (m Manifest, err error) {
 	if err := ctx.Err(); err != nil {
 		return Manifest{}, err
 	}
@@ -299,10 +308,10 @@ func Verify(ctx context.Context, dir string) (m Manifest, err error) {
 		return Manifest{}, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
-	return f.verify(ctx)
+	return f.verify(ctx, schema)
 }
 
-func (f *Files) verify(ctx context.Context) (m Manifest, err error) {
+func (f *Files) verify(ctx context.Context, schema int) (m Manifest, err error) {
 	r, err := f.Read(manifestName)
 	if err != nil {
 		return Manifest{}, err
@@ -326,7 +335,7 @@ func (f *Files) verify(ctx context.Context) (m Manifest, err error) {
 	if err = errors.Join(err, sidecar.Close()); err != nil || string(sum) != hex.EncodeToString(h.Sum(nil))+"\n" {
 		return Manifest{}, errors.Join(err, store.ErrConflict)
 	}
-	if err := m.check(ctx, f, false); err != nil {
+	if err := m.check(ctx, f, false, schema); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil

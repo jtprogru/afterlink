@@ -103,6 +103,26 @@ func testFeeds(t *testing.T, ctx context.Context, l, second *Library) {
 	if _, err := gate.Reserve(ctx, groups, ms, 100); !errors.Is(err, store.ErrLease) {
 		t.Fatal("вторая попытка с тем же токеном", err)
 	}
+	// Ответ пришёл после смены формата. Маркер прежний, аренда ещё действительна.
+	if _, err := second.conn.Exec(ctx, `UPDATE public.library_meta SET schema_version=schema_version+1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, l.conn, l.objects); !errors.Is(err, ErrBinding) {
+		t.Fatal("открыт несовместимый формат", err)
+	}
+	if _, err := l.Session(ctx, second.conn); !errors.Is(err, ErrBinding) {
+		t.Fatal("новая сессия на несовместимом формате", err)
+	}
+	const late = "https://late.example/article"
+	issue := store.FeedIssue{Format: "RSS", Read: 1, Candidates: []store.FeedCandidate{{
+		Key: "guid:late", URL: late, Identity: "url:" + late, Digest: feeds.Digest("url:" + late),
+	}}}
+	if _, _, err := l.AcceptFeed(ctx, f, clock, issue); !errors.Is(err, ErrBinding) {
+		t.Fatal("старый обработчик принял выпуск после смены формата", err)
+	}
+	if _, err := second.conn.Exec(ctx, `UPDATE public.library_meta SET schema_version=$1`, SchemaVersion); err != nil {
+		t.Fatal(err)
+	}
 	control(id, 2, "retire")
 	if _, err := l.FailFeed(ctx, f, clock, "HTTP 429", false, 4000, 1); !errors.Is(err, store.ErrLease) {
 		t.Fatal("запись после отписки", err)

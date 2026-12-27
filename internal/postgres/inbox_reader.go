@@ -66,13 +66,13 @@ func (l *Library) Inbox(ctx context.Context, filter store.InboxFilter) (store.In
 		}
 		rows, err := tx.Query(ctx, `SELECT d.discovery_id,d.url,d.title,d.author,coalesce(d.published_at,''),
 			d.first_seen_at,d.last_seen_at,d.decision,coalesce(d.article_id,''),d.identity,
-			a.current_snapshot_id IS NOT NULL AND NOT a.needs_check,origins.feeds,`+reaction+`
+			a.current_snapshot_id IS NOT NULL AND NOT a.needs_check,coalesce(origins.feeds,'[]'::jsonb),d.origin_removed,`+reaction+`
 			FROM public.discoveries d LEFT JOIN public.articles a ON a.id=d.article_id
-			JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(`+feedFields+`,
+			LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(`+feedFields+`,
 				'FirstSeen',o.first_seen_at,'LastSeen',o.last_seen_at) ORDER BY `+feedOrder+`) AS feeds
 				FROM public.discovery_origins o JOIN public.feeds f USING(feed_id)
-				WHERE o.discovery_id=d.discovery_id) origins ON origins.feeds IS NOT NULL
-			WHERE `+where+` AND ($3::text='' OR `+reaction+`=coalesce(nullif($3,'none'),''))
+				WHERE o.discovery_id=d.discovery_id) origins ON true
+			WHERE (origins.feeds IS NOT NULL OR d.origin_removed) AND `+where+` AND ($3::text='' OR `+reaction+`=coalesce(nullif($3,'none'),''))
 			AND ($1::bigint=0 OR EXISTS (SELECT FROM public.discovery_origins o
 				WHERE o.discovery_id=d.discovery_id AND o.feed_id=$1))
 			ORDER BY `+order+`,d.discovery_id DESC LIMIT $2`, filter.SubscriptionID, limit, filter.Reaction)
@@ -86,7 +86,7 @@ func (l *Library) Inbox(ctx context.Context, filter store.InboxFilter) (store.In
 		for rows.Next() {
 			var d store.Discovery
 			var identity string
-			if err := rows.Scan(&d.ID, &d.URL, &d.Title, &d.Author, &d.PublishedAt, &d.FirstSeen, &d.LastSeen, &d.Decision, &d.ArticleID, &identity, &d.Local, &d.Feeds, &d.Reaction); err != nil {
+			if err := rows.Scan(&d.ID, &d.URL, &d.Title, &d.Author, &d.PublishedAt, &d.FirstSeen, &d.LastSeen, &d.Decision, &d.ArticleID, &identity, &d.Local, &d.Feeds, &d.OriginRemoved, &d.Reaction); err != nil {
 				return err
 			}
 			if q != "" && !strings.Contains(strings.ToLower(d.Title), q) && !strings.Contains(strings.ToLower(d.Author), q) {

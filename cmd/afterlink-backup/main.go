@@ -12,12 +12,16 @@ import (
 
 	"github.com/jtprogru/afterlink/internal/backup"
 	"github.com/jtprogru/afterlink/internal/pgconfig"
+	"github.com/jtprogru/afterlink/internal/postgres"
 )
 
 var version = "dev"
 
 const usage = `afterlink-backup create|restore --dir /путь/к/комплекту --offline
 afterlink-backup verify --dir /путь/к/комплекту
+afterlink-backup verify-legacy --dir /путь/к/комплекту
+afterlink-backup upgrade --dir /путь/к/комплекту --offline
+verify и restore требуют схему 11. verify-legacy проверяет копию схемы 10, upgrade переносит её в схему 11.
 --offline подтверждает, что все процессы записи остановлены. Восстанавливайте только собственный доверенный комплект в новую пустую пару.`
 
 func main() {
@@ -32,8 +36,8 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 		_, _ = fmt.Fprintln(out, usage)
 		return 0
 	}
-	verify := len(args) == 3 && args[0] == "verify"
-	offline := len(args) == 4 && (args[0] == "create" || args[0] == "restore") && args[3] == "--offline"
+	verify := len(args) == 3 && (args[0] == "verify" || args[0] == "verify-legacy")
+	offline := len(args) == 4 && (args[0] == "create" || args[0] == "restore" || args[0] == "upgrade") && args[3] == "--offline"
 	if !verify && !offline || args[1] != "--dir" || !filepath.IsAbs(args[2]) || filepath.Clean(args[2]) != args[2] || args[2] == "/" {
 		_, _ = fmt.Fprintln(diag, usage)
 		return 2
@@ -42,15 +46,19 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 	var m backup.Manifest
 	var err error
 	if verify {
-		m, err = backup.Verify(ctx, dir)
+		check := backup.Verify
+		if action == "verify-legacy" {
+			check = backup.VerifyLegacy
+		}
+		m, err = check(ctx, dir)
 		if err != nil {
-			_, _ = fmt.Fprintln(diag, "Комплект не прошёл проверку. Проверьте путь, права и целостность файлов.")
+			_, _ = fmt.Fprintln(diag, "Комплект не прошёл проверку. Проверьте версию схемы, путь, права и целостность файлов.")
 			return 1
 		}
 	}
 	var report string
 	if offline {
-		cfg, objects, e := pgconfig.Config("afterlink", action == "restore")
+		cfg, objects, e := pgconfig.Config("afterlink", action == "restore" || action == "upgrade")
 		if e != nil {
 			_, _ = fmt.Fprintln(diag, pgconfig.ErrSettings)
 			return 1
@@ -58,9 +66,14 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 		if action == "create" {
 			m, err = backup.Capture(ctx, dir, version, cfg, objects)
 		} else {
+			restore := backup.Restore
+			if action == "upgrade" {
+				restore = backup.Upgrade
+				report = fmt.Sprintf(" target_schema=%d", postgres.SchemaVersion)
+			}
 			var timing backup.Timing
-			m, timing, err = backup.Restore(ctx, dir, cfg, objects)
-			report = fmt.Sprintf(" archive=%s index=%s", timing.Archive, timing.Index)
+			m, timing, err = restore(ctx, dir, cfg, objects)
+			report += fmt.Sprintf(" archive=%s index=%s", timing.Archive, timing.Index)
 			if err != nil && timing.Archive > 0 {
 				_, _ = fmt.Fprintln(diag, "Ошибка: архив восстановлен, поиск неполный. Проверьте search status и повторите search rebuild после устранения причины."+report)
 				return 1

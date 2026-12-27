@@ -29,6 +29,15 @@ func RestoreArchive(ctx context.Context, conn *pgx.Conn, target Objects, id stri
 	if !empty {
 		return store.ErrConflict
 	}
+	// Отсутствие связи допустимо только после явного удаления последней подписки.
+	var conflict bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT FROM public.discoveries d
+		WHERE d.origin_removed = EXISTS (SELECT FROM public.discovery_origins o WHERE o.discovery_id=d.discovery_id))`).Scan(&conflict); err != nil {
+		return ErrDatabase
+	}
+	if conflict {
+		return store.ErrConflict
+	}
 	refs, err := references(ctx, conn)
 	if err != nil {
 		return err

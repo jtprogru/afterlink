@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -14,14 +15,15 @@ var schema string
 const databaseName = "afterlink.sqlite3"
 
 var (
-	ErrCleanupPending = errors.New("удаление файлов не подтверждено")
-	ErrConflict       = errors.New("состояние изменилось")
-	ErrInvalid        = errors.New("некорректные данные")
-	ErrNotFound       = errors.New("не найдено")
-	ErrLease          = errors.New("право на выполнение утрачено")
-	ErrBinding        = errors.New("не совпадает идентификатор или версия библиотеки")
-	ErrDatabase       = errors.New("база данных недоступна или схема не установлена")
-	ErrBucket         = errors.New("не удалось проверить хранилище файлов")
+	ErrCleanupPending  = errors.New("удаление файлов не подтверждено")
+	ErrConflict        = errors.New("состояние изменилось")
+	ErrInvalid         = errors.New("некорректные данные")
+	ErrNotFound        = errors.New("не найдено")
+	ErrLease           = errors.New("право на выполнение утрачено")
+	ErrBinding         = errors.New("не совпадает идентификатор или версия библиотеки")
+	ErrUpgradeRequired = fmt.Errorf("требуется отдельное обновление библиотеки с версии 10, см. docs/docker.md: %w", ErrBinding)
+	ErrDatabase        = errors.New("база данных недоступна или схема не установлена")
+	ErrBucket          = errors.New("не удалось проверить хранилище файлов")
 )
 
 type Queryer interface {

@@ -177,6 +177,28 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 	if p := inbox(f); p.Page != 2 || p.More || len(p.Items) != 1 || p.Items[0].ID != discoveries[start] {
 		t.Fatal("переполнение номера страницы", p)
 	}
+	// Без связи видны только находки, намеренно сохранённые при удалении подписки.
+	exec(`DELETE FROM public.discovery_origins WHERE discovery_id=ANY($1)`, []int64{oldest, skipID})
+	exec(`UPDATE public.discoveries SET origin_removed=true WHERE discovery_id=$1`, oldest)
+	for _, sort := range []string{"seen", "published", "source"} {
+		for _, state := range []string{"new", "all"} {
+			filter := store.InboxFilter{State: state, Sort: sort, Page: 1, Query: "БЕЗ", Reaction: "dislike"}
+			page := inbox(filter)
+			if len(page.Items) != 1 || page.Items[0].ID != oldest || !page.Items[0].OriginRemoved || page.Items[0].Feeds == nil || len(page.Items[0].Feeds) != 0 {
+				t.Fatal("потеряна находка без подписок", sort, state, page)
+			}
+			filter.SubscriptionID = unnamed
+			if len(inbox(filter).Items) != 0 {
+				t.Fatal("находка попала в фильтр подписки")
+			}
+		}
+	}
+	if p := inbox(store.InboxFilter{State: "new", Sort: "source", Page: 2, Query: "Без адаптера"}); len(p.Items) != 1 || p.Items[0].ID != oldest {
+		t.Fatal("находка без подписки должна идти последней", p)
+	}
+	if p := inbox(store.InboxFilter{State: "skipped", Sort: "source", Page: 1, Query: "Пропуск"}); len(p.Items) != 0 {
+		t.Fatal("показана повреждённая находка без флага")
+	}
 	v.Del("generation")
 	reader := *l
 	reader.objects = duringRead{l.objects, func() {

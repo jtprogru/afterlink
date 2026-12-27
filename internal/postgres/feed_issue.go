@@ -203,7 +203,9 @@ func (c *feedCounts) observe(ctx context.Context, tx pgx.Tx, f store.FeedLease, 
 		INSERT INTO public.discovery_origins AS d SELECT $1,feed_id,first_seen_at,last_seen_at FROM public.feed_seen WHERE identity_digest=$2
 		ON CONFLICT(discovery_id,feed_id) DO UPDATE SET last_seen_at=excluded.last_seen_at
 		WHERE excluded.last_seen_at IS NOT NULL AND (d.last_seen_at IS NULL OR d.last_seen_at < excluded.last_seen_at)
-		RETURNING old.feed_id IS NULL AS added)
+		RETURNING old.feed_id IS NULL AS added),
+		relinked AS (UPDATE public.discoveries SET origin_removed=false
+			WHERE discovery_id=$1 AND origin_removed AND EXISTS (SELECT FROM origins WHERE added))
 		SELECT count(*) FROM origins WHERE added`, id, o.Digest).Scan(&added)
 	c.links += added
 	return err
