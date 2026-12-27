@@ -45,14 +45,17 @@ func safeOutput(t *testing.T, out string) {
 	}
 }
 
-func startApp(t *testing.T, ctx context.Context, dir string, background bool) (get func(string, int, string), stop func()) {
+func startApp(t *testing.T, ctx context.Context, dir string, background bool) (get func(string, int, string), stop func(), base string) {
 	t.Helper()
 	args := []string{"serve", "--port", "0"}
 	if background {
 		args = append(args, "--worker")
 	}
 	cmd := appCommand(t, ctx, dir, args...)
-	pipe, err := cmd.StderrPipe()
+	cmd.Env = append(cmd.Environ(), "AFTERLINK_LOG_FORMAT=text", "AFTERLINK_LOG_LEVEL=info")
+	var diag bytes.Buffer
+	cmd.Stderr = &diag
+	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +72,9 @@ func startApp(t *testing.T, ctx context.Context, dir string, background bool) (g
 	line, err := log.ReadString('\n')
 	safeOutput(t, line)
 	if err != nil || !strings.HasPrefix(line, "Afterlink: http://127.0.0.1:") {
-		t.Fatal("ошибка запуска сервера", err, line)
+		t.Fatal("ошибка запуска сервера", err)
 	}
-	base := strings.TrimSpace(strings.TrimPrefix(line, "Afterlink: "))
+	base = strings.TrimSpace(strings.TrimPrefix(line, "Afterlink: "))
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	get = func(path string, status int, want string) {
 		t.Helper()
@@ -97,11 +100,44 @@ func startApp(t *testing.T, ctx context.Context, dir string, background bool) (g
 		}
 		data, err := io.ReadAll(log)
 		safeOutput(t, string(data))
-		if waitErr := cmd.Wait(); err != nil || waitErr != nil {
-			t.Fatal("остановка сервера", err, waitErr, string(data))
+		if waitErr := cmd.Wait(); err != nil || waitErr != nil || diag.Len() != 0 || !bytes.Contains(data, []byte("event=server.ready")) || !bytes.Contains(data, []byte("event=service.stopped")) || background != bytes.Contains(data, []byte("event=worker.ready")) {
+			t.Fatal("остановка сервера или нарушение потоков вывода", err, waitErr)
 		}
 	}
-	return get, stop
+	return get, stop, base
+}
+
+// Разрываем HTTP только после того, как запрос занял общую сессию PostgreSQL.
+func abortCatalog(t *testing.T, ctx context.Context, l *Library, base string) {
+	t.Helper()
+	tx, err := l.conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `LOCK TABLE public.articles IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	host := strings.TrimPrefix(base, "http://")
+	browser, err := new(net.Dialer).DialContext(ctx, "tcp4", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = browser.Close() }()
+	if _, err := fmt.Fprintf(browser, "GET /catalog HTTP/1.1\r\nHost: %s\r\n\r\n", host); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(4 * time.Second); ; {
+		var waiting bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_locks WHERE relation='public.articles'::regclass AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&waiting)
+		if err != nil || time.Now().After(deadline) {
+			t.Fatal("запрос каталога не занял сессию", err)
+		}
+		if waiting {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestApp(t *testing.T) {
@@ -178,7 +214,7 @@ func TestApp(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	cli(1, "не удалось занять локальный порт", "serve", "--worker", "--port", fmt.Sprint(ln.Addr().(*net.TCPAddr).Port))
 	for _, background := range []bool{false, true} {
-		get, stop := startApp(t, ctx, dir, background)
+		get, stop, base := startApp(t, ctx, dir, background)
 		get("/healthz", 200, `"ok"`)
 		get("/sources", 200, "Не опрашивать")
 		if background {
@@ -199,6 +235,8 @@ func TestApp(t *testing.T) {
 			}
 			get("/search?q=81002", 200, "Уцелевший документ")
 		} else {
+			abortCatalog(t, ctx, l, base)
+			get("/catalog", 200, "Проверка 81001")
 			cli(0, "markdown=1 indexed=1 lag=0", "search", "status")
 		}
 		stop()
@@ -213,7 +251,7 @@ func TestApp(t *testing.T) {
 	if _, err := tx.Exec(ctx, `SELECT FROM public.library_meta FOR UPDATE`); err != nil {
 		t.Fatal(err)
 	}
-	get, stop := startApp(t, ctx, dir, true)
+	get, stop, _ := startApp(t, ctx, dir, true)
 	for {
 		var blocked int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND cardinality(pg_blocking_pids(pid))>0`).Scan(&blocked); err != nil {
@@ -234,8 +272,9 @@ func TestApp(t *testing.T) {
 	}
 	seed("81003")
 	cmd := appCommand(t, ctx, dir, "worker")
-	var log bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &log, &log
+	var log, diag bytes.Buffer
+	cmd.Env = append(cmd.Environ(), "AFTERLINK_LOG_FORMAT=text", "AFTERLINK_LOG_LEVEL=info")
+	cmd.Stdout, cmd.Stderr = &log, &diag
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +299,8 @@ func TestApp(t *testing.T) {
 	}
 	err = cmd.Wait()
 	safeOutput(t, log.String())
-	if err != nil || strings.Contains(log.String(), "Afterlink: http://") {
-		t.Fatal("отдельный worker", err, log.String())
+	if err != nil || diag.Len() != 0 || strings.Contains(log.String(), "Afterlink: http://") || !strings.Contains(log.String(), "event=job.finished") || !strings.Contains(log.String(), "outcome=published") || !strings.Contains(log.String(), "event=service.stopped") {
+		t.Fatal("отдельный worker", err)
 	}
 	list, err := l.Feeds(ctx)
 	if err != nil || len(list) != 1 || list[0].LastAttemptAt != 0 {

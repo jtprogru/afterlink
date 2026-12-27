@@ -261,6 +261,7 @@ run_preview() {
   use_object_client "$1"
   if [[ $1 == --app-web ]]; then
     scenario=app
+    export AFTERLINK_LOG_FORMAT=text
     enable_deletion
     run_checked TestMissingWebFixture
     if [[ ${INSTALLED_UI:-} == 1 ]]; then export AFTERLINK_UI=installed; fi

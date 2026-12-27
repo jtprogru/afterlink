@@ -5,8 +5,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jtprogru/afterlink/internal/logging"
 )
 
 func TestPostgresCLI(t *testing.T) {
@@ -57,6 +62,13 @@ func TestAppConfigCompose(t *testing.T) {
 	} {
 		t.Setenv(key, value)
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var out, diag bytes.Buffer
+	t.Setenv("AFTERLINK_LOG_FORMAT", "json")
+	if code := run(ctx, []string{"worker"}, &out, &diag); code != 1 || diag.Len() != 0 || !strings.Contains(out.String(), `"stage":"connect"`) || strings.Contains(out.String(), "synthetic") {
+		t.Fatal("ошибка открытия не попала в журнал сервиса")
+	}
 	for _, tc := range []struct{ command, readOnly, app string }{
 		{"worker", "off", "afterlink-worker"}, {"serve", "off", ""}, {"status", "on", ""},
 		{"search status", "on", ""}, {"verify", "on", ""}, {"export feeds", "on", ""}, {"export articles", "on", ""},
@@ -72,9 +84,31 @@ func TestBackgroundCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	wait := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
-	if err := runConsumers(ctx, wait, wait); err != nil {
+	if err := runConsumers(ctx, consumer{"queue", wait}, consumer{"indexer", wait}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestBackgroundSummary(t *testing.T) {
+	t.Setenv("AFTERLINK_LOG_FORMAT", "text")
+	t.Setenv("AFTERLINK_LOG_LEVEL", "info")
+	synctest.Test(t, func(t *testing.T) {
+		var out bytes.Buffer
+		l, _, err := logging.New(&out, "worker", "postgres")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := logging.WithWorkerStats(logging.WithLogger(t.Context(), l))
+		err = runConsumers(ctx, consumer{"queue", func(ctx context.Context) error {
+			logging.Stats(ctx).QueueCheck(false, time.Now())
+			time.Sleep(10*time.Minute + time.Second)
+			logging.Stats(ctx).Finished("failed")
+			return nil
+		}})
+		if err != nil || strings.Count(out.String(), "event=worker.summary") != 2 || strings.Count(out.String(), "last_queue_check_at=") != 3 || !strings.Contains(out.String(), "Нет доступных заданий") || !strings.Contains(out.String(), "не проверялась") || strings.Count(out.String(), "failed=1") != 1 {
+			t.Fatal("неверная сводка")
+		}
+	})
 }
 
 func TestBackgroundFailure(t *testing.T) {
@@ -84,9 +118,21 @@ func TestBackgroundFailure(t *testing.T) {
 		stopped <- struct{}{}
 		return ctx.Err()
 	}
-	err := runConsumers(t.Context(), wait, wait, func(context.Context) error { return context.DeadlineExceeded })
-	if err != context.DeadlineExceeded {
+	var out bytes.Buffer
+	t.Setenv("AFTERLINK_LOG_FORMAT", "text")
+	t.Setenv("AFTERLINK_LOG_LEVEL", "info")
+	l, _, err := logging.New(&out, "worker", "postgres")
+	if err != nil {
 		t.Fatal(err)
+	}
+	ctx := logging.WithLogger(t.Context(), l)
+	err = runConsumers(ctx, consumer{"queue", wait}, consumer{"indexer", wait}, consumer{"poller", func(context.Context) error { return context.DeadlineExceeded }})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	serviceResult(ctx, options{command: "worker"}, err, 0)
+	if strings.Count(out.String(), "level=ERROR") != 1 || !strings.Contains(out.String(), "stage=poller") || strings.Count(out.String(), "event=consumer.stopped") != 3 {
+		t.Fatal("потерян источник остановки")
 	}
 	if len(stopped) != 2 {
 		t.Fatal("не все фоновые задачи освободили свои сессии")

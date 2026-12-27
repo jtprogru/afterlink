@@ -29,6 +29,39 @@ const (
 	empty     = "articles=0 snapshots=0 jobs=0 batches=0 schedules=0 sources=0 subscriptions=0 feeds=0 discoveries=0 checks=0 attempts=0 queued=0 running=0 retry_wait=0 succeeded=0 failed=0 cancelled=0"
 )
 
+func TestClosedServiceLog(t *testing.T) {
+	s := newInstallation(t)
+	s.cli(0, "init")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := s.command(ctx, "worker")
+	reader, writer, err := os.Pipe()
+	check(t, err)
+	check(t, reader.Close())
+	cmd.Stdout = writer
+	var diag bytes.Buffer
+	cmd.Stderr = &diag
+	check(t, cmd.Start())
+	check(t, writer.Close())
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
+	for strings.HasSuffix(s.status(empty), "heartbeat_ms=0") {
+		if ctx.Err() != nil {
+			t.Fatal("закрытый stdout остановил обработчик")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	check(t, cmd.Process.Signal(syscall.SIGTERM))
+	check(t, cmd.Wait())
+	if diag.Len() != 0 {
+		t.Fatal("журнал перенаправлен в stderr")
+	}
+}
+
 func TestWorker(t *testing.T) {
 	s := newInstallation(t)
 	s.cli(0, "init")
@@ -64,6 +97,7 @@ func TestWorker(t *testing.T) {
 	}
 	check(t, cmd.Process.Signal(syscall.SIGTERM))
 	check(t, cmd.Wait())
+	contains(t, logs.String(), "event=worker.ready", "event=consumer.started", "event=consumer.stopped", "event=service.stopped")
 	if strings.Contains(logs.String(), "Afterlink: http://") {
 		t.Fatal("worker запустил веб-сервер")
 	}

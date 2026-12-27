@@ -25,12 +25,12 @@ func (l *Library) DeletionEnabled() bool {
 }
 
 // Сам дамп не даёт разрешения на удаление в восстановленном бакете.
-func (l *Library) EnableDeletion(ctx context.Context, client objectDeleter) error {
+func (l *Library) EnableDeletion(ctx context.Context, client objectDeleter) (int, error) {
 	if !l.deletion || client == nil {
-		return store.ErrConflict
+		return 0, store.ErrConflict
 	}
 	if err := l.checkObjectMarker(ctx, client); err != nil {
-		return err
+		return 0, err
 	}
 	l.deleter = client
 	return l.ResumeDeletion(ctx)
@@ -134,31 +134,37 @@ func (l *Library) DeleteArticle(ctx context.Context, id source.ArticleID, seq, e
 	if err != nil {
 		return err
 	}
-	return l.cleanupArticle(ctx, seq)
+	_, err = l.cleanupArticle(ctx, seq)
+	return err
 }
 
 // Повторяем только зафиксированные удаления, никогда не удаляем по префиксу.
-func (l *Library) ResumeDeletion(ctx context.Context) error {
+func (l *Library) ResumeDeletion(ctx context.Context) (int, error) {
 	if !l.deletion {
-		return nil
+		return 0, nil
 	}
 	if err := l.checkBinding(ctx); err != nil {
-		return err
+		return 0, err
 	}
 	rows, err := l.conn.Query(ctx, `SELECT seq FROM public.article_cleanup WHERE article_id IS NOT NULL ORDER BY seq`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	seqs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return err
+		return 0, err
 	}
+	count := 0
 	for _, seq := range seqs {
-		if err = l.cleanupArticle(ctx, seq); err != nil {
-			return err
+		done, err := l.cleanupArticle(ctx, seq)
+		if err != nil {
+			return count, err
+		}
+		if done {
+			count++
 		}
 	}
-	return l.cleanupLateUploads(ctx)
+	return count, l.cleanupLateUploads(ctx)
 }
 
 // Даже подтверждённый ключ мог быть записан повтором, пока первый PUT ещё в пути.
@@ -203,7 +209,7 @@ func (l *Library) removeObject(ctx context.Context, id source.ArticleID, key str
 	return nil
 }
 
-func (l *Library) cleanupArticle(ctx context.Context, seq int64) error {
+func (l *Library) cleanupArticle(ctx context.Context, seq int64) (bool, error) {
 	var id source.ArticleID
 	var keys []string
 	var safe bool
@@ -212,32 +218,35 @@ func (l *Library) cleanupArticle(ctx context.Context, seq int64) error {
 		AND NOT EXISTS(SELECT FROM (`+articleObjects+`) r WHERE object_key=ANY(c.object_keys))
 		FROM public.article_cleanup c WHERE seq=$1 AND article_id IS NOT NULL`, seq).Scan(&id, &keys, &safe)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil || !safe || !l.DeletionEnabled() {
-		return store.ErrCleanupPending
+		return false, store.ErrCleanupPending
 	}
 	for _, key := range keys {
 		if _, err := store.ParseArtifactKey(id, key); err != nil {
-			return store.ErrCleanupPending
+			return false, store.ErrCleanupPending
 		}
 	}
 	for _, key := range keys {
 		if err := l.removeObject(ctx, id, key); err != nil {
-			return err
+			return false, err
 		}
 	}
+	var done bool
 	err = l.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE public.article_cleanup SET article_id=NULL,object_keys='{}',
+		tag, err := tx.Exec(ctx, `UPDATE public.article_cleanup SET article_id=NULL,object_keys='{}',
 			removed_hashes=ARRAY(SELECT encode(sha256(convert_to(k,'UTF8')),'hex') FROM unnest(object_keys) k)
-			WHERE seq=$1 AND article_id=$2`, seq, id); err != nil {
+			WHERE seq=$1 AND article_id=$2`, seq, id)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM public.article_cleanup WHERE article_id IS NULL AND cardinality(removed_hashes)=0 AND seq<(SELECT max(seq) FROM public.article_cleanup)`)
+		done = tag.RowsAffected() == 1
+		_, err = tx.Exec(ctx, `DELETE FROM public.article_cleanup WHERE article_id IS NULL AND cardinality(removed_hashes)=0 AND seq<(SELECT max(seq) FROM public.article_cleanup)`)
 		return err
 	})
 	if err != nil {
-		return store.ErrCleanupPending
+		return false, store.ErrCleanupPending
 	}
-	return nil
+	return done, nil
 }

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jtprogru/afterlink/internal/store"
 )
 
 func cliTestDir(t *testing.T) string {
@@ -31,7 +33,11 @@ func invoke(t *testing.T, code int, args ...string) string {
 	if strings.Contains(out.String()+diag.String(), "секрет") {
 		t.Fatal("private argument leaked")
 	}
-	if code != 0 && diag.Len() == 0 {
+	if code == 1 && (args[0] == "serve" || args[0] == "worker") {
+		if diag.Len() != 0 || !strings.Contains(out.String(), "service.failed") || strings.Count(out.String(), "\n") != 1 {
+			t.Fatal("ожидалась одна ошибка сервиса только в stdout")
+		}
+	} else if code != 0 && diag.Len() == 0 {
 		t.Fatal("missing diagnostic")
 	}
 	return out.String()
@@ -61,6 +67,42 @@ func TestNoImplicitInit(t *testing.T) {
 	for _, cmd := range []string{"serve --host 0.0.0.0", "status --worker", "serve --port 0", "serve --port 65536", "schedule-once --at 2025-01-02T03:04:05", "schedule-once --at=", "schedule-once --at 2025-01-02T03:04:05+24:00", "schedule-once --at 2025-01-02T03:04:05+01:60"} {
 		invoke(t, 2, append(strings.Fields(cmd), "--data-dir", dir)...)
 	}
+}
+
+func TestOneShotLogging(t *testing.T) {
+	t.Setenv("AFTERLINK_LOG_FORMAT", "json")
+	t.Setenv("AFTERLINK_LOG_LEVEL", "debug")
+	dir := cliTestDir(t)
+	invoke(t, 0, "init", "--data-dir", dir)
+	for _, cmd := range []string{"work-once", "schedule-once", "search rebuild", "search update", "search status", "verify", "status"} {
+		if result := invoke(t, 0, append(strings.Fields(cmd), "--data-dir", dir)...); strings.Contains(result, `"event":`) || result == "" {
+			t.Fatal(cmd)
+		}
+	}
+	poll := func(code int, report, diagnostic string) {
+		t.Helper()
+		var out, diag bytes.Buffer
+		if got := run(t.Context(), []string{"feeds", "poll", "--data-dir", dir}, &out, &diag); got != code || out.String() != report || diag.String() != diagnostic {
+			t.Fatal("изменён отчёт feeds poll", got)
+		}
+	}
+	poll(0, "Лент: 0; ошибок: 0\n", "")
+	s, err := store.Open(t.Context(), dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A malformed stored URL fails locally, before transport or DNS.
+	_, err = s.RegisterSource(t.Context(), store.SourceInput{Host: "example.org", PathPrefix: "/", FeedURL: "invalid-secret", IntervalMinutes: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ChangeSubscription(t.Context(), 1, 1, "enable", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	poll(1, "Лента 1: небезопасный адрес или соединение; заблокировано до ручной проверки\nЛент: 1; ошибок: 1\n", "feeds poll: операция не выполнена\n")
 }
 
 func TestCleanInstallEmpty(t *testing.T) {
@@ -103,7 +145,10 @@ func TestBindBeforeWorker(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	invoke(t, 1, "serve", "--data-dir", dir, "--worker", "--port", fmt.Sprint(ln.Addr().(*net.TCPAddr).Port))
+	t.Setenv("AFTERLINK_LOG_FORMAT", "json")
+	if line := invoke(t, 1, "serve", "--data-dir", dir, "--worker", "--port", fmt.Sprint(ln.Addr().(*net.TCPAddr).Port)); !strings.Contains(line, `"stage":"listen"`) {
+		t.Fatal("нет этапа отказа")
+	}
 	if !strings.Contains(invoke(t, 0, "status", "--data-dir", dir), "heartbeat_ms=0") {
 		t.Fatal("worker started before listen")
 	}

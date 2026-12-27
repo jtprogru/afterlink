@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -34,8 +35,9 @@ const usage = usageHeader + `
 type options struct {
 	command, dir      string
 	output, format    string
-	port              int
+	port, resumed     int
 	worker, pollFeeds bool
+	jsonLogs          bool
 	at                time.Time
 }
 
@@ -156,7 +158,25 @@ func run(ctx context.Context, args []string, out, diag io.Writer) (code int) {
 			return 2
 		}
 	}
+	service := o.command == "serve" || o.command == "worker"
+	if service {
+		storage := "postgres"
+		if localLibrary {
+			storage = "sqlite"
+		}
+		logger, asJSON, err := logging.New(out, o.command, storage)
+		if err != nil {
+			_, _ = fmt.Fprintln(diag, err)
+			return 2
+		}
+		o.jsonLogs = asJSON
+		ctx = logging.WithLogger(ctx, logger)
+	}
+	started := time.Now()
 	report, err := execute(ctx, o, policy, out, diag)
+	if service && !errors.Is(err, errSettings) {
+		return serviceResult(ctx, o, err, time.Since(started))
+	}
 	if report != "" {
 		code = printResult(report)
 	}

@@ -38,11 +38,18 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 	readOnly := o.command == "status" || strings.HasPrefix(o.command, "search ") || strings.HasPrefix(o.command, "export ")
 	s, err := store.Open(ctx, o.dir, readOnly)
 	if err != nil {
+		if o.command == "serve" || o.command == "worker" {
+			return "", atStage("open", err)
+		}
 		_, _ = fmt.Fprintln(diag, "не удалось открыть библиотеку: проверьте каталог, права и формат")
 		return "", errReported
 	}
 	defer func() {
 		if closeErr := s.Close(); closeErr != nil {
+			if o.command == "serve" || o.command == "worker" {
+				err = errors.Join(err, atStage("close", closeErr))
+				return
+			}
 			_, _ = fmt.Fprintln(diag, "ошибка закрытия библиотеки")
 			if err == nil {
 				err = errReported
@@ -50,9 +57,12 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 		}
 	}()
 	client := &httpclient.Client{Store: s, Policy: policy}
+	queue := func(ctx context.Context) error {
+		return runConsumers(ctx, consumer{"queue", worker.New(s, client).Run})
+	}
 	switch o.command {
 	case "serve":
-		return "", serve(ctx, o, diag, policy.Timeout, func(host string) (http.Handler, error) { return web.New(s, client, host) }, worker.New(s, client).Run)
+		return "", serve(ctx, o, out, policy.Timeout, func(host string) (http.Handler, error) { return web.New(s, client, host) }, queue)
 	case "status":
 		report, err = s.Status(ctx)
 		if err == nil {
@@ -68,7 +78,7 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 	case "export articles", "export feeds":
 		return export(ctx, s, o)
 	case "worker":
-		return "", worker.New(s, client).Run(ctx)
+		return "", queue(ctx)
 	case "work-once":
 		return worker.New(s, client).Once(ctx)
 	case "schedule-once":

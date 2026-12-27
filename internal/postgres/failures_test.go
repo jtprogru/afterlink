@@ -84,7 +84,7 @@ func TestFailures(t *testing.T) {
 	checkReader(&wrong, 503, "Не совпадает идентификатор или версия библиотеки.")
 	dir := t.TempDir()
 	path := "/articles/" + string(id) + "/read"
-	get, stop := startApp(t, ctx, dir, false)
+	get, stop, _ := startApp(t, ctx, dir, false)
 	get(path, 200, "Проверка перезапуска")
 	if _, err := l.conn.Exec(ctx, `UPDATE library_meta SET instance_id=repeat('0',32)`); err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestFailures(t *testing.T) {
 		}
 		t.Setenv("PGPORT", port)
 		t.Setenv("AWS_ENDPOINT_URL_S3", endpoint)
-		get, stop = startApp(t, ctx, dir, false)
+		get, stop, _ = startApp(t, ctx, dir, false)
 		get(path, 200, "Проверка перезапуска")
 		reopened := open()
 		checkReader(reopened, 200, "Проверка перезапуска")

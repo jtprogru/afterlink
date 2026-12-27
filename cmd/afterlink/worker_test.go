@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestLogConfiguration(t *testing.T) {
+	args := []string{"worker"}
+	if localLibrary {
+		args = append(args, "--data-dir", t.TempDir())
+	}
+	for _, key := range []string{"AFTERLINK_LOG_LEVEL", "AFTERLINK_LOG_FORMAT"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "secret")
+			var out, diag bytes.Buffer
+			if run(t.Context(), args, &out, &diag) != 2 || out.Len() != 0 || !strings.Contains(diag.String(), key) || strings.Contains(diag.String(), "secret") {
+				t.Fatal("неверная проверка настроек журнала")
+			}
+			if run(t.Context(), []string{"--help"}, &out, &diag) != 0 {
+				t.Fatal("справка зависит от настроек")
+			}
+		})
+	}
+}
+
 func TestWorkerCLI(t *testing.T) {
 	if !strings.Contains(usage, "\n  worker ") {
 		t.Error("в справке нет команды worker")

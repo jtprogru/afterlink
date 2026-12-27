@@ -62,8 +62,8 @@ func TestDeleteArticle(t *testing.T) {
 		t.Fatal("после восстановления нет отдельного разрешения", err)
 	}
 	deleter := deletionClient(t)
-	if err = l.EnableDeletion(ctx, deleter); err != nil || !l.DeletionEnabled() {
-		t.Fatal("не включено удаление", err)
+	if count, e := l.EnableDeletion(ctx, deleter); e != nil || count != 0 || !l.DeletionEnabled() {
+		t.Fatal("не включено удаление", count, e)
 	}
 	before, err := l.WalkArchive(ctx, nil)
 	if err != nil {
@@ -144,7 +144,7 @@ func TestDeleteArticle(t *testing.T) {
 	if _, err = conn.Exec(ctx, `INSERT INTO public.article_cleanup(seq,article_id,object_keys) VALUES($1,$2,ARRAY[$3::text])`, c.Seq, id, c.Current.HTML.Key); err != nil {
 		t.Fatal(err)
 	}
-	if err = l.ResumeDeletion(ctx); !errors.Is(err, store.ErrCleanupPending) {
+	if _, err = l.ResumeDeletion(ctx); !errors.Is(err, store.ErrCleanupPending) {
 		t.Fatal("принят журнал с действующим ключом", err)
 	}
 	if _, err = conn.Exec(ctx, `DELETE FROM public.article_cleanup WHERE seq=$1`, c.Seq); err != nil {
@@ -180,8 +180,8 @@ func TestDeleteArticle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = l.EnableDeletion(ctx, deleter); err != nil {
-		t.Fatal(err)
+	if count, e := l.EnableDeletion(ctx, deleter); e != nil || count != 1 {
+		t.Fatal("не подтверждено возобновление одной очистки", count, e)
 	}
 	if stats, err := l.WalkArchive(ctx, nil); err != nil || stats != before {
 		t.Fatal("архив после повтора", stats, before, err)
@@ -229,7 +229,7 @@ func TestDeleteArticle(t *testing.T) {
 	if err = bucket.PutIfAbsent(ctx, lateKey, raw); err != nil {
 		t.Fatal(err)
 	}
-	if err = l.ResumeDeletion(ctx); err != nil {
+	if _, err = l.ResumeDeletion(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if stats, err := l.WalkArchive(ctx, nil); err != nil || stats != before {
@@ -253,7 +253,7 @@ func TestDeleteArticle(t *testing.T) {
 	if err = bucket.PutIfAbsent(ctx, published.Current.HTML.Key, raw); err != nil {
 		t.Fatal(err)
 	}
-	if err = l.ResumeDeletion(ctx); err != nil {
+	if _, err = l.ResumeDeletion(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if stats, err := l.WalkArchive(ctx, nil); err != nil || stats != before {

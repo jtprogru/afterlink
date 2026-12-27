@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/pgconfig"
 	"github.com/jtprogru/afterlink/internal/postgres"
 	"github.com/jtprogru/afterlink/internal/rustfs"
@@ -47,7 +48,7 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 	}
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		return "", postgres.ErrDatabase
+		return "", atStage("connect", postgres.ErrDatabase)
 	}
 	defer func() { err = errors.Join(err, conn.Close(context.Background())) }()
 	if o.command == "init" {
@@ -58,7 +59,7 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 	}
 	l, err := postgres.Open(ctx, conn, bucket)
 	if err != nil {
-		return "", err
+		return "", atStage("open", err)
 	}
 	client := &httpclient.Client{Policy: policy}
 	switch o.command {
@@ -69,8 +70,8 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 			if err != nil {
 				return "", errSettings
 			}
-			if err := l.EnableDeletion(ctx, deleter); err != nil {
-				return "", err
+			if o.resumed, err = l.EnableDeletion(ctx, deleter); err != nil {
+				return "", atStage("cleanup", err)
 			}
 		}
 		newApp := web.NewDirect
@@ -84,7 +85,7 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 			}
 			return sessionHandler(ctx, h, policy.Timeout+30*time.Second), nil
 		}
-		return "", serve(ctx, o, diag, policy.Timeout, build, func(ctx context.Context) error { return background(ctx, cfg, l, client, false) })
+		return "", serve(ctx, o, out, policy.Timeout, build, func(ctx context.Context) error { return background(ctx, cfg, l, client, false) })
 	case "status":
 		return l.Status(ctx)
 	case "verify":
@@ -145,16 +146,29 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 func sessionHandler(ctx context.Context, h http.Handler, timeout time.Duration) http.Handler {
 	slot := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		o := web.ObservationFrom(r.Context())
 		request, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		select {
 		case slot <- struct{}{}:
 			defer func() { <-slot }()
 		case <-r.Context().Done():
+			if o != nil {
+				o.Wait, o.Outcome = new(time.Since(start)), "client_cancelled"
+			}
 			return
 		case <-request.Done():
+			if o != nil {
+				o.Wait, o.Outcome, o.Reason = new(time.Since(start)), "busy", "busy"
+			}
 			http.Error(w, "Библиотека занята", http.StatusServiceUnavailable)
 			return
+		}
+		if o != nil {
+			o.Wait = new(time.Since(start))
+			request = web.WithObservation(request, o)
+			request = logging.WithLogger(request, logging.From(r.Context()))
 		}
 		h.ServeHTTP(w, r.WithContext(request))
 	})
@@ -169,41 +183,21 @@ func background(ctx context.Context, cfg *pgx.ConnConfig, app *postgres.Library,
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return postgres.ErrDatabase
+			return atStage("session", postgres.ErrDatabase)
 		}
 		defer func() { err = errors.Join(err, conn.Close(context.Background())) }()
 		sessions[i], err = app.Session(ctx, conn)
 		if err != nil {
-			return err
+			return atStage("session", err)
 		}
 	}
-	consumers := []func(context.Context) error{
-		func(ctx context.Context) error { return worker.RunQueue(ctx, sessions[0], client) },
-		sessions[1].RunIndexer,
+	consumers := []consumer{
+		{"queue", func(ctx context.Context) error { return worker.RunQueue(ctx, sessions[0], client) }},
+		{"indexer", sessions[1].RunIndexer},
 	}
 	if pollFeeds {
 		// Только у отдельного worker основная сессия не занята HTTP-сервером.
-		consumers = append(consumers, func(ctx context.Context) error { return feeds.RunPoller(ctx, app, client) })
+		consumers = append(consumers, consumer{"poller", func(ctx context.Context) error { return feeds.RunPoller(ctx, app, client) }})
 	}
-	return runConsumers(ctx, consumers...)
-}
-
-func runConsumers(ctx context.Context, consumers ...func(context.Context) error) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	done := make(chan error, len(consumers))
-	for _, run := range consumers {
-		go func() { done <- run(ctx) }()
-	}
-	first := <-done
-	if ctx.Err() != nil && errors.Is(first, context.Canceled) {
-		first = nil
-	}
-	stop()
-	for range consumers[1:] {
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			first = errors.Join(first, err)
-		}
-	}
-	return first
+	return runConsumers(logging.WithWorkerStats(ctx), consumers...)
 }
