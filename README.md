@@ -69,9 +69,12 @@ make docker-stop          # Остановить все четыре служб�
 ```sh
 make docker-worker-up     # Запустить отдельно после остановки
 make docker-worker-check  # Сверить образ, настройки и сеансы PostgreSQL
-make docker-worker-logs   # Последние 100 строк журнала
+make docker-worker-logs   # Последние 100 строк журнала обработчика
+make docker-backend-logs SINCE=15m TAIL=300  # Сервер и обработчик вместе
 make docker-worker-stop   # Остановить только обработчик
 ```
+
+В [общем журнале](docs/docker.md#журналы-сервера-и-обработчика) найдите `action=article.enqueue`, затем по `job_id` — `job.finished`. Для непрерывного просмотра используйте `make docker-backend-logs FOLLOW=1`. По умолчанию `serve` и `worker` пишут события в `stdout` в формате `text` с уровня `info`. Без Docker можно задать, например, `AFTERLINK_LOG_FORMAT=json afterlink worker --data-dir "$DIR"` вместо обычного запуска обработчика. Разовые команды по-прежнему выводят только свой отчёт.
 
 После `make docker-stop` или пересборки образа запускайте все службы в прежнем режиме: `make docker-up SPLIT_UI=1` для Vue или `make docker-up` для встроенного интерфейса.
 

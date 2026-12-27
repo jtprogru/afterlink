@@ -20,7 +20,7 @@ assert.equal(version, 1)
 assert.equal(capabilities.deleteArticle, false)
 assert.ok(csrf && csrf === process.env.SMOKE_TOKEN, 'Порт хоста не ведёт на одноразовый стенд')
 await request(`${api}${prefix}/bootstrap`, 400)
-await request(`${prefix}/unknown`, 404)
+await request(`${prefix}/unknown?probe=private-marker`, 404, { headers: { 'x-request-id': 'private-marker' } })
 await request(`${article}/assets/missing`, 404)
 await request('/static/ui.js', 404)
 const shell = await request(`${article}/snapshots/1/read`, 200)
@@ -58,9 +58,15 @@ for (const size of [20 * 1024 ** 2 + 1, 20 * 1024 ** 2]) {
   const response = await request(`${prefix}${article}/html`, size > 20 * 1024 ** 2 ? 413 : 200, { method: 'POST', headers, body: form })
   assert.match(response.headers.get('content-type'), /^application\/json/)
 }
-for (const path of [`${article}/files/html`, `${article}/snapshots/1/files/html`, `${prefix}${article}/files/html`]) {
+const { data: uploaded } = await (await request(prefix + article, 200, { headers: { cookie } })).json()
+assert.ok(uploaded.CanRebuild && /^[1-9]\d*$/.test(uploaded.Current?.ID))
+const snapshot = uploaded.Current.ID
+for (const path of [`${article}/files/html`, `${article}/snapshots/${snapshot}/files/html`, `${prefix}${article}/files/html`]) {
   const response = await request(path, 200)
   assert.match(response.headers.get('content-disposition'), /^attachment/)
   assert.equal(response.headers.get('content-type'), 'application/octet-stream')
   assert.equal((await response.arrayBuffer()).byteLength, 20 * 1024 ** 2)
 }
+const rebuild = new URLSearchParams({ mode: 'rebuild', snapshot_id: snapshot })
+if (uploaded.RequiresSeq) rebuild.set('seq', uploaded.Seq)
+await request(`${prefix}${article}/jobs`, 200, { method: 'POST', headers, body: rebuild })

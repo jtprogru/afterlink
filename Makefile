@@ -180,6 +180,23 @@ docker-check docker-pages docker-reactions-check docker-article-status docker-ar
 docker-logs: ## Показать последние 100 строк журнала Afterlink
 	$(COMPOSE) --profile ui logs --tail 100 afterlink $(if $(SQLITE_COMPOSE),,ui)
 
+.PHONY: docker-backend-logs
+docker-backend-logs: SHELL := /bin/bash
+docker-backend-logs: ## Показать журналы сервера и обработчика без Nginx (TAIL=100, SINCE=15m, FOLLOW=1)
+	@set -e; \
+	[[ $${TAIL-100} =~ ^[0-9]+$$ ]] || { echo 'TAIL: нужно целое число от 0' >&2; exit 2; }; \
+	[[ -z $$SINCE || $$SINCE =~ ^[0-9]+[smh]$$ ]] || { echo 'SINCE: укажите интервал, например 15m' >&2; exit 2; }; \
+	[[ $${FOLLOW-0} =~ ^[01]$$ ]] || { echo 'FOLLOW: укажите 0 или 1' >&2; exit 2; }; \
+	args=(--no-color --no-log-prefix --tail "$${TAIL-100}"); \
+	if [[ -n $$SINCE ]]; then args+=(--since "$$SINCE"); fi; \
+	if [[ $$FOLLOW == 1 ]]; then args+=(--follow); fi; \
+	services=(afterlink); \
+	if [[ -n "$(SQLITE_COMPOSE)" ]]; then \
+		worker=$$($(COMPOSE) --profile worker ps -aq worker); \
+		if [[ -n $$worker ]]; then services+=(worker); fi; \
+	else services+=(worker); fi; \
+	exec $(COMPOSE) --profile worker logs "$${args[@]}" "$${services[@]}"
+
 .PHONY: docker-app-stop
 docker-app-stop: ## Остановить клиентов для холодной копии
 	$(COMPOSE) --profile worker --profile ui stop $(APP_CLIENTS)

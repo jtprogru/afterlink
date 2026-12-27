@@ -1,6 +1,9 @@
 # Только прежний формат: восстановление до первой записи PostgreSQL и изолированный smoke.
 name: afterlink-04
 x-runtime: &runtime
+  environment:
+    AFTERLINK_LOG_LEVEL: ${AFTERLINK_LOG_LEVEL:-info}
+    AFTERLINK_LOG_FORMAT: ${AFTERLINK_LOG_FORMAT:-text}
   build:
     context: .
     args:

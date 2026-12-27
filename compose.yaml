@@ -6,6 +6,8 @@ x-runtime: &runtime
   network_mode: host
   env_file: ${AFTERLINK_CONFIG_DIR:-${HOME}/.config/afterlink/stand-04}/client.env
   environment:
+    AFTERLINK_LOG_LEVEL: ${AFTERLINK_LOG_LEVEL:-info}
+    AFTERLINK_LOG_FORMAT: ${AFTERLINK_LOG_FORMAT:-text}
     AFTERLINK_INSTALLATION: ${AFTERLINK_INSTALLATION-compose}
     AFTERLINK_UI: ${AFTERLINK_UI:-installed}
     AFTERLINK_UI_PORT: ${AFTERLINK_API_PORT:+${AFTERLINK_PORT:-18000}}

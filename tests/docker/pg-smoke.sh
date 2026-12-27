@@ -3,7 +3,7 @@
 set +x
 set -euo pipefail
 work=$1 pg=$2 s3=$3
-[[ $PGDATABASE == afterlink_slice && $S3_BUCKET == afterlink-slice && $PGPORT != 15432 ]]
+[[ $PGDATABASE == afterlink_slice && $S3_BUCKET == afterlink-slice && $PGPORT != 15432 ]] || exit 1
 COMPOSE_PROJECT_NAME="afterlink-smoke-$(openssl rand -hex 6)"
 export COMPOSE_PROJECT_NAME COMPOSE_FILE=compose.yaml
 ports=$(node --input-type=module <<'JS'
@@ -18,8 +18,10 @@ JS
 read -r AFTERLINK_PORT AFTERLINK_API_PORT <<<"$ports"
 export AFTERLINK_PORT AFTERLINK_API_PORT SPLIT_UI=1 AFTERLINK_CONFIG_DIR="$work"
 export AFTERLINK_INSTALLATION='' AFTERLINK_UI=installed
-unset MAKEFLAGS MFLAGS MAKEOVERRIDES GNUMAKEFLAGS
-export COMPOSE_PROFILES=ui
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES GNUMAKEFLAGS TAIL SINCE FOLLOW
+export COMPOSE_PROFILES=ui AFTERLINK_LOG_FORMAT=json AFTERLINK_LOG_LEVEL=debug
+logs=(make --no-print-directory docker-backend-logs SINCE=15m TAIL=500)
+sql=(docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U afterlink -d afterlink_slice)
 umask 077
 for field in PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD AWS_ENDPOINT_URL_S3 AWS_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY S3_BUCKET; do
   printf '%s=%s\n' "$field" "${!field}"
@@ -47,20 +49,36 @@ http=(curl -qsS --noproxy '*' --max-time 5)
 [[ $("${http[@]}" -o /dev/null -w '%{http_code}' -H 'Host: bad.invalid' -H "X-Forwarded-Host: 127.0.0.1:$AFTERLINK_PORT" "$url/healthz") == 400 ]]
 reply=$("${app[@]}" wget -qO- --header='Content-Type: text/uri-list' --post-data='https://habr.com/ru/articles/42/' "$url/api/v1/articles")
 [[ $reply == *'"added":1'* ]]
-[[ $(make -s --no-print-directory docker-status) == *' jobs=0 '* ]]
+[[ $(make -s --no-print-directory docker-status) == *' jobs=0 '* ]] || exit 1
 card="$url/articles/a23f9f9bad78e2ac1d59ee8a98e38c532b4811b7a6df73296e6944621bb22a52"
 page=$("${app[@]}" wget -S -O- "$url/api/ui/v1/bootstrap" 2>&1)
 [[ $page =~ afterlink_session=[0-9a-f]{64} ]]
 cookie=${BASH_REMATCH[0]}
 [[ $page =~ \"csrf\":\"([0-9a-f]{64})\" ]]
-SMOKE_COOKIE="$cookie" SMOKE_TOKEN="${BASH_REMATCH[1]}" node tests/docker/ui-api.mjs
-for _ in {1..20}; do
-  report=$(make -s --no-print-directory docker-search-status)
-  [[ $report == *' indexed=1 lag=0 '* ]] && break
+if ! SMOKE_COOKIE="$cookie" SMOKE_TOKEN="${BASH_REMATCH[1]}" node tests/docker/ui-api.mjs >/dev/null 2>&1; then
+  echo 'Не прошла проверка UI API, загрузки HTML и постановки пересборки' >&2
+  exit 1
+fi
+# До завершения пересборки индекс может быть актуален для предыдущего снимка.
+for _ in {1..40}; do
+  rebuilt=$("${sql[@]}" -F ' ' -c 'SELECT j.job_no,s.id,j.expected_snapshot_id,o.event_id
+    FROM public.jobs j JOIN public.snapshots s USING(operation_id)
+    JOIN public.articles a ON a.current_snapshot_id=s.id
+    JOIN public.search_documents d ON d.snapshot_id=s.id
+    JOIN public.outbox o ON o.snapshot_id=s.id
+    WHERE j.rebuild AND j.finished_at IS NOT NULL AND j.failure IS NULL AND NOT j.cancelled
+      AND j.attempts=0 AND o.delivered_at IS NOT NULL
+      AND NOT EXISTS (SELECT FROM public.outbox WHERE delivered_at IS NULL)')
+  [[ -n $rebuilt ]] && break
   sleep 0.5
 done
-[[ $report == *' indexed=1 lag=0 '* && $report == *' outbox_pending=0 '* ]]
-[[ $(docker exec "$pg" psql -XAt -U afterlink -d afterlink_slice -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='afterlink-worker'") == 3 ]]
+[[ -n $rebuilt ]] || { echo 'Не завершены пересборка и индексация нового снимка' >&2; exit 1; }
+read -r job snapshot uploaded event <<<"$rebuilt"
+report=$(make -s --no-print-directory docker-search-status)
+[[ $report == *' indexed=1 lag=0 '* && $report == *' outbox_pending=0 '* ]] || exit 1
+[[ $("${app[@]}" wget -qO- "$url/api/ui/v1${card#"$url"}/read") == *'свежесть данных'* ]]
+"${logs[@]}" | node tests/docker/backend-logs.mjs postgres rebuild "$job" "$snapshot" "$uploaded" "$event"
+[[ $("${sql[@]}" -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='afterlink-worker'") == 3 ]]
 check_browser() {
   local bootstrap session
   bootstrap=$("${app[@]}" wget -S -O- "$url/api/ui/v1/bootstrap" 2>&1)
@@ -104,41 +122,45 @@ for fault in assets upstream html version; do
   refuse_worker "$reason"
 done
 # Проверяем обход при перезапуске без сети: невалидный URL отклоняется до GET.
-feed_sql=(docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U afterlink -d afterlink_slice)
-"${feed_sql[@]}" -c "INSERT INTO public.feeds(host,url_digest,url,state,enabled_at,next_poll_at)
+"${sql[@]}" -c "INSERT INTO public.feeds(host,url_digest,url,state,enabled_at,next_poll_at)
   VALUES ('invalid.example',repeat('a',64),'invalid-a','priming',1,1),
          ('invalid.example',repeat('b',64),'invalid-b','paused',NULL,0),
          ('invalid.example',repeat('c',64),'invalid-c','priming',1,9223372036854775807)"
 make docker-app-up
 [[ $("${app[@]}" wget -qO- "$url/api/ui/v1${card#"$url"}/read") == *'свежесть данных'* ]]
 for _ in {1..20}; do
-  blocked=$("${feed_sql[@]}" -c "SELECT count(*) FROM public.feeds WHERE url='invalid-a' AND blocked_reason IS NOT NULL")
-  [[ $blocked == 1 ]] && break
+  blocked=$("${sql[@]}" -c "SELECT feed_id FROM public.feeds WHERE url='invalid-a' AND blocked_reason IS NOT NULL")
+  [[ -n $blocked ]] && break
   sleep 0.25
 done
-[[ $blocked == 1 ]] || { echo 'Обработчик не проверил просроченную ленту при запуске' >&2; exit 1; }
+[[ -n $blocked ]] || { echo 'Обработчик не проверил просроченную ленту при запуске' >&2; exit 1; }
+"${logs[@]}" | node tests/docker/backend-logs.mjs postgres feed "$blocked"
 make docker-verify docker-app-stop
 # Отдельные права только у сервера, основная пара реквизитов и образ остаются общими.
 AFTERLINK_DELETE_ID=$(openssl rand -hex 10)
 AFTERLINK_DELETE_SECRET=$(openssl rand -hex 20)
 export AFTERLINK_DELETE_ID AFTERLINK_DELETE_SECRET
 { cat ops/offline.sql && cat ops/deletion.sql; } | docker exec -i "$pg" psql -Xq -U afterlink -d afterlink_slice -v ON_ERROR_STOP=1 -1 -f -
+"${sql[@]}" -c "INSERT INTO public.article_cleanup(seq,article_id,object_keys)
+  SELECT max(seq)+1,repeat('f',64),'{}' FROM public.articles"
 docker exec -i -e AFTERLINK_DELETE_ID -e AFTERLINK_DELETE_SECRET "$s3" sh -es -- afterlink-slice <ops/deletion-policy.sh >/dev/null 2>&1
 printf 'AFTERLINK_DELETE_ID=%s\nAFTERLINK_DELETE_SECRET=%s\n' "$AFTERLINK_DELETE_ID" "$AFTERLINK_DELETE_SECRET" >"$work/delete.env"
 unset AFTERLINK_DELETE_ID AFTERLINK_DELETE_SECRET
 make docker-app-up
-[[ $(docker exec "$pg" psql -XAt -U afterlink -d afterlink_slice -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='afterlink-worker'") == 3 ]]
+[[ $("${sql[@]}" -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='afterlink-worker'") == 3 ]]
 docker compose exec -T worker sh -ec 'test -z "${AFTERLINK_DELETE_ID-}${AFTERLINK_DELETE_SECRET-}"'
 [[ $("${app[@]}" wget -qO- "$url/api/ui/v1/bootstrap") == *'"deleteArticle":true'* ]]
 "${ui[@]}" sh -ec '! env | grep -Eq "^(PG|AWS_|S3_|AFTERLINK_DELETE_)"'
-[[ $("${feed_sql[@]}" -c 'SELECT array_agg(error_count ORDER BY feed_id) FROM public.feeds') == '{1,0,0}' ]]
+[[ $("${sql[@]}" -c 'SELECT array_agg(error_count ORDER BY feed_id) FROM public.feeds') == '{1,0,0}' ]] || exit 1
+"${logs[@]}" | node tests/docker/backend-logs.mjs postgres cleanup
 check_browser
 # Откат приложения без восстановления данных, затем возврат к раздельной поставке.
-make SPLIT_UI=0 docker-app-up docker-pages
+make SPLIT_UI=0 AFTERLINK_LOG_FORMAT=text AFTERLINK_LOG_LEVEL=info docker-app-up docker-pages
 [[ -z $(docker compose ps -q ui) ]]
 [[ $("${app[@]}" wget -qO- "$card") == *'id="delete-article"'* ]]
 [[ $("${app[@]}" wget -qO- "$card/read") == *'свежесть данных'* ]]
+"${logs[@]}" SPLIT_UI=0 | node tests/docker/backend-logs.mjs postgres text "$snapshot"
 make docker-app-up docker-pages
-[[ $("${feed_sql[@]}" -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='afterlink-worker'") == 3 ]]
+[[ $("${sql[@]}" -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='afterlink-worker'") == 3 ]]
 make docker-app-stop
 echo 'Compose: общий PostgreSQL, RustFS, HTTP, обработчик, индекс и повторный запуск проверены'
