@@ -5,14 +5,17 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/httpclient"
 	"github.com/jtprogru/afterlink/internal/store"
@@ -20,7 +23,7 @@ import (
 
 // Запуск после TestSlice на отдельном одноразовом стенде: меняет историю находок.
 func TestFeedLoad(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	conn := connectSlice(t, ctx)
 	l, err := Open(ctx, conn, sliceBucket(t, "afterlink-slice"))
@@ -148,12 +151,27 @@ func TestFeedLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal("не удалось начать проверку планов")
 	}
-	defer func() {
-		if err := tx.Rollback(ctx); err != nil {
-			t.Error("не удалось откатить проверку планов")
-		}
-	}()
-	explain := func(name, prefix string, wantRows int, args ...any) {
+	explain := feedLoadExplain(t, ctx, tx)
+	d := page.Items[0]
+	digest := feeds.Digest("url:" + d.URL)
+	explain("сроки", "SELECT feed_id FROM public.feeds", len(ids), due)
+	explain("обратный поиск", "WITH origins AS (", 1, d.ID, digest)
+	explain("фильтр происхождений", "SELECT d.discovery_id,d.url", 21, id, 21, "")
+	explain("фильтр по отметке и подписке", "SELECT d.discovery_id,d.url", 1, id, 21, "dislike")
+	explain("дедупликация находки", "SELECT discovery_id,identity,article_id FROM public.discoveries", 1, digest)
+	explain("повтор наблюдения", "INSERT INTO public.feed_seen", 1, id, digest, due)
+	explain("повтор ключа", "WITH added_keys AS (", 1, id, digest, []string{feeds.Digest("link:" + digest)})
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal("не удалось откатить проверку планов")
+	}
+	if err := l.ControlFeed(ctx, id, 3, "retire", due); err != nil {
+		t.Fatal(err)
+	}
+	testFeedRemovalLoad(t, ctx, l, id, 2+batch*(1+rounds))
+}
+
+func feedLoadExplain(t *testing.T, ctx context.Context, tx pgx.Tx) func(string, string, int, ...any) {
+	return func(name, prefix string, wantRows int, args ...any) {
 		t.Helper()
 		// Берём ровно один запрос, подготовленный pgx в этом сеансе при штатном вызове.
 		var sql string
@@ -162,8 +180,13 @@ func TestFeedLoad(t *testing.T) {
 			t.Fatalf("%s: не найден однозначный запрос pgx", name)
 		}
 		var plans []struct {
-			Plan feedLoadPlan
-			Time float64 `json:"Execution Time"`
+			Plan     feedLoadPlan
+			Time     float64 `json:"Execution Time"`
+			Triggers []struct {
+				Constraint string `json:"Constraint Name"`
+				Time       float64
+				Calls      int
+			}
 		}
 		var raw []byte
 		err = tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+sql, args...).Scan(&raw)
@@ -175,19 +198,13 @@ func TestFeedLoad(t *testing.T) {
 		}
 		p := plans[0].Plan
 		t.Logf("%s: %s; rows=%.0f, %.3f ms, shared hit=%d read=%d", name, strings.Join(p.scans(), ", "), p.Rows, plans[0].Time, p.Hit, p.Read)
+		for _, tr := range plans[0].Triggers {
+			t.Logf("%s: FK %s, %d проверок, %.3f ms", name, tr.Constraint, tr.Calls, tr.Time)
+		}
 		if p.Rows != float64(wantRows) {
 			t.Fatalf("%s: ожидалось %d строк", name, wantRows)
 		}
 	}
-	d := page.Items[0]
-	digest := feeds.Digest("url:" + d.URL)
-	explain("сроки", "SELECT feed_id FROM public.feeds", len(ids), due)
-	explain("обратный поиск", "WITH origins AS (", 1, d.ID, digest)
-	explain("фильтр происхождений", "SELECT d.discovery_id,d.url", 21, id, 21, "")
-	explain("фильтр по отметке и подписке", "SELECT d.discovery_id,d.url", 1, id, 21, "dislike")
-	explain("дедупликация находки", "SELECT discovery_id,identity,article_id FROM public.discoveries", 1, digest)
-	explain("повтор наблюдения", "INSERT INTO public.feed_seen", 1, id, digest, due)
-	explain("повтор ключа", "WITH added_keys AS (", 1, id, digest, []string{feeds.Digest("link:" + digest)})
 }
 
 // Не выводим текст плана: условия и параметры могут содержать адреса.
@@ -216,4 +233,172 @@ func (p feedLoadPlan) scans() []string {
 		scans = append(scans, child.scans()...)
 	}
 	return scans
+}
+
+func testFeedRemovalLoad(t *testing.T, ctx context.Context, l *Library, id int64, total int) {
+	// Половина находок встречалась в одной из 50 других лент. У каждой ссылки по два ключа.
+	const small, perFeed = 50, 30
+	var ids []int64
+	err := l.conn.QueryRow(ctx, `WITH added AS (
+		INSERT INTO feeds(name, host, url_digest, state)
+		SELECT 'Малая', 'small.example', encode(sha256(convert_to('https://small.example/'||n,'UTF8')),'hex'), 'retired'
+		FROM generate_series(1,$1::int) n RETURNING feed_id)
+		SELECT array_agg(feed_id ORDER BY feed_id) FROM added`, small).Scan(&ids)
+	if err != nil || len(ids) != small {
+		t.Fatal("малые подписки", err)
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := l.conn.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`WITH shared AS (SELECT row_number() OVER (ORDER BY discovery_id) n, identity_digest, d.first_seen_at, d.last_seen_at
+		FROM discovery_origins JOIN discoveries d USING(discovery_id) WHERE feed_id=$1 AND reaction IS NULL
+		ORDER BY discovery_id LIMIT $2)
+		INSERT INTO feed_seen SELECT ($3::bigint[])[1+(n-1)%cardinality($3)],identity_digest,first_seen_at,last_seen_at FROM shared`, id, small*perFeed, ids)
+	exec(`INSERT INTO discovery_origins SELECT discovery_id,feed_id,s.first_seen_at,s.last_seen_at
+		FROM feed_seen s JOIN discoveries USING(identity_digest) WHERE feed_id=ANY($1)`, ids)
+	exec(`INSERT INTO feed_keys SELECT feed_id, encode(sha256(convert_to('guid:'||n||identity_digest,'UTF8')),'hex'), identity_digest
+		FROM feed_seen CROSS JOIN LATERAL generate_series(1,CASE WHEN feed_id=$1 THEN 1 ELSE 2 END) n WHERE feed_id=$1 OR feed_id=ANY($2)`, id, ids)
+	exec(`ANALYZE public.feeds, public.feed_seen, public.feed_keys, public.discoveries, public.discovery_origins`)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	p, err := l.PreviewFeedDeletion(ctx, id)
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if err != nil || p.Total != int64(total) || p.Observations != p.Total || p.Shared != small*perFeed || p.KeptReaction != 1 || p.Removed != p.Total-p.Shared-1 {
+		t.Fatal("состав большой подписки", p.Total, p.Observations, p.Shared, p.KeptReaction, p.Removed, err)
+	}
+	body, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("предпросмотр %d, общих %d: %s, go_alloc_bytes=%d, summary_json_bytes=%d", p.Total, p.Shared, elapsed, after.TotalAlloc-before.TotalAlloc, len(body))
+	testFeedRemovalInterrupt(t, ctx, l, p)
+
+	// Пробный прогон даёт реальные запросы pgx и наборы ID для EXPLAIN. Оба прогона откатываем.
+	tx, err := l.conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan feedDeletionPlan
+	if err := plan.calculate(ctx, tx, l.id, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.feedRows(ctx, tx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = l.conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explain := feedLoadExplain(t, ctx, tx)
+	const del = "WITH affected AS (DELETE FROM public."
+	explain("связи", del+"discovery_origins", total, id)
+	explain("удаление находок", "DELETE FROM public.discoveries", int(p.Removed), plan.remove)
+	explain("последняя связь", "UPDATE public.discoveries SET origin_removed=true", 1, plan.detach)
+	explain("ключи", del+"feed_keys", 2*total, id)
+	explain("наблюдения", del+"feed_seen", total, id)
+	explain("подписка", del+"feeds", 1, id)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	deleter, writer := feedWriter(t, ctx, l), feedWriter(t, ctx, l)
+	var deleted, written time.Time
+	var result store.FeedDeletion
+	runtime.ReadMemStats(&before)
+	release, wait := queueFeedWriters(t, ctx, l, deleter, writer, func() error {
+		var err error
+		result, err = deleter.DeleteFeed(ctx, id, p.Fingerprint)
+		deleted = time.Now()
+		return err
+	}, func() error {
+		err := writer.EditFeed(ctx, ids[0], 1, "Малая", 15)
+		written = time.Now()
+		return err
+	}, nil)
+	runtime.ReadMemStats(&after)
+	if result != p {
+		t.Fatal("результат удаления отличается от предпросмотра")
+	}
+	t.Logf("большая: ожидание library_meta ≥%s, запись=%s, задержка второго писателя=%s, go_alloc_bytes (вся очередь)=%d",
+		wait, deleted.Sub(release), written.Sub(release), after.TotalAlloc-before.TotalAlloc)
+	var reads, writes time.Duration
+	runtime.ReadMemStats(&before)
+	for _, smallID := range ids {
+		start := time.Now()
+		preview, err := l.PreviewFeedDeletion(ctx, smallID)
+		reads += time.Since(start)
+		if err != nil || preview.Total != perFeed || preview.Removed != perFeed || preview.Observations != perFeed {
+			t.Fatal("малая подписка после удаления большой", smallID, err)
+		}
+		start = time.Now()
+		got, err := l.DeleteFeed(ctx, smallID, preview.Fingerprint)
+		writes += time.Since(start)
+		if err != nil || got != preview {
+			t.Fatal("удаление малой подписки", smallID, err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	t.Logf("малые %d×%d: предпросмотры=%s, записи=%s, go_alloc_bytes=%d", small, perFeed, reads, writes, after.TotalAlloc-before.TotalAlloc)
+}
+
+func testFeedRemovalInterrupt(t *testing.T, ctx context.Context, l *Library, p store.FeedDeletion) {
+	for _, tc := range []struct {
+		lock string
+		args []any
+		want error
+	}{
+		{`SELECT FROM library_meta WHERE singleton FOR UPDATE`, nil, context.DeadlineExceeded},
+		// Блокируем ключ после снятия связей, удаления находок и установки флага, но до COMMIT.
+		{`SELECT FROM feed_keys WHERE feed_id=$1 LIMIT 1 FOR UPDATE`, []any{p.ID}, context.Canceled},
+	} {
+		writer := feedWriter(t, ctx, l)
+		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+		done := make(chan error, 1)
+		err := pgx.BeginFunc(ctx, l.conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, tc.lock, tc.args...); err != nil {
+				return err
+			}
+			go func() {
+				_, err := writer.DeleteFeed(attempt, p.ID, p.Fingerprint)
+				done <- err
+			}()
+			if err := waitFeedWriter(ctx, tx, l, writer); err != nil {
+				cancel()
+				return errors.Join(err, <-done)
+			}
+			start := time.Now()
+			if tc.want == context.Canceled {
+				cancel()
+			}
+			err := <-done
+			t.Logf("прерывание после подтверждённой блокировки: %v за %s", err, time.Since(start))
+			if !errors.Is(err, tc.want) {
+				return fmt.Errorf("ожидалось %v, получено %v", tc.want, err)
+			}
+			return nil
+		})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == context.DeadlineExceeded && writer.conn.IsClosed() {
+			t.Fatal("ожидание library_meta оборвало соединение")
+		}
+		// Дождаться отката на сервере и перечитать в другой сессии, включая историю и ревизию.
+		if _, err := l.Boundary(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := l.PreviewFeedDeletion(ctx, p.ID); err != nil || got != p {
+			t.Fatal("частичная запись после прерывания", err)
+		}
+	}
 }

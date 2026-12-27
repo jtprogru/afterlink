@@ -446,6 +446,9 @@ if [[ $# == 1 && $1 != --failures ]]; then
     run_checked TestFeedDeletion -race
     remove_services
     start_services
+    run_checked TestFeedRemovalRace -race
+    remove_services
+    start_services
     run_checked TestFeedParallel -race
     run_checked TestFeedNetwork -race
     docker restart "$pg" "$s3" >/dev/null
