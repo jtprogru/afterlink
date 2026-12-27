@@ -110,16 +110,17 @@ func (l *Library) replaceLostHTML(ctx context.Context, j Job, r reservation, raw
 	}
 	next := Job{Operation: rand.Text(), Token: rand.Text()}
 	err = l.write(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `WITH retired AS (
+		err := tx.QueryRow(ctx, `WITH retired AS (
     UPDATE public.jobs j SET token=NULL,lease_until=NULL,finished_at=clock_timestamp(),failure='changed',superseded=true
     FROM public.articles a WHERE a.id=j.article_id AND a.current_snapshot_id IS NOT DISTINCT FROM j.expected_snapshot_id
     AND j.operation_id=$1 AND j.token=$2 AND j.lease_until>clock_timestamp() AND j.html_key=$3
     AND NOT j.html_confirmed AND j.md_key IS NULL AND j.checkpoint_id IS NULL
     RETURNING j.article_id,j.expected_snapshot_id,j.attempts,j.batch_id,j.retry_of)
    INSERT INTO public.jobs(article_id,expected_snapshot_id,attempts,batch_id,retry_of,operation_id,token,lease_until,html_origin,html_key,html_size,html_sha256,metadata)
-   SELECT article_id,expected_snapshot_id,attempts,batch_id,retry_of,$4,$5,clock_timestamp()+interval '5 minutes','auto',$6,$7,$8,$9 FROM retired`,
-			j.Operation, j.Token, r.html.Key, next.Operation, next.Token, h.Key, h.Size, h.SHA256, meta)
-		if err == nil && tag.RowsAffected() != 1 {
+   SELECT article_id,expected_snapshot_id,attempts,batch_id,retry_of,$4,$5,clock_timestamp()+interval '5 minutes','auto',$6,$7,$8,$9 FROM retired
+   RETURNING job_no,coalesce(batch_id,0)`,
+			j.Operation, j.Token, r.html.Key, next.Operation, next.Token, h.Key, h.Size, h.SHA256, meta).Scan(&next.JobID, &next.BatchID)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return store.ErrLease
 		}
 		return err

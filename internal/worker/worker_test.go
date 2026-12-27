@@ -45,9 +45,12 @@ func TestCheckpointManual(t *testing.T) {
 	id := f.browser(page)
 	w := New(f.Store, f.client)
 	w.convert = badMarkdown
-	_, err := w.Once(t.Context())
+	_, err := w.Once(f.observe(t.Context()))
 	f.check(err)
 	f.job(id, "failed", 0)
+	if e := f.finished("failed", "WARN"); e["reason"] != "convert" {
+		t.Fatal("потерян отказ конвертации")
+	}
 	a := f.current()
 	if a.HTML.HTMLOrigin != "manual" || a.MD.ID != 0 || f.number(`SELECT count(*) FROM library WHERE status='html' AND checked_at IS NULL AND has_error=1`) != 1 {
 		t.Fatal("потерян исходный HTML")
@@ -117,8 +120,12 @@ func TestCheckpointDamaged(t *testing.T) {
 	a := f.current()
 	id := f.enqueue("rebuild")
 	f.check(os.WriteFile(filepath.Join(f.dir, a.HTML.Key), []byte("!"), 0600))
-	f.once()
+	_, err := New(f.Store, f.client).Once(f.observe(t.Context()))
+	f.check(err)
 	f.job(id, "failed", 0)
+	if e := f.finished("failed", "ERROR"); e["reason"] != "corrupt" {
+		t.Fatal("не отмечена порча в журнале")
+	}
 	if f.number(`SELECT status='check' FROM articles`) != 1 {
 		t.Fatal("не отмечена порча")
 	}
@@ -132,9 +139,11 @@ func TestPublicationRollback(t *testing.T) {
 	id := f.browser(strings.ReplaceAll(page, "Заголовок", "Версия Б"))
 	_, err := f.Writer.Exec(`CREATE TRIGGER fail_switch BEFORE UPDATE OF current_snapshot_id ON articles BEGIN SELECT RAISE(ABORT,'сбой публикации'); END`)
 	f.check(err)
-	if _, err = New(f.Store, f.client).Once(t.Context()); err == nil {
+
+	if _, err = New(f.Store, f.client).Once(f.observe(t.Context())); err == nil {
 		t.Fatal("ошибка публикации не остановила обработчик")
 	}
+	f.finished("storage_error", "ERROR")
 	f.job(id, "running", 0)
 	if f.current().ID != a.ID || f.number(`SELECT count(*) FROM snapshots`) != 2 {
 		t.Fatal("частичная публикация")
@@ -165,7 +174,10 @@ func TestOldOwner(t *testing.T) {
 		}
 		return reply(200, "text/html", page), nil
 	}
-	f.once()
+
+	_, err = New(f.Store, f.client).Once(f.observe(t.Context()))
+	f.check(err)
+	f.finished("lease_lost", "WARN")
 	f.job(id, "running", 1)
 	if f.number(`SELECT checked_at IS NULL AND current_snapshot_id IS NULL FROM articles`) != 1 {
 		t.Fatal("старый владелец изменил статью")
@@ -298,7 +310,9 @@ func TestRunShutdownTimeout(t *testing.T) {
 			}
 			return nil, r.Context().Err()
 		}
-		f.check(New(f.Store, f.client).Run(ctx))
+
+		f.check(New(f.Store, f.client).Run(f.observe(ctx)))
+		f.finished("interrupted", "INFO")
 		f.job(id, "running", 1)
 		if f.number(`SELECT checked_at IS NULL FROM articles`) != 1 {
 			t.Fatal("ложный отказ источника")

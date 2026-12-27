@@ -38,6 +38,7 @@ type fixture struct {
 	ms     int64
 	calls  []string
 	send   transport
+	logs   strings.Builder
 }
 
 func (f *fixture) check(err error) {
@@ -139,9 +140,11 @@ func TestCheckAndJobRollbackTogether(t *testing.T) {
 		}
 		_, err := f.Writer.Exec(`CREATE TRIGGER stop_transition BEFORE UPDATE OF state ON jobs WHEN NEW.state IN ('retry_wait','failed') BEGIN SELECT RAISE(ABORT,'rollback'); END`)
 		f.check(err)
-		if _, err = New(f.Store, f.client).Once(t.Context()); err == nil {
+
+		if _, err = New(f.Store, f.client).Once(f.observe(t.Context())); err == nil {
 			t.Fatal("missing transition error")
 		}
+		f.finished("storage_error", "ERROR")
 		f.job(id, "running", 1)
 		if f.number(`SELECT count(*) FROM articles WHERE checked_at IS NOT NULL OR unavailable_since IS NOT NULL`) != 0 {
 			t.Errorf("HTTP %d: partial commit", status)
@@ -280,8 +283,13 @@ func TestRetryAfterCancelledResponse(t *testing.T) {
 		cancel()
 		return r, nil
 	}
-	if _, err := New(f.Store, f.client).Once(ctx); !errors.Is(err, context.Canceled) {
+
+	if _, err := New(f.Store, f.client).Once(f.observe(ctx)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+	e := f.finished("retry_wait", "WARN")
+	if e["next_at"] != deadline(3_700_000) || e["http_status"] != 503.0 || e["attempts_used"] != 1.0 {
+		t.Fatal("не отмечен зафиксированный повтор")
 	}
 	f.restart()
 	if f.job(id, "retry_wait", 1) != 3_700_000 || f.number(`SELECT until FROM http_limits`) != 104_200 {

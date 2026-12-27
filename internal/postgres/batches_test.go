@@ -3,11 +3,15 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -64,8 +68,11 @@ func testBatches(t *testing.T, ctx context.Context, l, second *Library) {
 	claim(false)
 	control("resume")
 	first := claim(true)
-	if err := l.DeferDownload(ctx, first, now+1000, "", 0, nil); err != nil {
-		t.Fatal(err)
+	if first.JobID == 0 || first.BatchID != batch {
+		t.Fatal("номера задания и партии", first.JobID, first.BatchID)
+	}
+	if cancelled, err := l.DeferDownload(ctx, first, now+1000, "", 0, nil); cancelled || err != nil {
+		t.Fatal("отмена при переносе задания", cancelled, err)
 	}
 	lost := claim(true)
 	control("pause")
@@ -94,12 +101,40 @@ func testBatches(t *testing.T, ctx context.Context, l, second *Library) {
 	if err := l.FailDownload(ctx, finishing, "http", nil); err != nil {
 		t.Fatal("начатая работа может завершиться", err)
 	}
-	if err := l.DeferDownload(ctx, running, now+1000, "", 0, nil); err != nil {
-		t.Fatal(err)
+	if cancelled, err := l.DeferDownload(ctx, running, now+1000, "", 0, nil); !cancelled || err != nil {
+		t.Fatal("отмена при переносе задания", cancelled, err)
 	}
 	expire(lost)
 	now += 1000
+	// Одновременно с истёкшей арендой есть устаревший запрос на первую загрузку.
+	if tag, err := l.conn.Exec(ctx, `INSERT INTO jobs(operation_id,article_id,html_origin)
+		SELECT 'obsolete',a.id,'auto' FROM articles a WHERE current_snapshot_id IS NOT NULL
+		AND NOT EXISTS (SELECT FROM jobs WHERE article_id=a.id AND finished_at IS NULL) LIMIT 1`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("устаревшее задание", err)
+	}
+	var events bytes.Buffer
+	ctx = logging.WithLogger(ctx, slog.New(slog.NewJSONHandler(&events, nil)))
+	if _, err := l.conn.Exec(ctx, `ALTER TABLE jobs ADD CONSTRAINT force_failure CHECK (failure <> 'changed') NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.ClaimWork(ctx, now); err == nil || events.Len() != 0 {
+		t.Fatal("событие при откате отмены", err, events.String())
+	}
+	if _, err := l.conn.Exec(ctx, `ALTER TABLE jobs DROP CONSTRAINT force_failure`); err != nil {
+		t.Fatal(err)
+	}
 	claim(false)
+	claim(false)
+	var event struct {
+		Component, Event  string
+		Stopped, Obsolete int64
+	}
+	if err := json.Unmarshal(events.Bytes(), &event); err != nil || event.Component != "queue" || event.Event != "queue.cancelled" || event.Stopped != 1 || event.Obsolete != 1 {
+		t.Fatal("нужна одна сводка отмен", err, events.String())
+	}
+	if tag, err := l.conn.Exec(ctx, `DELETE FROM jobs WHERE operation_id='obsolete' AND failure='changed'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("устаревшее задание не закрыто", err)
+	}
 	var cancelled, failed, total int64
 	err = l.conn.QueryRow(ctx, `SELECT count(*) FILTER(WHERE cancelled),count(failure),count(*) FROM jobs WHERE batch_id=$1`, batch).Scan(&cancelled, &failed, &total)
 	if err != nil || total != p.Count || cancelled != total-1 || failed != 1 {

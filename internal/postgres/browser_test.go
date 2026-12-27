@@ -197,7 +197,7 @@ func testGenericBrowser(t *testing.T, ctx context.Context, l *Library, rebuild f
 	if _, err := l.conn.Exec(ctx, `UPDATE public.articles SET url=url||'/' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.DeferDownload(ctx, j, now+100, a.URL, 1, nil); !errors.Is(err, store.ErrInvalid) {
+	if cancelled, err := l.DeferDownload(ctx, j, now+100, a.URL, 1, nil); cancelled || !errors.Is(err, store.ErrInvalid) {
 		t.Fatal("сохранён переход при подмене адреса", cancelled, err)
 	}
 	if _, _, err := l.DownloadSource(ctx, j); !errors.Is(err, store.ErrConflict) {

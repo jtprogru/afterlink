@@ -5,6 +5,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -55,14 +56,25 @@ func testChangedPage(t *testing.T, ctx context.Context, l, second *Library) {
 	if err := l.conn.QueryRow(ctx, `SELECT operation_id FROM jobs WHERE batch_id=$1`, batch).Scan(&op); err != nil {
 		t.Fatal(err)
 	}
+	var events bytes.Buffer
+	ctx = indexLog(ctx, &events)
 	broken := *l
 	broken.objects = failedImagePut{l.objects}
 	if got, err := worker.WorkOnce(ctx, &broken, client); !got || !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal("обрыв до PUT", err)
 	}
 	var key string
-	if err := l.conn.QueryRow(ctx, `UPDATE jobs SET lease_until=clock_timestamp() WHERE operation_id=$1 AND NOT html_confirmed AND attempts=1 RETURNING html_key`, op).Scan(&key); err != nil {
+	j := Job{Operation: op, BatchID: batch}
+	if err := l.conn.QueryRow(ctx, `SELECT job_no,token,html_key FROM jobs WHERE operation_id=$1 AND NOT html_confirmed AND attempts=1`, op).Scan(&j.JobID, &j.Token, &key); err != nil {
 		t.Fatal(err)
+	}
+	// Резерв уже заменён, даже если следующий PUT тоже оборвался.
+	next, err := broken.CheckpointHTML(ctx, j, []byte(old+" "), source.Metadata{})
+	if !errors.Is(err, io.ErrClosedPipe) || next.JobID == j.JobID || next.BatchID != batch {
+		t.Fatal("потерян номер замены после обрыва PUT", next.JobID, next.BatchID, err)
+	}
+	if tag, err := l.conn.Exec(ctx, `UPDATE jobs SET lease_until=clock_timestamp() WHERE operation_id=$1 AND job_no=$2 AND token=$3 AND NOT html_confirmed AND attempts=1`, next.Operation, next.JobID, next.Token); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("неверный владелец нового резерва", err)
 	}
 	raw = strings.Replace(old, "Было", "Стало", 1)
 	now = now.Add(time.Minute)
@@ -72,6 +84,23 @@ func testChangedPage(t *testing.T, ctx context.Context, l, second *Library) {
 	card, err := l.Card(ctx, id)
 	if err != nil || card.Current.MD.ID == 0 || card.Current.HTML.Key == key || card.Latest.Attempts != 2 || gets != 2 {
 		t.Fatal("не создан новый резерв при изменении HTML", err)
+	}
+	decoder := json.NewDecoder(&events)
+	for _, want := range []struct {
+		event, outcome string
+		job            int64
+	}{
+		{"job.claimed", "", j.JobID}, {"job.finished", "storage_error", j.JobID},
+		{"job.claimed", "", next.JobID}, {"job.replaced", "", card.Latest.ID}, {"job.finished", "published", card.Latest.ID},
+	} {
+		var row map[string]any
+		if decoder.Decode(&row) != nil || row["event"] != want.event || row["job_id"] != float64(want.job) || row["batch_id"] != float64(batch) ||
+			want.outcome != "" && row["outcome"] != want.outcome || want.event == "job.replaced" && row["previous_job_id"] != float64(next.JobID) || want.outcome == "published" && row["snapshot_id"] != float64(card.Current.ID) {
+			t.Fatal("цепочка замены задания расходится с БД", want.event, want.job)
+		}
+	}
+	if decoder.More() {
+		t.Fatal("лишние события при замене задания")
 	}
 	if err := l.objects.PutIfAbsent(ctx, key, []byte(old)); err != nil {
 		t.Fatal(err)
@@ -130,11 +159,16 @@ func testWork(t *testing.T, ctx context.Context, l, second *Library) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {kind}, "Retry-After": {"30"}}}, nil
 	})
+	var log bytes.Buffer
 	once := func(s *Library, want bool) {
 		t.Helper()
-		got, err := worker.WorkOnce(ctx, s, client)
+		log.Reset()
+		got, err := worker.WorkOnce(indexLog(ctx, &log), s, client)
 		if err != nil || got != want {
 			t.Fatal("захват", got, want, err)
+		}
+		if !got && log.Len() != 0 {
+			t.Fatal("событие без захвата")
 		}
 	}
 	check := func(state string, attempts int, until int64) {
@@ -142,6 +176,17 @@ func testWork(t *testing.T, ctx context.Context, l, second *Library) {
 		c, err := second.Card(ctx, id)
 		if err != nil || c.Latest.State != state || c.Latest.Attempts != attempts || c.Latest.NextAt != until {
 			t.Fatal("состояние очереди", c.Latest.State, c.Latest.Attempts, c.Latest.NextAt, err)
+		}
+		if state == "queued" {
+			return
+		}
+		var claim, result map[string]any
+		d := json.NewDecoder(&log)
+		if d.Decode(&claim) != nil || d.Decode(&result) != nil || d.More() || claim["event"] != "job.claimed" || result["event"] != "job.finished" || claim["job_id"] != float64(c.Latest.ID) || result["job_id"] != claim["job_id"] || result["attempts_used"] != float64(attempts) {
+			t.Fatal("захват или итог расходится с БД", state)
+		}
+		if until != 0 && result["next_at"] != time.UnixMilli(until).UTC().Format(time.RFC3339Nano) || until == 0 && result["next_at"] != nil {
+			t.Fatal("неверный срок повтора", state)
 		}
 	}
 	op, err := l.EnqueueDownload(ctx, id, 0)

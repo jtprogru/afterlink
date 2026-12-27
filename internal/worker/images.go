@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/article"
@@ -41,11 +42,14 @@ func imageSources(doc *source.Document, addr source.Address) (urls []string, fou
 }
 
 func (t *task) images(ctx context.Context, doc *source.Document, stage string) (string, error) {
-	if err := t.stage(ctx, stage); err != nil {
+	started := time.Now()
+	t.result.stage = "images"
+	if err := t.s.Stage(ctx, t.j, stage, t.now); err != nil {
 		return "", err
 	}
 	urls, found, duplicates, skipped := imageSources(doc, t.j.Address)
 	if found == 0 {
+		t.log.Debug("Нет изображений для загрузки", "event", "job.stage", "stage", "images", "found", 0, "duration_ms", time.Since(started).Milliseconds())
 		return "", nil
 	}
 	var pending []string
@@ -69,20 +73,18 @@ func (t *task) images(ctx context.Context, doc *source.Document, stage string) (
 		}
 		pending = append(pending, raw)
 	}
-	t.log.Info("Изображения", "найдено", found, "повторов", duplicates, "пропущено", skipped, "локально", cached, "к загрузке", len(pending))
 	var saved, failed int
 	var limited bool
 	for i, raw := range pending {
 		if budget <= 0 {
 			break
 		}
-		t.log.Info("Загрузка изображения", "номер", i+1, "всего", len(pending))
+		t.log.Debug("Загрузка изображения", "event", "job.stage", "stage", "images", "image_no", i+1, "total", len(pending))
 		r, err := t.get(ctx, "img", raw)
 		if err != nil && !siteError(err) {
 			return "", err
 		}
 		if r.Until > 0 || r.Status == 429 {
-			t.log.Warn("Лимит HTTP для изображений", "номер", i+1, "статус", r.Status)
 			limited = true
 			if r.Status == 429 {
 				failed++
@@ -90,7 +92,6 @@ func (t *task) images(ctx context.Context, doc *source.Document, stage string) (
 			break
 		}
 		if err != nil || r.Status != 200 || len(r.Body) > budget {
-			t.log.Warn("Изображение пропущено", "номер", i+1, "статус", r.Status)
 			failed++
 			continue
 		}
@@ -103,14 +104,15 @@ func (t *task) images(ctx context.Context, doc *source.Document, stage string) (
 		}
 		budget -= len(r.Body)
 		saved++
-		t.log.Info("Изображение сохранено", "номер", i+1, "скачано", saved, "всего", len(pending))
 	}
 	left := len(pending) - saved - failed
-	t.log.Info("Итог загрузки изображений", "скачано", saved, "ошибок", failed, "осталось", left, "локально", cached+saved)
+	t.result.incomplete = skipped+failed+left > 0
+	t.log.Info("Итог загрузки изображений", "event", "job.stage", "stage", "images", "duration_ms", time.Since(started).Milliseconds(),
+		"found", found, "duplicates", duplicates, "skipped", skipped, "cached", cached, "downloaded", saved, "failed", failed, "left", left)
 	if limited {
 		return "Загрузка изображений прервана из-за лимита HTTP. Повторите позже.", nil
 	}
-	if skipped+failed+left > 0 {
+	if t.result.incomplete {
 		return "Не все изображения скачаны. Можно дозагрузить позже.", nil
 	}
 	return "", nil

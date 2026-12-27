@@ -266,31 +266,34 @@ func (s *Store) FailDownload(ctx context.Context, j Job, reason string, unavaila
 }
 
 func (s *Store) Wait(ctx context.Context, j Job, nextAt int64, redirectURL string, hops int, now func() time.Time) error {
-	if redirectURL != "" {
-		addr, err := source.Resolve(redirectURL)
-		if err != nil || addr.ArticleID() != j.ArticleID || !addr.SameArticle(j.Address) || hops < 1 || hops > 3 {
-			return ErrInvalid
-		}
-		redirectURL = addr.URL
-	} else if hops != 0 {
-		return ErrInvalid
-	}
-	return s.deferJob(ctx, j, "", nextAt, redirectURL, hops, now)
+	_, err := s.DeferJob(ctx, j, "", nextAt, redirectURL, hops, now)
+	return err
 }
 
 func (s *Store) Retry(ctx context.Context, j Job, reason string, nextAt int64, now func() time.Time) error {
-	return s.deferJob(ctx, j, reason, nextAt, "", 0, now)
+	_, err := s.DeferJob(ctx, j, reason, nextAt, "", 0, now)
+	return err
 }
 
-func (s *Store) deferJob(ctx context.Context, j Job, reason string, nextAt int64, redirectURL string, hops int, now func() time.Time) error {
-	return s.writeJob(ctx, j, now, func(tx *sql.Tx, ms int64) error {
+// DeferJob сообщает, отменила ли остановленная партия задание вместо ожидания.
+func (s *Store) DeferJob(ctx context.Context, j Job, reason string, nextAt int64, redirectURL string, hops int, now func() time.Time) (bool, error) {
+	if redirectURL != "" {
+		addr, err := source.Resolve(redirectURL)
+		if reason != "" || err != nil || addr.ArticleID() != j.ArticleID || !addr.SameArticle(j.Address) || hops < 1 || hops > 3 {
+			return false, ErrInvalid
+		}
+		redirectURL = addr.URL
+	} else if hops != 0 {
+		return false, ErrInvalid
+	}
+	var stopped bool
+	err := s.writeJob(ctx, j, now, func(tx *sql.Tx, ms int64) error {
 		// A throttle spends no GET. A failed GET and its Retry-After must commit together.
 		if reason != "" {
 			if err := recordCheck(ctx, tx, j, ms, reason, false); err != nil {
 				return err
 			}
 		}
-		var stopped bool
 		if err := tx.QueryRowContext(ctx, `SELECT state='stopped' FROM batches WHERE id=?`, j.BatchID).Scan(&stopped); err != nil {
 			return err
 		}
@@ -302,6 +305,7 @@ func (s *Store) deferJob(ctx context.Context, j Job, reason string, nextAt int64
 			token=NULL,lease_until=NULL,updated_at=? WHERE id=?`, state, nextAt, reason, redirectURL, hops, ms, j.ID)
 		return err
 	})
+	return stopped && err == nil, err
 }
 
 func (s *Store) Fail(ctx context.Context, j Job, reason string, sourceFailure bool, now func() time.Time) error {

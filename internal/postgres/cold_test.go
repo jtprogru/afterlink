@@ -320,11 +320,11 @@ func TestColdRestore(t *testing.T) {
 		t.Fatal("преждевременный повтор из копии", err)
 	}
 	job, ok, err := l.ClaimWork(ctx, card.Latest.NextAt)
-	if err != nil || !ok || job.Attempts != 1 || job.ImagesOnly {
+	if err != nil || !ok || job.JobID != card.Latest.ID || job.Attempts != 1 || job.ImagesOnly {
 		t.Fatal("повтор из копии", err)
 	}
-	if err := l.DeferDownload(ctx, job.Publication, card.Latest.NextAt+1000, "", 0, nil); err != nil {
-		t.Fatal(err)
+	if cancelled, err := l.DeferDownload(ctx, job.Publication, card.Latest.NextAt+1000, "", 0, nil); cancelled || err != nil {
+		t.Fatal("отмена при переносе задания", cancelled, err)
 	}
 	if data, _, err := l.ReadImage(ctx, card.ID, card.Current.ID, article.ImageHash("https://habrastorage.org/diagram.png")); err != nil || !bytes.Equal(data, chart(t, 155)) {
 		t.Fatal("дозагруженная картинка из копии", err)

@@ -68,7 +68,14 @@ func (s *Store) Checkpoint(ctx context.Context, j *Job, html Artifact, meta sour
 }
 
 func (s *Store) Publish(ctx context.Context, j Job, md Artifact, meta source.Metadata, warning string, now func() time.Time) error {
-	return s.writeJob(ctx, j, now, func(tx *sql.Tx, ms int64) error {
+	_, err := s.PublishSnapshot(ctx, j, md, meta, warning, now)
+	return err
+}
+
+// PublishSnapshot возвращает номер готовой пары только после фиксации задания.
+func (s *Store) PublishSnapshot(ctx context.Context, j Job, md Artifact, meta source.Metadata, warning string, now func() time.Time) (int64, error) {
+	var snapshotID int64
+	err := s.writeJob(ctx, j, now, func(tx *sql.Tx, ms int64) error {
 		if err := checkVersion(ctx, tx, j); err != nil {
 			return err
 		}
@@ -82,11 +89,15 @@ func (s *Store) Publish(ctx context.Context, j Job, md Artifact, meta source.Met
 		if err != nil {
 			return err
 		}
-		if _, err = saveSnapshot(ctx, tx, j, mdID, meta, ms); err != nil {
+		if snapshotID, err = saveSnapshot(ctx, tx, j, mdID, meta, ms); err != nil {
 			return err
 		}
 		return finishJob(ctx, tx, j, ms, "", false, warning)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return snapshotID, nil
 }
 
 func saveSnapshot(ctx context.Context, tx *sql.Tx, j Job, mdID int64, meta source.Metadata, ms int64) (int64, error) {

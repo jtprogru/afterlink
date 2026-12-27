@@ -64,7 +64,7 @@ func testQueue(t *testing.T, ctx context.Context, l, second *Library) {
 		x = y
 	}
 	j := x.w.Publication
-	if j.Operation != op || j.Token == "" || x.w.Attempts != 0 || x.w.ImagesOnly {
+	if j.Operation != op || j.JobID == 0 || j.BatchID != 0 || j.Token == "" || x.w.Attempts != 0 || x.w.ImagesOnly {
 		t.Fatal("неверное задание")
 	}
 	groups := []string{a.Adapter}
@@ -77,11 +77,11 @@ func testQueue(t *testing.T, ctx context.Context, l, second *Library) {
 	if until, err := l.PageGate(j, 2).Reserve(ctx, groups, at, 100); err != nil || until != now+100 {
 		t.Fatal("ожидание группы", until, err)
 	}
-	if err := l.DeferDownload(ctx, j, now+50, "https://habr.com/ru/articles/99102/", 1, nil); !errors.Is(err, store.ErrInvalid) {
-		t.Fatal("чужой переход", err)
+	if cancelled, err := l.DeferDownload(ctx, j, now+50, "https://habr.com/ru/articles/99102/", 1, nil); cancelled || !errors.Is(err, store.ErrInvalid) {
+		t.Fatal("чужой переход", cancelled, err)
 	}
-	if err := l.DeferDownload(ctx, j, now+50, a.URL, 1, nil); err != nil {
-		t.Fatal(err)
+	if cancelled, err := l.DeferDownload(ctx, j, now+50, a.URL, 1, nil); cancelled || err != nil {
+		t.Fatal("отмена при переносе задания", cancelled, err)
 	}
 	if err := l.FailDownload(ctx, j, "http", &store.PageCheck{Message: "HTTP 400"}); !errors.Is(err, store.ErrLease) {
 		t.Fatal("старая аренда", err)
@@ -92,7 +92,7 @@ func testQueue(t *testing.T, ctx context.Context, l, second *Library) {
 	empty(now + 99)
 	now += 100
 	w, ok, err := second.ClaimWork(ctx, now)
-	if err != nil || !ok || w.Operation != op || w.Token == j.Token || w.Attempts != 1 || w.RedirectURL != a.URL || w.RedirectHops != 1 {
+	if err != nil || !ok || w.Operation != op || w.JobID != j.JobID || w.Token == j.Token || w.Attempts != 1 || w.RedirectURL != a.URL || w.RedirectHops != 1 {
 		t.Fatal("не сохранён переход", err)
 	}
 	if until, err := second.HTTPGate(w.Publication).Reserve(ctx, groups, at, 100); err != nil || until != 0 {
@@ -106,11 +106,11 @@ func testQueue(t *testing.T, ctx context.Context, l, second *Library) {
 	if err != nil || !ok || taken.Token == w.Token || taken.Attempts != 1 || taken.RedirectHops != 0 || taken.RedirectURL != "" {
 		t.Fatal("повтор списанного перехода", err)
 	}
-	if err := second.DeferDownload(ctx, w.Publication, now+100, "", 0, &store.PageCheck{Message: "HTTP 503"}); !errors.Is(err, store.ErrLease) {
-		t.Fatal("потерянная аренда", err)
+	if cancelled, err := second.DeferDownload(ctx, w.Publication, now+100, "", 0, &store.PageCheck{Message: "HTTP 503"}); cancelled || !errors.Is(err, store.ErrLease) {
+		t.Fatal("потерянная аренда", cancelled, err)
 	}
-	if err := l.DeferDownload(ctx, taken.Publication, now+500, "", 0, nil); err != nil {
-		t.Fatal(err)
+	if cancelled, err := l.DeferDownload(ctx, taken.Publication, now+500, "", 0, nil); cancelled || err != nil {
+		t.Fatal("отмена при переносе задания", cancelled, err)
 	}
 	if c, err := l.Card(ctx, id); err != nil || c.CheckedAt != nil || c.CheckError != "" {
 		t.Fatal("ожидание допуска или отозванная аренда изменили проверку сайта", err)

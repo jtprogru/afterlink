@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/article"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -56,8 +57,10 @@ func TestImages(t *testing.T) {
 	send := f.send
 	f.send = nil
 	id = f.enqueue("images")
-	f.once()
+	_, err = New(f.Store, f.client).Once(f.observe(t.Context()))
+	f.check(err)
 	f.job(id, "succeeded", 0)
+	f.finished("images_done", "WARN")
 	if f.current().ID != a.ID {
 		t.Fatal("дозагрузка изменила текст")
 	}
@@ -173,30 +176,47 @@ func TestImagesWriteFailure(t *testing.T) {
 }
 
 func TestImagesLog(t *testing.T) {
-	f := setup(t)
-	var logs strings.Builder
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
-	id := f.browser(illustrated(imageURL, imageURL, "http://example.org/private", imageURL+"?v=secret"))
-	f.send = func(r *http.Request) (*http.Response, error) {
-		f.ms += 4200
-		if len(f.calls) == 1 {
-			return reply(200, "image/png", png), nil
-		}
-		return reply(404, "", ""), nil
-	}
-	f.once()
-	f.job(id, "succeeded", 0)
-	text := logs.String()
-	for _, key := range []string{"найдено=4", "повторов=1", "пропущено=1", "скачано=1", "ошибок=1", "осталось=0"} {
-		if !strings.Contains(text, key) {
-			t.Error("нет счётчика", key)
-		}
-	}
-	for _, private := range []string{"https://", "secret", "Заголовок", "token=", f.dir} {
-		if strings.Contains(text, private) {
-			t.Error("раскрыты личные данные")
-		}
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+		t.Run(level.String(), func(t *testing.T) {
+			f := setup(t)
+			var logs strings.Builder
+			ctx := logging.WithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: level})))
+			id := f.browser(illustrated(imageURL, imageURL, "http://example.org/private", imageURL+"?v=secret"))
+			f.send = func(*http.Request) (*http.Response, error) {
+				f.ms += 4200
+				if len(f.calls) == 1 {
+					return reply(200, "image/png", png), nil
+				}
+				return reply(404, "", ""), nil
+			}
+			result, err := New(f.Store, f.client).Once(ctx)
+			f.check(err)
+			if !strings.Contains(result, "Не все изображения скачаны") {
+				t.Fatal("потеряно предупреждение в отчёте")
+			}
+			f.job(id, "succeeded", 0)
+			text := logs.String()
+			for _, key := range []string{"found=4", "duplicates=1", "skipped=1", "cached=0", "downloaded=1", "failed=1", "left=0", "images_incomplete=true", "outcome=published", fmt.Sprintf("snapshot_id=%d", f.current().ID)} {
+				if !strings.Contains(text, key) {
+					t.Error("нет поля", key)
+				}
+			}
+			if strings.Count(text, "level=INFO") != 2 || strings.Count(text, "level=WARN") != 1 || strings.Count(text, "downloaded=") != 1 || strings.Count(text, "event=job.finished") != 1 {
+				t.Error("ожидались захват, одна сводка и предупреждение об итогах")
+			}
+			for line := range strings.Lines(text) {
+				if strings.Count(line, "component=") != 1 || strings.Count(line, "job_id=") != 1 || strings.Count(line, "batch_id=") != 1 || strings.Contains(line, "image_no=") && !strings.Contains(line, "level=DEBUG") {
+					t.Fatal("неверный контекст или уровень события")
+				}
+			}
+			if n := strings.Count(text, "image_no="); level == slog.LevelInfo && n != 0 || level == slog.LevelDebug && n != 2 {
+				t.Error("неверное число сообщений о прогрессе", n)
+			}
+			for _, private := range []string{"https://", "habr", "private", "secret", "Заголовок", "token=", f.dir, string(f.id), "article=", "article_id=", article.ImageHash(imageURL)} {
+				if strings.Contains(text, private) {
+					t.Error("раскрыты личные данные")
+				}
+			}
+		})
 	}
 }

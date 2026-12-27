@@ -2,8 +2,10 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,25 +13,31 @@ import (
 
 	"github.com/jtprogru/afterlink/internal/article"
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
 type publicationQueue struct {
+	ctx                                              context.Context
+	log                                              strings.Builder
 	work                                             store.Work
 	check                                            *store.PageCheck
 	ms, blocked, deferred, extended                  int64
 	claims, requests, checkpoints, staged, published int
 	failure, cached, saved, pageURL                  string
 	raw                                              []byte
-	finished, incomplete                             bool
+	finished, incomplete, cancelled                  bool
+	replacement                                      int64
+	checkpointErr                                    error
 	transitionErr, imageErr, saveErr                 error
 	client                                           *httpclient.Client
 	send                                             transport
 }
 
 func newPublicationQueue(t *testing.T) *publicationQueue {
-	q := &publicationQueue{pageURL: original, ms: 100_000, work: store.Work{Publication: store.Publication{Operation: "job", Token: "owner"}}}
+	q := &publicationQueue{pageURL: original, ms: 100_000, work: store.Work{Publication: store.Publication{Operation: "job", Token: "PRIVATE", JobID: 7, BatchID: 9}}}
+	q.ctx = logging.WithLogger(logging.WithWorkerStats(t.Context()), slog.New(slog.NewJSONHandler(&q.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	q.client = &httpclient.Client{
 		Policy: httpclient.DefaultPolicy(), Now: func() time.Time { return time.UnixMilli(q.ms) },
 		Random: func(lo, hi int64) int64 { return lo },
@@ -100,13 +108,16 @@ func (g publicationGate) Extend(_ context.Context, _ []string, until int64) erro
 	return nil
 }
 
-func (q *publicationQueue) DeferDownload(ctx context.Context, _ store.Publication, until int64, url string, hops int, check *store.PageCheck) error {
+func (q *publicationQueue) DeferDownload(ctx context.Context, _ store.Publication, until int64, url string, hops int, check *store.PageCheck) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
+	}
+	if q.transitionErr != nil || q.cancelled {
+		return q.cancelled, q.transitionErr
 	}
 	q.check = check
 	q.deferred, q.work.RedirectURL, q.work.RedirectHops = until, url, hops
-	return q.transitionErr
+	return false, nil
 }
 
 func (q *publicationQueue) FailDownload(_ context.Context, _ store.Publication, reason string, check *store.PageCheck) error {
@@ -116,7 +127,10 @@ func (q *publicationQueue) FailDownload(_ context.Context, _ store.Publication, 
 
 func (q *publicationQueue) CheckpointHTML(_ context.Context, j store.Publication, _ []byte, _ source.Metadata) (store.Publication, error) {
 	q.checkpoints++
-	return j, nil
+	if q.replacement > 0 {
+		j.JobID = q.replacement
+	}
+	return j, q.checkpointErr
 }
 
 func (q *publicationQueue) CachedImage(_ context.Context, _ store.Publication, hash string) (int64, error) {
@@ -159,9 +173,47 @@ func (q *publicationQueue) Publish(context.Context, store.Publication) (int64, e
 func (q *publicationQueue) once(t *testing.T) {
 	t.Helper()
 	before := q.claims
-	if taken, err := WorkOnce(t.Context(), q, q.client); err != nil || !taken || q.claims != before+1 {
+	if taken, err := WorkOnce(q.ctx, q, q.client); err != nil || !taken || q.claims != before+1 {
 		t.Fatal("ожидалось одно задание", taken, err, q.claims-before)
 	}
+}
+
+func (q *publicationQueue) events(t *testing.T, name string) []map[string]any {
+	t.Helper()
+	var events []map[string]any
+	for line := range strings.Lines(q.log.String()) {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(line, `"job_id":`) > 1 || strings.Count(line, `"component":`) != 1 || strings.Contains(line, "PRIVATE") || strings.Contains(line, "habr.com") || strings.Contains(line, "secret") {
+			t.Fatal("закрытые данные или неверные ключи", line)
+		}
+		if e["event"] == name {
+			events = append(events, e)
+		}
+	}
+	return events
+}
+
+func (q *publicationQueue) finishedEvent(t *testing.T, outcome, level string) map[string]any {
+	t.Helper()
+	events := q.events(t, "job.finished")
+	if len(events) != 1 || len(q.events(t, "job.claimed")) != 1 ||
+		events[0]["component"] != "queue" || events[0]["outcome"] != outcome || events[0]["level"] != level || events[0]["duration_ms"] == nil {
+		t.Fatalf("ожидался один исход %s (%s): %s", outcome, level, q.log.String())
+	}
+	return events[0]
+}
+
+func (q *publicationQueue) summary(t *testing.T) map[string]any {
+	t.Helper()
+	logging.Stats(q.ctx).Report(q.ctx, false)
+	events := q.events(t, "worker.summary")
+	if len(events) != 1 {
+		t.Fatal(events)
+	}
+	return events[0]
 }
 
 func TestWorkOnceRetry(t *testing.T) {
@@ -189,10 +241,15 @@ func TestWorkOnceRetry(t *testing.T) {
 				return r, nil
 			}
 			q.once(t)
+			e := q.finishedEvent(t, "retry_wait", "WARN")
+			if e["next_at"] != deadline(tc.until) || e["attempts_used"] != 2.0 || e["max_attempts"] != 3.0 ||
+				tc.status > 0 && e["http_status"] != float64(tc.status) || tc.status == 0 && e["http_status"] != nil {
+				t.Fatal(e)
+			}
 			if q.deferred != tc.until || q.extended != tc.extended || q.work.Attempts != 2 || q.failure != "" || q.requests != 1 {
 				t.Fatal("неверный повтор", q.deferred, q.extended, q.work.Attempts, q.failure, q.requests)
 			}
-			if taken, err := WorkOnce(t.Context(), q, q.client); taken || err != nil || q.requests != 1 || q.claims != 2 {
+			if taken, err := WorkOnce(q.ctx, q, q.client); taken || err != nil || q.requests != 1 || q.claims != 2 {
 				t.Fatal("нет доступных заданий", taken, err)
 			}
 		})
@@ -201,7 +258,7 @@ func TestWorkOnceRetry(t *testing.T) {
 
 func TestWorkOnceRetryAfterCancellation(t *testing.T) {
 	q := newPublicationQueue(t)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(q.ctx)
 	defer cancel()
 	q.send = func(*http.Request) (*http.Response, error) {
 		r := reply(503, "", "")
@@ -211,6 +268,95 @@ func TestWorkOnceRetryAfterCancellation(t *testing.T) {
 	}
 	if _, err := WorkOnce(ctx, q, q.client); !errors.Is(err, context.Canceled) || q.deferred != 3_700_000 || q.extended != 0 || q.check == nil || q.check.Message != "HTTP 503" {
 		t.Fatal("потерян срок повтора задания", err, q.deferred, q.check)
+	}
+	if summary := q.summary(t); summary["deferred"] != 1.0 {
+		t.Fatal(summary)
+	}
+	if e := q.finishedEvent(t, "retry_wait", "WARN"); e["next_at"] != deadline(q.deferred) || e["http_status"] != 503.0 {
+		t.Fatal(e)
+	}
+}
+
+func TestWorkOnceWriteOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		status                int
+		outcome, level, stage string
+		err                   error
+	}{
+		{"batch stopped", 503, "cancelled", "INFO", "", nil},
+		{"gate stopped", 0, "cancelled", "INFO", "", nil},
+		{"defer", 503, "storage_error", "ERROR", "defer", errors.New("PRIVATE")},
+		{"fail", 403, "storage_error", "ERROR", "fail", store.ErrDatabase},
+		{"publish", 200, "storage_error", "ERROR", "publish", store.ErrBucket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newPublicationQueue(t)
+			q.cancelled = tc.err == nil
+			q.transitionErr = tc.err
+			if tc.status == 0 {
+				q.blocked = q.ms + 60000
+			}
+			q.send = func(*http.Request) (*http.Response, error) { return reply(tc.status, "text/html", page), nil }
+			if taken, err := WorkOnce(q.ctx, q, q.client); !taken || !errors.Is(err, tc.err) {
+				t.Fatal(taken, err)
+			}
+			e := q.finishedEvent(t, tc.outcome, tc.level)
+			if e["next_at"] != nil || e["snapshot_id"] != nil || tc.err != nil && (e["stage"] != tc.stage || e["reason"] == nil) {
+				t.Fatal(e)
+			}
+			summary := q.summary(t)
+			if summary["queue_checks"] != 1.0 || summary["claimed"] != 1.0 ||
+				summary["failed"] != 0.0 || summary["published"] != 0.0 || summary["deferred"] != 0.0 {
+				t.Fatal(summary)
+			}
+		})
+	}
+}
+
+func TestWorkOnceReplacement(t *testing.T) {
+	for _, writeErr := range []error{nil, store.ErrBucket} {
+		q := newPublicationQueue(t)
+		q.replacement = 11
+		q.checkpointErr = writeErr
+		q.send = func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() == imageURL {
+				return reply(200, "image/png", png), nil
+			}
+			return reply(200, "text/html", illustrated(imageURL)), nil
+		}
+		if taken, err := WorkOnce(q.ctx, q, q.client); !taken || !errors.Is(err, writeErr) {
+			t.Fatal(taken, err)
+		}
+		outcome, level := "published", "INFO"
+		if writeErr != nil {
+			outcome, level = "storage_error", "ERROR"
+		}
+		e := q.finishedEvent(t, outcome, level)
+		claimed := q.events(t, "job.claimed")[0]
+		replaced := q.events(t, "job.replaced")
+		if claimed["job_id"] != 7.0 || claimed["batch_id"] != 9.0 || claimed["attempts_used"] != 0.0 ||
+			len(replaced) != 1 || replaced[0]["previous_job_id"] != 7.0 || replaced[0]["job_id"] != 11.0 ||
+			e["job_id"] != 11.0 || e["batch_id"] != 9.0 || (e["snapshot_id"] == 42.0) != (writeErr == nil) {
+			t.Fatal(q.log.String())
+		}
+		stages := q.events(t, "job.stage")
+		want := []string{"load", "fetch", "extract", "checkpoint", "convert", "images", "stage_markdown", "publish"}
+		if writeErr != nil {
+			want = want[:4]
+		}
+		if len(stages) != len(want) || stages[0]["source"] != "site" || stages[1]["bytes"] != float64(len(illustrated(imageURL))) {
+			t.Fatal(stages)
+		}
+		for i, stage := range stages {
+			if stage["level"] != "DEBUG" || stage["stage"] != want[i] || stage["duration_ms"] == nil || (stage["job_id"] == 11.0) != (i >= 3) || stage["snapshot_id"] != nil {
+				t.Fatal(stage)
+			}
+		}
+		outbound := q.events(t, "outbound.request")
+		if len(outbound) != q.requests || len(outbound) == 0 || outbound[0]["job_id"] != 7.0 || writeErr == nil && (len(outbound) != 2 || outbound[1]["job_id"] != 11.0) {
+			t.Fatal(outbound)
+		}
 	}
 }
 
@@ -242,6 +388,15 @@ func TestWorkOnceRedirectAfterPause(t *testing.T) {
 		return reply(200, "text/html", page), nil
 	}
 	q.once(t)
+	events := q.events(t, "job.finished")
+	if len(events) != 3 || events[0]["outcome"] != "waiting_gate" || events[0]["attempts_used"] != 0.0 || events[0]["next_at"] != deadline(101000) ||
+		events[1]["outcome"] != "waiting_gate" || events[1]["attempts_used"] != 1.0 ||
+		events[2]["outcome"] != "published" || events[2]["snapshot_id"] != 42.0 || events[2]["attempts_used"] != 1.0 {
+		t.Fatal(events)
+	}
+	if summary := q.summary(t); summary["deferred"] != 2.0 || summary["published"] != 1.0 {
+		t.Fatal(summary)
+	}
 	if q.work.Attempts != 1 || q.requests != 2 || q.published != 1 || q.checkpoints != 1 || q.staged != 1 {
 		t.Fatal("нет публикации на последней попытке")
 	}
@@ -258,13 +413,17 @@ func TestWorkOnceRedirectRetry(t *testing.T) {
 	q.ms = q.deferred
 	q.send = func(*http.Request) (*http.Response, error) { return reply(429, "", ""), nil }
 	q.once(t)
+	events := q.events(t, "job.finished")
+	if len(events) != 2 || events[1]["outcome"] != "failed" || events[1]["attempts_used"] != 3.0 || events[1]["http_status"] != 429.0 || events[1]["next_at"] != nil {
+		t.Fatal(events)
+	}
 	if q.failure != "unavailable" || q.extended != 130_000 || q.work.Attempts != 3 || q.deferred != q.ms {
 		t.Fatal("предел попыток или пауза группы потеряны")
 	}
 }
 
 func TestWorkOnceSourceFailure(t *testing.T) {
-	for status, want := range map[int]string{401: "unavailable", 404: "unavailable", 503: "unavailable", 400: "http", 200: "extract"} {
+	for status, want := range map[int]string{401: "unavailable", 403: "unavailable", 404: "unavailable", 503: "unavailable", 400: "http", 200: "extract"} {
 		q := newPublicationQueue(t)
 		q.client.Policy.MaxAttempts = 1
 		q.send = func(*http.Request) (*http.Response, error) {
@@ -273,6 +432,12 @@ func TestWorkOnceSourceFailure(t *testing.T) {
 		q.once(t)
 		if q.check == nil || q.check.Message == "" || q.check.Unavailable != unavailableStatus(status) {
 			t.Errorf("HTTP %d: не записан результат проверки оригинала", status)
+		}
+		if e := q.finishedEvent(t, "failed", "WARN"); e["http_status"] != float64(status) || e["next_at"] != nil || e["snapshot_id"] != nil || e["reason"] != want {
+			t.Fatal(e)
+		}
+		if summary := q.summary(t); summary["failed"] != 1.0 {
+			t.Fatal(summary)
 		}
 		if q.failure != want {
 			t.Errorf("HTTP %d: %s, нужно %s", status, q.failure, want)
@@ -306,7 +471,7 @@ func TestBlogPublications(t *testing.T) {
 			}
 		}
 		q.once(t)
-		if q.requests != 1+tc.images || q.published != 1 || q.staged != 1 || tc.images == 1 && q.saved != article.ImageHash(image) {
+		if q.requests != 1+tc.images || q.published != 1 || q.staged != 1 || !q.incomplete || tc.images == 1 && q.saved != article.ImageHash(image) {
 			t.Fatalf("загрузка %s: запросы %d, ошибка %s", tc.url, q.requests, q.failure)
 		}
 	}
@@ -358,6 +523,20 @@ func TestWorkOnceImages(t *testing.T) {
 			return reply(status, "image/png", png), nil
 		}
 		q.once(t)
+		level := "INFO"
+		if status == 429 {
+			level = "WARN"
+		}
+		e := q.finishedEvent(t, "images_done", level)
+		if e["snapshot_id"] != nil || (e["images_incomplete"] == true) != (status == 429) {
+			t.Fatal(e)
+		}
+		stages := q.events(t, "job.stage")
+		if len(stages) < 3 || stages[0]["source"] != "local" || stages[2]["stage"] != "images" || stages[2]["cached"] != 1.0 ||
+			(stages[2]["downloaded"] == 1.0) != (status == 200) || (stages[2]["failed"] == 1.0) != (status == 429) ||
+			stages[2]["skipped"] != 0.0 || stages[2]["left"] != 0.0 {
+			t.Fatal(stages)
+		}
 		if q.requests != 1 || q.work.Attempts != 0 || !q.finished || q.incomplete != (status != 200) || q.checkpoints+q.staged+q.published != 0 {
 			t.Fatal("дозагрузка изменила текст или потеряла итог")
 		}
@@ -375,12 +554,15 @@ func TestWorkOnceImageReservation(t *testing.T) {
 		q.send = func(*http.Request) (*http.Response, error) { return reply(200, "image/png", png), nil }
 		if saveErr == store.ErrImageChanged {
 			q.once(t)
+			if e := q.finishedEvent(t, "published", "WARN"); e["snapshot_id"] != 42.0 || e["images_incomplete"] != true {
+				t.Fatal(e)
+			}
 			if q.saved != article.ImageHash(imageURL+"2") || !q.incomplete || q.published != 1 {
 				t.Fatal("после подмены нужна следующая картинка и публикация с предупреждением")
 			}
 			continue
 		}
-		if taken, err := WorkOnce(t.Context(), q, q.client); !taken || !errors.Is(err, saveErr) || q.requests != 1 || q.staged != 0 {
+		if taken, err := WorkOnce(q.ctx, q, q.client); !taken || !errors.Is(err, saveErr) || q.requests != 1 || q.staged != 0 {
 			t.Fatal("ошибка записи принята за подмену картинки", saveErr, err)
 		}
 	}
@@ -391,22 +573,26 @@ func TestWorkOnceErrors(t *testing.T) {
 		q := newPublicationQueue(t)
 		q.transitionErr = store.ErrLease
 		q.send = func(*http.Request) (*http.Response, error) { return reply(status, "", ""), nil }
-		if taken, err := WorkOnce(t.Context(), q, q.client); !taken || !errors.Is(err, store.ErrLease) {
+		if taken, err := WorkOnce(q.ctx, q, q.client); !taken || !errors.Is(err, store.ErrLease) {
 			t.Fatal("потерян сбой перехода", taken, err)
+		}
+		if e := q.finishedEvent(t, "lease_lost", "WARN"); e["next_at"] != nil {
+			t.Fatal(e)
 		}
 	}
 	q := newPublicationQueue(t)
 	q.work.ImagesOnly, q.imageErr = true, io.ErrUnexpectedEOF
-	if taken, err := WorkOnce(t.Context(), q, q.client); !taken || !errors.Is(err, q.imageErr) || q.finished || q.failure != "" {
+	if taken, err := WorkOnce(q.ctx, q, q.client); !taken || !errors.Is(err, q.imageErr) || q.finished || q.failure != "" {
 		t.Fatal("потерян сбой чтения HTML", taken, err)
 	}
 	q = newPublicationQueue(t)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(q.ctx)
 	defer cancel()
 	q.send = func(*http.Request) (*http.Response, error) { cancel(); return nil, ctx.Err() }
 	if taken, err := WorkOnce(ctx, q, q.client); !taken || !errors.Is(err, context.Canceled) || q.deferred != 0 || q.failure != "" {
 		t.Fatal("отмена изменила задание", taken, err)
 	}
+	q.finishedEvent(t, "interrupted", "INFO")
 	if taken, err := WorkOnce(ctx, q, q.client); taken || !errors.Is(err, context.Canceled) || q.claims != 1 {
 		t.Fatal("захват после отмены", taken, err)
 	}
