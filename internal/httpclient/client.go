@@ -6,12 +6,14 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -158,8 +160,15 @@ func (c *Client) reserve(ctx context.Context, r Request, groups []string) (int64
 }
 
 // Get reserves before one GET. A positive Until with no status means no attempt was spent.
-func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
+func (c *Client) Get(ctx context.Context, r Request) (result Response, err error) {
+	start := time.Now()
+	stage := "prepare"
 	var out Response
+	defer func() {
+		// При ошибке чтения или Extend вызывающий получает ответ без статуса издателя.
+		out.Temporary = out.Temporary || result.Temporary
+		out.logOutbound(ctx, r.Kind, stage, err, time.Since(start))
+	}()
 	if r.Attempt < 1 || r.Attempt > c.Policy.MaxAttempts ||
 		r.Gate == nil && (r.Authorize == nil || c.Store == nil) ||
 		r.Gate != nil && r.Authorize != nil {
@@ -169,6 +178,7 @@ func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
 	if err != nil {
 		return out, err
 	}
+	stage = "reserve"
 	out.Until, err = c.reserve(ctx, r, groups)
 	if err != nil || out.Until > 0 {
 		return out, err
@@ -183,6 +193,7 @@ func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
 	if transport == nil {
 		transport = newTransport(deadline, idle)
 	}
+	stage = "request"
 	out.Sent = true
 	resp, err := transport.RoundTrip(req.WithContext(deadline))
 	if err == nil {
@@ -216,6 +227,7 @@ func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
 			saveErr = c.Store.Write(save, func(tx *sql.Tx) error { return store.ExtendHTTPTx(save, tx, groups, out.RetryAt) })
 		}
 		if saveErr != nil {
+			stage = "extend"
 			return Response{Sent: true}, saveErr
 		}
 	}
@@ -237,4 +249,62 @@ func (c *Client) Get(ctx context.Context, r Request) (Response, error) {
 		return Response{Sent: true}, ErrUnsafe
 	}
 	return Response{Sent: true, Temporary: true, RetryAt: c.retryAt(c.now(), r.Attempt, "")}, ErrTransport
+}
+
+func (out *Response) logOutbound(ctx context.Context, kind, stage string, err error, elapsed time.Duration) {
+	l := logging.From(ctx)
+	if stage == "extend" {
+		l.ErrorContext(ctx, "Не удалось продлить общую паузу после 429", "component", "httpclient", "event", "outbound.extend_failed",
+			"stage", stage, "reason", outboundReason(err), "http_status", out.Status)
+	}
+	if !l.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	if _, ok := mediaTypes[kind]; !ok {
+		kind = "unknown"
+	}
+	attrs := []slog.Attr{slog.String("component", "httpclient"), slog.String("event", "outbound.request"),
+		slog.String("kind", kind), slog.Bool("sent", out.Sent), slog.Bool("temporary", out.Temporary), slog.Int64("duration_ms", elapsed.Milliseconds())}
+	if out.Status != 0 {
+		attrs = append(attrs, slog.Int("http_status", out.Status))
+	}
+	switch {
+	case out.Status == 429:
+		attrs = append(attrs, slog.String("reason", "rate_limit"))
+	case err != nil:
+		attrs = append(attrs, slog.String("stage", stage), slog.String("reason", outboundReason(err)))
+	case out.Until > 0:
+		attrs = append(attrs, slog.String("reason", "waiting_gate"))
+	case out.Status >= 400:
+		attrs = append(attrs, slog.String("reason", "http_status"))
+	}
+	l.LogAttrs(ctx, slog.LevelDebug, "Обработка внешнего запроса завершена", attrs...)
+}
+
+func outboundReason(err error) string {
+	switch {
+	case errors.Is(err, ErrUnsafe):
+		return "unsafe"
+	case errors.Is(err, ErrResponse):
+		return "response"
+	case errors.Is(err, ErrTransport):
+		return "transport"
+	case errors.Is(err, store.ErrInvalid):
+		return "invalid"
+	case errors.Is(err, store.ErrLease):
+		return "lease_lost"
+	case errors.Is(err, store.ErrBinding):
+		return "binding"
+	case errors.Is(err, store.ErrDatabase):
+		return "database"
+	case errors.Is(err, store.ErrBucket):
+		return "bucket"
+	case store.IsBusy(err):
+		return "busy"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	}
+	return "unknown"
 }
