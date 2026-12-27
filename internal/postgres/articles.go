@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
@@ -15,15 +17,40 @@ import (
 // Read the bucket outside SQL. Under READ COMMITTED, only statements after the
 // lock see additions committed while we waited; never combine them in a CTE.
 func (l *Library) write(ctx context.Context, fn func(pgx.Tx) error) error {
-	if err := l.checkMarker(ctx); err != nil {
+	return l.writeWithLockTimeout(ctx, 0, fn)
+}
+
+func (l *Library) writeWithLockTimeout(ctx context.Context, timeout time.Duration, fn func(pgx.Tx) error) error {
+	wait := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(ctx, 2*timeout)
+		defer cancel()
+	}
+	if err := l.checkMarker(wait); err != nil {
 		return err
 	}
 	return pgx.BeginTxFunc(ctx, l.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if timeout > 0 {
+			// Пусть ожидание первым прервёт PostgreSQL: отмена pgx закрывает выделенное соединение.
+			deadline, _ := wait.Deadline()
+			ms := min(timeout, time.Until(deadline)/2).Milliseconds()
+			if ms < 1 {
+				return context.DeadlineExceeded
+			}
+			if _, err := tx.Exec(wait, `SELECT set_config('lock_timeout',$1,true)`, strconv.FormatInt(ms, 10)); err != nil {
+				return err
+			}
+		}
 		var valid, writable bool
-		err := tx.QueryRow(ctx, `SELECT instance_id=$1 AND schema_version=$2,pg_try_advisory_xact_lock_shared(`+backupLock+`)
+		err := tx.QueryRow(wait, `SELECT instance_id=$1 AND schema_version=$2,pg_try_advisory_xact_lock_shared(`+backupLock+`)
 			FROM public.library_meta WHERE singleton FOR UPDATE`, l.id, SchemaVersion).Scan(&valid, &writable)
 		if err != nil {
-			return cmp.Or(ctx.Err(), ErrDatabase)
+			var pgErr *pgconn.PgError
+			if timeout > 0 && errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return context.DeadlineExceeded
+			}
+			return cmp.Or(wait.Err(), ErrDatabase)
 		}
 		if !valid {
 			return ErrBinding

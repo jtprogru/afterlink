@@ -32,6 +32,7 @@ type coldManifest struct {
 	Stats                                                   ArchiveStats
 	Objects                                                 []store.Artifact
 	Snapshots, Unfinished                                   int
+	LastFeed, LastDiscovery                                 int64
 }
 
 type coldFiles struct{ *os.Root }
@@ -120,6 +121,15 @@ func TestColdQueueRebuild(t *testing.T) {
 	if err := l.QueueRebuild(ctx, c.ID, c.Current.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Максимальные ID исчезнут до дампа, но пересчитывать последовательности по max(id) нельзя.
+	second, err := l.Session(ctx, connectSlice(t, ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &deletionSlice{t, ctx, l, second, fixtureTime}
+	feed := s.archive("cold", 117001, 117002)
+	s.must(l.SetReaction(ctx, s.discovery(117001), "none", "dislike"))
+	s.confirm(s.preview(feed), nil)
 }
 
 func TestColdExport(t *testing.T) {
@@ -133,6 +143,10 @@ func TestColdExport(t *testing.T) {
 	urls, versions, jobs := catalogState(t, conn)
 	checkExports(t, l, f, urls)
 	m := coldManifest{Library: l.id, Build: "afterlink-slice", Schema: SchemaVersion, Created: time.Now().UTC(), DumpSHA256: f.digest("postgres.dump"), ArticlesSHA256: f.digest("articles.txt"), FeedsSHA256: f.digest("feeds.json"), Snapshots: versions, Unfinished: jobs}
+	if err := conn.QueryRow(ctx, `SELECT (SELECT last_value FROM public.feeds_feed_id_seq),
+		(SELECT last_value FROM public.discoveries_discovery_id_seq)`).Scan(&m.LastFeed, &m.LastDiscovery); err != nil {
+		t.Fatal(err)
+	}
 	if m.DumpSHA256 == "" || m.ArticlesSHA256 == "" || m.FeedsSHA256 == "" {
 		t.Fatal("не удалось прочитать дамп или выгрузки")
 	}
@@ -250,6 +264,19 @@ func TestColdRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("возврат объектов и открытие", time.Since(start))
+	var feed, discovery int64
+	err = conn.QueryRow(ctx, `SELECT nextval('public.feeds_feed_id_seq'), nextval('public.discoveries_discovery_id_seq')`).Scan(&feed, &discovery)
+	if err != nil || feed <= m.LastFeed || discovery <= m.LastDiscovery {
+		t.Fatalf("повтор ID после восстановления: подписки %d → %d, находки %d → %d: %v", m.LastFeed, feed, m.LastDiscovery, discovery, err)
+	}
+	kept, err := l.Inbox(ctx, store.InboxFilter{State: "new", Sort: "source", Page: 1, Reaction: "dislike"})
+	if err != nil || len(kept.Items) != 1 || kept.Items[0].URL != "https://habr.com/ru/articles/117001/" || !kept.Items[0].OriginRemoved || len(kept.Items[0].Feeds) != 0 {
+		t.Fatal("потеряна оценённая находка без подписок", kept, err)
+	}
+	// Вернуть исходный набор из семи находок для общей проверки истории и расширения отметок.
+	if _, err := conn.Exec(ctx, `DELETE FROM public.discoveries WHERE discovery_id=$1`, kept.Items[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	page, err := l.Inbox(ctx, store.InboxFilter{State: "saved", Sort: "seen", Page: 1, Reaction: "like"})
 	if err != nil || len(page.Items) != 1 || page.Items[0].Title != "Статья 99502" || page.Items[0].Decision != "skipped" {
 		t.Fatal("оценка после привязки и восстановления", page, err)
