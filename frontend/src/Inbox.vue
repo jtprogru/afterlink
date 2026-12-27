@@ -19,6 +19,7 @@ interface Finding extends Observation {
   Reaction: keyof typeof reactions
   Supported: boolean
   Local: boolean
+  OriginRemoved: boolean
   Feeds: (Subscription & Observation)[]
 }
 const props = defineProps<{ data: {
@@ -82,7 +83,7 @@ watch(() => props.data.Options.Page, () => options.value?.focus(), { flush: 'pos
           <label class="field">Подписка
             <select ref="options" name="subscription_id" v-model="subscription">
               <option value="">Все</option>
-              <option v-if="subscription && !data.Subscriptions.some(s => s.ID === subscription)" :value="subscription">Подписка №{{ subscription }}</option>
+              <option v-if="subscription && !data.Subscriptions.some(s => s.ID === subscription)" :value="subscription" hidden>Подписка №{{ subscription }}</option>
               <option v-for="sub in data.Subscriptions" :key="sub.ID" :value="sub.ID">{{ sub.Name }} · №{{ sub.ID }}</option>
             </select>
           </label>
@@ -120,6 +121,7 @@ watch(() => props.data.Options.Page, () => options.value?.focus(), { flush: 'pos
             <ul><li v-for="sub in item.Feeds.slice(0, 2)" :key="sub.ID"><a :href="`/inbox?subscription_id=${sub.ID}&state=all`">{{ sub.Name }} · №{{ sub.ID }}</a></li></ul>
             <span v-if="item.Feeds.length > 2">Ещё {{ item.Feeds.length - 2 }} в подробностях</span>
           </div>
+          <div v-else-if="item.OriginRemoved" class="hint">Удалённая подписка</div>
           <p v-if="data.Reactions && item.Reaction !== 'none'">Отметка: {{ reactions[item.Reaction] }}</p>
           <p v-if="!item.ArticleID && !item.Supported">Этот сайт пока не поддерживается.</p>
           <p v-else-if="!item.ArticleID && !caps.readOnly" class="hint">Сохранится только ссылка. Добавление не запускает загрузку.</p>
@@ -160,10 +162,11 @@ watch(() => props.data.Options.Page, () => options.value?.focus(), { flush: 'pos
                 <dt>Первое наблюдение</dt><dd>{{ time(item.FirstSeen) }}</dd>
                 <dt>Последнее наблюдение</dt><dd>{{ time(item.LastSeen) }}</dd>
               </dl>
-              <ul><li v-for="sub in item.Feeds" :key="sub.ID">
+              <ul v-if="item.Feeds.length"><li v-for="sub in item.Feeds" :key="sub.ID">
                 <a :href="`/inbox?subscription_id=${sub.ID}&state=all`">{{ sub.Name }} · №{{ sub.ID }}</a>
                 <div>Первое наблюдение: {{ time(sub.FirstSeen) }} · Последнее наблюдение: {{ time(sub.LastSeen) }}</div>
               </li></ul>
+              <p v-else-if="item.OriginRemoved">Удалённая подписка</p>
               <a v-if="item.Original" :href="item.Original" target="_blank" rel="noopener noreferrer"><Icon name="arrow-up-right" />Открыть оригинал</a>
             </div>
           </InfoPanel>

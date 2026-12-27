@@ -56,7 +56,7 @@ try {
       expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),path).toBeLessThanOrEqual(1);
     }
     {
-      for(const name of ['catalog','article','search','feeds','processing','session']) {
+      for(const name of ['catalog','article','search','feeds','feed-deletion','processing','session']) {
         const {check}=await import(`./spa-${name}.mjs`);
         const tab=await context.newPage();tab.setDefaultTimeout(7500);
         await check(tab);await tab.close();console.log(`OK: ${name}`);
@@ -74,8 +74,10 @@ try {
   await layout(browser,app.origin);
   for(const width of [320,1440]) for(const colorScheme of ['light','dark']) {
     const nojs=await browser.newPage({javaScriptEnabled:false,baseURL:app.origin,colorScheme,viewport:{width,height:600}});
-    await nojs.goto('/catalog'); await expect(nojs.locator('noscript')).toBeVisible();
-    expect(await nojs.locator('body').innerText()).toContain('JavaScript');
+    for(const path of ['/catalog','/sources?state=retired','/inbox']) {
+      await nojs.goto(path); await expect(nojs.locator('noscript')).toBeVisible();
+      expect(await nojs.locator('body').innerText()).toContain('JavaScript');
+    }
     await nojs.close();
   }
 } finally { await browser.close(); await app?.close(); }

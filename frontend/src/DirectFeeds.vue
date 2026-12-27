@@ -2,6 +2,7 @@
 import { caps, go, route } from './ui'
 import type { FeedListData, DirectFeed } from './feeds'
 import FeedAddress from './FeedAddress.vue'
+import FeedDeletion from './FeedDeletion.vue'
 import FeedDirectForm from './FeedDirectForm.vue'
 import FeedList from './FeedList.vue'
 import FeedSubscription from './FeedSubscription.vue'
@@ -53,6 +54,10 @@ defineProps<{ data: FeedListData & { Feeds: DirectFeed[]; Candidates: string[] }
                 </form>
               </Modal>
             </template>
+            <Modal v-if="data.State === 'retired' && feed.State === 'retired' && caps.deleteFeed"
+              :title="`Удаление подписки №${feed.ID}`" label="Удалить навсегда" icon="trash-2">
+              <FeedDeletion :id="feed.ID" />
+            </Modal>
           </FeedSubscription>
           <FeedDirectForm v-if="feed.URLMask && feed.State !== 'retired' && caps.directFeeds && !caps.readOnly" :feed="feed" action="replace" />
         </div>

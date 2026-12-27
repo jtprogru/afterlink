@@ -1,6 +1,6 @@
 import { nextTick, reactive, ref, shallowRef, watch } from 'vue'
 
-export const caps = reactive({ add:false, inbox:false, reactions:false, directFeeds:false, sources:false, processing:false, deleteArticle:false, readOnly:false, simulated:false })
+export const caps = reactive({ add:false, inbox:false, reactions:false, directFeeds:false, sources:false, processing:false, deleteArticle:false, deleteFeed:false, readOnly:false, simulated:false })
 export const busy = ref(false), loading = ref(false), error = ref(''), message = ref('')
 export const intervalSeconds = ref(5), lastUpdate = ref(0)
 export const route = ref(location.pathname + location.search + location.hash)
@@ -201,6 +201,8 @@ export async function submit(e:SubmitEvent){
     await go(action.pathname+action.search+action.hash);return
   }
   const at=route.value
+  const deletingFeed=/^\/feeds\/\d+\/delete$/.test(action.pathname)
+  const deletingArticle=/^\/articles\/[a-f0-9]{64}\/delete$/.test(action.pathname)
   const focus=document.activeElement
   const row=form.closest('article.item')
   const neighbor=row?.nextElementSibling || row?.previousElementSibling
@@ -214,15 +216,23 @@ export async function submit(e:SubmitEvent){
     const response=await fetch(prefix+action.pathname,{method:'POST',redirect:'error',headers:{'X-CSRF-Token':token},body:form.enctype==='multipart/form-data'?body:fields,signal:AbortSignal.timeout(90000)})
     const result:Result=await response.json()
     if(at!==route.value) return
-    const deleting=action.pathname.endsWith('/delete')
-    if(deleting && response.status===503 && result.error?.code==='cleanup_pending') {
+    if(deletingFeed) {
+      // Поиск и страница есть только у клиента. Ошибки разбирает форма с расчётом по ID.
+      if(response.status===403){token=''; await bootstrap()}
+      if(!response.ok) return response.status
+      if(result.target!=='/sources?state=retired') throw Error()
+      await go(at,true)
+      if(location.pathname==='/sources') message.value=result.message||'Подписка удалена.'
+      return response.status
+    }
+    if(deletingArticle && response.status===503 && result.error?.code==='cleanup_pending') {
       // Ссылка уже удалена, повторять команду нельзя.
       const from=history.state?.from
       await go(typeof from==='string' && /^\/catalog(?:[?#]|$)/.test(from) ? from : '/catalog',true)
       if(location.pathname==='/catalog') message.value=result.error.message
       return
     }
-    if(deleting && response.status===404) {
+    if(deletingArticle && response.status===404) {
       // Маршрут исчезает при отключении удаления. Проверяем и права, и наличие статьи.
       closeDialogs();token=''
       await load()
@@ -263,11 +273,12 @@ export async function submit(e:SubmitEvent){
         ;(next || document.getElementById('main'))?.focus()
       }
     }
-    else if(deleting && history.state?.from?.startsWith('/catalog')) back('/catalog')
+    else if(deletingArticle && history.state?.from?.startsWith('/catalog')) back('/catalog')
     else await go(result.target,action.pathname!== '/articles' && location.pathname===new URL(result.target,location.origin).pathname)
     message.value=result.message||''
     return response.status
   } catch {
+    if(deletingFeed) return 0
     if(at===route.value) error.value='Результат действия неизвестен. Проверьте состояние перед повтором.'
   } finally {
     busy.value=false;schedule()

@@ -90,6 +90,7 @@ export async function check(page) {
   await expect(row.locator('.subscription')).toHaveCount(1)
   await expect(row).toContainText('В архиве')
   await expect(button(row, 'Включить')).toHaveCount(0)
+  await expect(button(row, 'Удалить навсегда')).toHaveCount(0)
   await fits()
   await main.locator('[name=q]').fill('Нет такого вопроса')
   await button(main, 'Применить').click()
@@ -308,6 +309,9 @@ async function checkReactions(page) {
   const inbox = await (await page.request.get(api + path)).json()
   inbox.data.Reactions = true
   const item = inbox.data.Items[0]
+  const origins = item.Feeds
+  Object.assign(item, { Feeds: [], OriginRemoved: true })
+  Object.assign(inbox.data.Items[1], { Feeds: [], OriginRemoved: false })
   await page.route(api + '/**', async route => {
     const request = route.request()
     if (request.method() === 'POST') {
@@ -321,12 +325,21 @@ async function checkReactions(page) {
     const second = q.get('subscriptions') === '2'
     const Subscriptions = Array.from({ length: second ? 1 : 25 }, (_, i) => ({ ID: String(second ? 26 : i + 1), Name: `Лента ${i + 1}` }))
     const Options = { Page: second ? 2 : 1, Size: 25, Total: 26, HasNext: !second }
-    await route.fulfill({ json: { ...inbox, data: { ...inbox.data, Options, Subscriptions,
+    const Paging = { ...inbox.data.Paging, Page: Number(q.get('page') || 1) }
+    const Items = q.get('subscription_id') === '999' ? [] : inbox.data.Items
+    await route.fulfill({ json: { ...inbox, data: { ...inbox.data, Options, Subscriptions, Paging, Items,
+      State: q.get('state') || 'new', Sort: q.get('sort') || 'seen',
       Query: q.get('q') || '', Reaction: q.get('reaction') || '', SubscriptionID: q.get('subscription_id') || '' } } })
   })
   await page.goto(path)
   const row = page.locator('main article').first()
   const like = row.getByRole('button', { name: 'Нравится', exact: true })
+  await expect(page.getByText('Удалённая подписка', { exact: true })).toHaveCount(1)
+  await expect(row).toContainText('Удалённая подписка')
+  await expect(row.locator('a[href*="subscription_id"]')).toHaveCount(0)
+  await row.getByRole('button', { name: 'Подробности' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Удалённая подписка')
+  await page.keyboard.press('Escape')
   await expect(like).toHaveAttribute('aria-pressed', 'false')
   for (const [label, expected, next] of [['Нравится', 'none', 'like'], ['Не нравится', 'like', 'dislike'], ['Снять отметку', 'dislike', 'none']]) {
     const action = row.getByRole('button', { name: label, exact: true })
@@ -337,6 +350,20 @@ async function checkReactions(page) {
     await expect(page).toHaveURL(path)
   }
 
+  await expect(row).toContainText('Удалённая подписка')
+  for (const [state, sort] of [['saved', 'source'], ['skipped', 'published'], ['new', 'seen']]) {
+    item.ArticleID = state === 'saved' ? 'a'.repeat(64) : ''
+    item.Decision = state === 'skipped' ? 'skipped' : 'new'
+    const next = `/inbox?state=${state}&sort=${sort}&size=10&page=2`
+    await page.goto(next)
+    await expect(row).toContainText('Удалённая подписка')
+    await expect(page.locator('.pager [rel=prev]')).toHaveAttribute('href', next.replace('page=2', 'page=1'))
+    await expect(row.locator('.badge')).toHaveText({ saved: 'В библиотеке', skipped: 'Пропущено', new: 'Новая' }[state])
+  }
+  Object.assign(item, { Feeds: origins, OriginRemoved: false })
+  await page.goto(path)
+  await expect(row).toContainText('Из лент:')
+  await expect(row).not.toContainText('Удалённая подписка')
   const query = page.getByRole('searchbox', { name: 'Название или автор' })
   await query.fill('Черновик')
   const filters = page.getByRole('button', { name: 'Фильтры' })
@@ -385,4 +412,14 @@ async function checkReactions(page) {
   await dialog.getByRole('button', { name: 'Применить' }).click()
   await expect(dialog).toHaveCount(0)
   expect(calls).toHaveLength(0)
+
+  await page.goto(path + '&subscription_id=999')
+  await expect(page.locator('.empty')).toContainText('Публикаций не найдено')
+  await filters.press('Enter')
+  await expect(subscription).toHaveValue('999')
+  await expect(subscription.getByRole('option', { name: /№999$/ })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Применить' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.empty')).toContainText('Публикаций не найдено')
+  expect(new URL(page.url()).searchParams.get('subscription_id')).toBe('999')
 }

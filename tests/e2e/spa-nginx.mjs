@@ -48,18 +48,61 @@ try {
     await expect(page.getByRole('status')).toContainText('Уже в библиотеке')
     expect(posts).toBe(2)
     await expect(page.locator('#delete-article')).toHaveCount(0)
-  } else {
-    await button(page,'Новая подписка').press('Enter')
-    await dialog.locator('[name=feed_url]').fill('https://synthetic.example/private-marker')
-    await dialog.locator('[name=name]').fill('Тест Nginx')
-    await button(dialog,'Добавить на паузе').click()
-    const row=page.locator('main article').filter({hasText:'Тест Nginx'})
-    await expect(row).toContainText('На паузе')
-    await button(row,'Изменить').click()
-    await dialog.locator('[name=name]').fill('Переименовано')
-    await button(dialog,'Сохранить').click()
-    await expect(page.locator('main')).toContainText('Переименовано')
-    expect(await page.content()).not.toContain('private-marker')
+  }
+  // С той же лентой до и после выдачи прав на удаление статей. Работник не опрашивает подписку на паузе.
+  expect(capabilities.deleteFeed).toBe(true)
+  await page.goto('/sources')
+  await button(page,'Новая подписка').press('Enter')
+  await dialog.locator('[name=feed_url]').fill('https://synthetic.example/private-marker')
+  await dialog.locator('[name=name]').fill('Тест Nginx')
+  await button(dialog,'Добавить на паузе').click()
+  const row=page.locator('main article').filter({hasText:'Тест Nginx'})
+  await expect(row).toContainText('На паузе')
+  await button(row,'Изменить').click()
+  await dialog.locator('[name=name]').fill('Переименовано')
+  await button(dialog,'Сохранить').click()
+  await expect(page.locator('main')).toContainText('Переименовано')
+  expect(await page.content()).not.toContain('private-marker')
+  const renamed=page.locator('main article').filter({hasText:'Переименовано'})
+  await expect(button(renamed,'Удалить навсегда')).toHaveCount(0)
+  await button(renamed,'Отписаться').press('Enter')
+  await button(dialog,'Отписаться').press('Enter')
+  await expect(renamed).toHaveCount(0)
+  const archive='/sources?state=retired&q=Переименовано'
+  await page.goto(archive)
+  await button(renamed,'Удалить навсегда').press('Enter')
+  await expect(dialog).toContainText('Удалится 0 находок')
+  await expect(dialog).toContainText('synthetic.example')
+  expect(await page.content()).not.toContain('private-marker')
+  const {data:{Feeds:[feed]}}=await (await page.request.get(api+archive)).json()
+  const path=api+`/feeds/${feed.ID}/delete`
+  const {csrf:sessionToken}=await (await page.request.get(api+'/bootstrap')).json()
+  const headers={origin,'sec-fetch-site':'same-origin','x-csrf-token':sessionToken}
+  // Другая вкладка изменила имя, но не числа в расчёте.
+  const edit=await page.request.post(api+`/feeds/${feed.ID}/edit`,{headers,form:{revision:feed.Revision,name:'Переименовано снова',interval_minutes:30}})
+  expect(edit.status()).toBe(200)
+  await dialog.getByRole('checkbox').check()
+  await button(dialog,'Удалить навсегда').press('Enter')
+  await expect(dialog).toContainText('Переименовано снова')
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked()
+  const methods=[]
+  page.on('request',r=>{if(r.url()===origin+path) methods.push(r.method())})
+  if(!capabilities.deleteArticle) {
+    // Запись дошла до PostgreSQL, но клиент не получил ответ от Nginx.
+    await page.route(path,async route=>{
+      const response=await route.fetch({headers:{...route.request().headers(),origin,'sec-fetch-site':'same-origin'}})
+      expect(response.status()).toBe(200)
+      await route.abort('connectionreset')
+    },{times:1})
+  }
+  await dialog.getByRole('checkbox').check()
+  await button(dialog,'Удалить навсегда').press('Enter')
+  await expect(page.locator('.empty')).toContainText('В архиве ничего не найдено')
+  await expect(page.getByRole('status')).toContainText(capabilities.deleteArticle?'удалена':'не найдена')
+  expect(methods).toEqual(capabilities.deleteArticle?['POST']:['POST','GET'])
+  expect(decodeURI(page.url())).toBe(origin+archive)
+  expect((await page.request.get(path)).status()).toBe(404)
+  if(capabilities.deleteArticle){
     await button(page,'Добавить статью').press('Enter')
     const input=dialog.getByLabel('Ссылка на статью')
     await input.fill('https://habr.com/ru/articles/43/');await input.press('Enter')
@@ -72,5 +115,5 @@ try {
     expect((await page.request.get(api+path)).status()).toBe(404)
   }
   expect(errors).toEqual([])
-  console.log('OK: Nginx + Vue + API,',capabilities.deleteArticle?'подписка и удаление':'перезапуск API')
+  console.log('OK: Nginx + Vue + API,',capabilities.deleteArticle?'удаление подписки и статьи':'перезапуск API и удаление подписки с потерей ответа')
 } finally { await browser.close() }
