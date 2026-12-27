@@ -12,12 +12,32 @@ case $(docker info --format '{{.OSType}}/{{.Architecture}}') in
   *) echo 'Стенд рассчитан на linux/arm64' >&2; exit 1 ;;
 esac
 network=afterlink-04
-if docker network inspect "$network" >/dev/null 2>&1 || [[ -e $state ]]; then
+prefix=$network
+if [[ $1 == --upgrade ]]; then
+  shift
+  prefix=afterlink-04-v11
+  [[ ${OFFLINE:-} == 1 && -z ${AFTERLINK_CONFIG_DIR:-} && ${AFTERLINK_VOLUME_PREFIX:-} == afterlink-04 &&
+     -d $state && ! -L $state && ! -e $state-v10 && ! -L $state-v10 && ! -e $state/volumes-v11 ]] || {
+    echo 'Нужны исходные настройки схемы 10, свободный stand-04-v10 и OFFLINE=1.' >&2; exit 1;
+  }
+  active=$("$@" --profile ui --profile worker ps -q afterlink worker ui)
+  [[ -z $active ]] || { echo 'Сначала остановите клиентов, включая UI.' >&2; exit 1; }
+  id=$("$@" exec -T pg psql -XqAt -U afterlink -d afterlink_test -v ON_ERROR_STOP=1 -c "SELECT instance_id FROM public.library_meta
+    WHERE singleton AND ready AND schema_version=10 AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+      AND pid<>pg_backend_pid() AND backend_type='client backend')")
+  [[ $id =~ ^[0-9a-f]{32}$ && $id == "$(jq -er .Library "${BACKUP_DIR:?}/manifest.json")" ]] || {
+    echo 'Не подтверждены остановка записи и принадлежность копии исходной библиотеке.' >&2; exit 1;
+  }
+  manifest=$(shasum -a 256 < "$BACKUP_DIR/manifest.json")
+  manifest=${manifest%% *}
+  [[ $manifest =~ ^[0-9a-f]{64}$ && $manifest == "$(<"$BACKUP_DIR/manifest.sha256")" ]]
+  docker network inspect "$network" >/dev/null
+elif docker network inspect "$network" >/dev/null 2>&1 || [[ -e $state ]]; then
   echo 'Сеть или каталог стенда уже существует. Проверьте состояние перед повторной установкой.' >&2
   exit 1
 fi
 for service in pg s3; do
-  name="afterlink-04-$service"
+  name="$prefix-$service"
   if docker container inspect "$name" >/dev/null 2>&1 || docker volume inspect "$name" >/dev/null 2>&1; then
     echo "Имя $name занято. Для готового стенда используйте make docker-storage-up и make docker-storage-check." >&2
     exit 1
@@ -31,7 +51,16 @@ PGPASSWORD=$(openssl rand -hex 24)
 AWS_ACCESS_KEY_ID=$(openssl rand -hex 10)
 AWS_SECRET_ACCESS_KEY=$(openssl rand -hex 20)
 mkdir -p "$(dirname "$state")"
-mkdir "$state"
+if [[ $prefix != "$network" ]]; then
+  make docker-storage-stop
+  mv "$state" "$state-v10"
+  mkdir "$state"
+  printf '%s\n' "$manifest" >"$state/volumes-v11"
+  export AFTERLINK_VOLUME_PREFIX=$prefix
+else
+  mkdir "$state"
+  docker network create --label afterlink.stand=04 --opt com.docker.network.bridge.enable_ip_masquerade=false "$network" >/dev/null
+fi
 printf 'POSTGRES_PASSWORD=%s\n' "$pg_admin" >"$state/pg.env"
 printf 'RUSTFS_ACCESS_KEY=%s\nRUSTFS_SECRET_KEY=%s\n' "$s3_admin" "$s3_secret" >"$state/s3.env"
 cat >"$state/client.env" <<EOF
@@ -46,11 +75,16 @@ AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID
 AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
 S3_BUCKET=afterlink-test
 EOF
-docker network create --label afterlink.stand=04 --opt com.docker.network.bridge.enable_ip_masquerade=false "$network" >/dev/null
 for service in pg s3; do
-  docker volume create --label afterlink.stand=04 "afterlink-04-$service" >/dev/null
+  docker volume create --label afterlink.stand=04 "$prefix-$service" >/dev/null
 done
 make docker-storage-up
+for service in pg s3; do
+  container=$("$@" ps -q "$service")
+  [[ $(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$container") == "$prefix-$service" ]] || {
+    echo 'Не подтверждены новые тома. Запись отменена.' >&2; exit 1;
+  }
+done
 
 "$@" exec -T pg psql -X -U postgres -v ON_ERROR_STOP=1 <<SQL
 CREATE ROLE afterlink LOGIN PASSWORD '$PGPASSWORD';

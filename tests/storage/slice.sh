@@ -3,8 +3,8 @@
 set +x
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if (( $# > 1 )) || [[ $# == 1 && ! $1 =~ ^--(failures|restore|preview|web|feeds|feeds-web|feed-poll|feed-load|app|app-web|processing|index|search|migrate|compare|backup|compose|recover)$ ]]; then
-  echo "Использование: $0 [--failures | --restore | --preview | --web | --feeds | --feeds-web | --feed-poll | --feed-load | --app | --app-web | --processing | --index | --search | --migrate | --compare | --backup | --compose | --recover]" >&2
+if (( $# > 1 )) || [[ $# == 1 && ! $1 =~ ^--(failures|restore|preview|web|feeds|feeds-web|feed-poll|feed-load|app|app-web|processing|index|search|migrate|compare|backup|compose|recover|upgrade)$ ]]; then
+  echo "Использование: $0 [--failures | --restore | --preview | --web | --feeds | --feeds-web | --feed-poll | --feed-load | --app | --app-web | --processing | --index | --search | --migrate | --compare | --backup | --compose | --recover | --upgrade]" >&2
   exit 2
 fi
 unset "${!PG@}" "${!AWS_@}" AFTERLINK_INSTALLATION AFTERLINK_UI AFTERLINK_DELETE_ID AFTERLINK_DELETE_SECRET
@@ -328,17 +328,19 @@ if [[ $# == 1 && $1 != --failures ]]; then
     bash tests/docker/pg-smoke.sh "$work" "$pg" "$s3"
     exit 0
   fi
-  if [[ $1 == --recover ]]; then
+  if [[ $1 == --recover || $1 == --upgrade ]]; then
     # Только новая пара с собственными случайными ключами, без процессов приложения.
     : "${BACKUP_DIR:?Укажите путь к доверенному комплекту}"
-    dist/afterlink-backup restore --dir "$BACKUP_DIR" --offline
+    action=restore
+    if [[ $1 == --upgrade ]]; then action=upgrade; fi
+    dist/afterlink-backup "$action" --dir "$BACKUP_DIR" --offline
     CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -o "$work/pgapp" ./cmd/afterlink
     "$work/pgapp" verify
     "$work/pgapp" status
     report=$("$work/pgapp" search status)
     echo "$report"
     [[ " $report " == *' lag=0 '* ]]
-    if [[ -n ${COPY_DIR:-} ]]; then
+    if [[ $1 == --recover && -n ${COPY_DIR:-} ]]; then
       AFTERLINK_COMPARE_DIR="$COPY_DIR/restored"
       AFTERLINK_MIGRATOR="$PWD/dist/afterlink-migrate"
       compare_copy --recover

@@ -73,7 +73,7 @@ check: ## Полная проверка после setup
 	git diff --exit-code -- go.mod go.sum tests/e2e/package-lock.json frontend/package-lock.json
 
 # Не передавать реквизиты Compose удалённому демону даже при смене контекста.
-ifneq ($(filter docker-% storage-% check-storage,$(filter-out docker-backup-verify storage-backup-verify,$(MAKECMDGOALS))),)
+ifneq ($(filter docker-% storage-% check-storage,$(filter-out docker-backup-verify docker-backup-verify-legacy storage-backup-verify,$(MAKECMDGOALS))),)
 LOCAL_DOCKER := $(or $(DOCKER_HOST),$(shell docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null))
 ifeq ($(filter unix:///%,$(LOCAL_DOCKER)),)
 $(error Нужен локальный Docker через Unix-сокет)
@@ -81,6 +81,15 @@ endif
 override export DOCKER_HOST := $(LOCAL_DOCKER)
 unexport DOCKER_CONTEXT
 endif
+# Имя томов переключается только вместе с каталогом реквизитов новой пары.
+ifneq ($(filter docker-upgrade-init,$(MAKECMDGOALS)),)
+ifneq ($(words $(MAKECMDGOALS)),1)
+$(error Запускайте docker-upgrade-init отдельно от других целей)
+endif
+endif
+STAND_DIR := $(HOME)/.config/afterlink/stand-04
+override AFTERLINK_VOLUME_PREFIX := $(if $(wildcard $(STAND_DIR)/volumes-v11),afterlink-04-v11,afterlink-04)
+export AFTERLINK_VOLUME_PREFIX
 COMPOSE := docker compose
 APP_CLI := $(COMPOSE) exec -T afterlink afterlink
 SQLITE_COMPOSE := $(filter compose.sqlite.yaml,$(firstword $(subst :, ,$(COMPOSE_FILE))))
@@ -240,6 +249,22 @@ docker-pg-smoke: ## Проверить образы Compose и обработк�
 docker-backup-rehearse: build-backup build-migrate ## Восстановить доверенный BACKUP_DIR в одноразовую пару и проверить результат
 	./tests/storage/slice.sh --recover
 
+.PHONY: docker-upgrade-rehearse docker-backup-verify-legacy docker-backup-upgrade docker-upgrade-init docker-offline-check
+docker-upgrade-rehearse: build-backup ## Репетиция перехода 10 → 11 из BACKUP_DIR на одноразовой паре
+	./tests/storage/slice.sh --upgrade
+
+docker-backup-verify-legacy: build-backup ## Проверить комплект схемы 10 без подключения к службам
+	@dist/afterlink-backup verify-legacy --dir "$${BACKUP_DIR:?Укажите BACKUP_DIR}"
+
+docker-upgrade-init: docker-backup-verify-legacy ## Подготовить новые тома и настройки после остановки схемы 10 (OFFLINE=1)
+	./tests/storage/setup.sh --upgrade $(COMPOSE)
+
+docker-backup-upgrade: build-backup ## Перенести проверенную копию 10 в пустую пару схемы 11 (BACKUP_DIR, OFFLINE=1)
+	@bash ops/storage.sh upgrade
+
+docker-offline-check: ## Сверить архив и индекс при остановленных клиентах на собранном образе (OFFLINE=1)
+	@bash ops/storage.sh check
+
 docker-smoke: docker-pg-smoke ## Проверить Compose на PostgreSQL и прежнюю сборку на SQLite
 	./tests/docker/smoke.sh $(COMPOSE)
 
@@ -284,6 +309,10 @@ docker-storage-init: ## Создать новый постоянный стен�
 	./tests/storage/setup.sh $(COMPOSE)
 
 docker-storage-up: ## Запустить только подготовленные PostgreSQL и RustFS
+	@dir="$$HOME/.config/afterlink/stand-04"; \
+	if test -s "$$dir/volumes-v11"; then test "$$AFTERLINK_VOLUME_PREFIX" = afterlink-04-v11; \
+	else test ! -e "$$dir-v10" && test "$$AFTERLINK_VOLUME_PREFIX" = afterlink-04; fi || \
+	{ echo 'Конфликт настроек и томов. Проверьте stand-04 и volumes-v11.' >&2; exit 1; }
 	$(COMPOSE) up -d --wait --wait-timeout 60 --pull never pg s3
 
 .PHONY: docker-storage-inventory

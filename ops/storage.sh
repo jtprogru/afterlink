@@ -15,8 +15,30 @@ source "$state/client.env"
 set +a
 export AFTERLINK_INSTALLATION=compose
 case $1 in
-  create|restore)
-    exec dist/afterlink-backup "$1" --dir "${BACKUP_DIR:?Укажите BACKUP_DIR}" --offline
+  create|restore|upgrade)
+    : "${BACKUP_DIR:?Укажите BACKUP_DIR}"
+    if [[ $1 == upgrade && ( -e $state-v10 || -e $state/volumes-v11 ) ]]; then
+      manifest=$(shasum -a 256 < "$BACKUP_DIR/manifest.json")
+      [[ -s $state/volumes-v11 && ${manifest%% *} == "$(<"$state/volumes-v11")" ]] || {
+        echo 'Для перехода нужен тот же комплект, что и при docker-upgrade-init.' >&2; exit 1;
+      }
+    fi
+    exec dist/afterlink-backup "$1" --dir "$BACKUP_DIR" --offline
+    ;;
+  check)
+    app=(docker compose run --rm --no-deps -T afterlink)
+    "${app[@]}" status
+    "${app[@]}" verify
+    report=$("${app[@]}" search status)
+    echo "$report"
+    [[ " $report " == *' lag=0 '* ]]
+    docker compose exec -T pg psql -XqAt -U afterlink -d afterlink_test -v ON_ERROR_STOP=1 -c "SELECT
+      'schema='||schema_version||' origins='||(SELECT count(*) FROM public.discovery_origins)||
+      ' observations='||(SELECT count(*) FROM public.feed_seen)||' keys='||(SELECT count(*) FROM public.feed_keys)||
+      ' last_feed='||(SELECT last_value||':'||is_called FROM public.feeds_feed_id_seq)||
+      ' last_discovery='||(SELECT last_value||':'||is_called FROM public.discoveries_discovery_id_seq)
+      FROM public.library_meta WHERE singleton AND ready"
+    exit 0
     ;;
   enable-deletion|enable-reactions)
     [[ $PGDATABASE == afterlink_test && $S3_BUCKET == afterlink-test && -z ${AFTERLINK_CONFIG_DIR:-} ]]

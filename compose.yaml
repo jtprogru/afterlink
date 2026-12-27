@@ -101,10 +101,10 @@ volumes:
   # Тома хранилищ внешние: при потере не подставлять пустой том.
   pg:
     external: true
-    name: afterlink-04-pg
+    name: ${AFTERLINK_VOLUME_PREFIX:-afterlink-04}-pg
   s3:
     external: true
-    name: afterlink-04-s3
+    name: ${AFTERLINK_VOLUME_PREFIX:-afterlink-04}-s3
 
 networks:
   default:
