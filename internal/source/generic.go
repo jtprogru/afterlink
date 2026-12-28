@@ -2,6 +2,7 @@ package source
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -86,6 +87,11 @@ func extractGeneric(p page) (Document, error) {
 		}
 		roots = append(roots, main)
 	}
+	if slices.ContainsFunc(roots, substackPostRoot) {
+		if err := verifySubstackAccess(p); err != nil {
+			return Document{}, err
+		}
+	}
 	path := strings.TrimPrefix(p.addr.URL, "https://"+p.addr.Adapter)
 	marked := strings.EqualFold(meta(p.root, "og:type"), "article")
 	var root, title, body *html.Node
@@ -129,23 +135,30 @@ func genericCandidate(root *html.Node, path string, marked bool) (*html.Node, *h
 	if first(root, teaser) != nil {
 		return nil, nil
 	}
+	substack := substackPostRoot(root)
 	// Иногда post-content охватывает и шапку, и собственно блок текста.
 	body := uniqueElement(root, func(n *html.Node) bool {
 		if title.Parent.Data == "header" && title.Parent.Parent == n && class(n, "post-content") {
 			return false
 		}
-		return genericBody(n) || marked && root.Data == "main" &&
-			class(n, "page-content") && class(n.Parent, "agora-body")
+		return genericBody(n) || substack && substackBody(n) ||
+			marked && root.Data == "main" && class(n, "page-content") && class(n.Parent, "agora-body")
 	})
 	if body == nil {
 		// Не заменяем несколько конкурирующих контейнеров всей статьёй.
-		if root.Data != "article" || first(root, genericBody) != nil || title.Parent != root {
+		if substack || root.Data != "article" || first(root, genericBody) != nil || title.Parent != root {
 			return nil, nil
 		}
 		body = root
 		root.RemoveChild(title)
 	} else if containsNode(body, title) {
 		return nil, nil
+	}
+	if substack {
+		if !marked || !substackBody(body) {
+			return nil, nil
+		}
+		prepareSubstackBody(body)
 	}
 	if !prepareBlogBody(body, body == root) {
 		return nil, nil
