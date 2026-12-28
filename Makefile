@@ -33,9 +33,10 @@ test: ## Запустить тесты Go, в том числе с детект�
 smoke: build ## Проверить отдельный процесс без инструментов разработки
 	AFTERLINK_BIN="$(BIN)" go test -tags=smoke -count=1 ./tests/smoke
 
-e2e: build ## Проверить интерфейс в Chromium
-	go test -c -tags=e2e -o dist/embedded-demo ./tests/e2e
-	AFTERLINK_BIN="$(BIN)" npm --prefix tests/e2e test
+e2e: ## Проверить встроенный интерфейс в Chromium без БД
+	go test -tags=e2e,pgapp -run '^TestSyntheticLibrary$$' ./tests/e2e
+	go test -c -tags=e2e,pgapp -o dist/embedded-demo ./tests/e2e
+	npm --prefix tests/e2e test
 
 .PHONY: ui-setup ui-check ui-build ui-contract ui-demo-build ui-demo ui-e2e
 ui-setup: ## Установить зависимости отдельного интерфейса
@@ -55,7 +56,7 @@ ui-contract: ## Проверить браузерный API и защиту об
 
 ui-demo-build: ui-build
 	mkdir -p dist
-	go test -c -tags=e2e,uiapi -o dist/ui-demo ./tests/e2e
+	go test -c -tags=e2e,pgapp,uiapi -o dist/ui-demo ./tests/e2e
 
 ui-demo: ui-demo-build ## Показать Vue на временной библиотеке без обращений к издателям
 	node frontend/demo.mjs

@@ -4,7 +4,7 @@ import { expect, fits, open, test } from './fixtures';
 const item = '/articles/' + createHash('sha256').update('habr.com:1').digest('hex');
 
 test.describe('Обзор', () => {
-  test.use({ library: 'large' });
+  test.use({ library: 'large', live: true });
   test('5 000 статей: компактная сводка и обновление', async ({ page, javaScriptEnabled }) => {
     const response = await open(page, '/');
     expect((await response.body()).length).toBeLessThan(50_000);
@@ -22,12 +22,11 @@ test.describe('Обзор', () => {
 
 test.describe('Локальные страницы', () => {
   test.use({ library: 'corpus' });
-  test('Общая шапка, темы и масштаб 200% на 320/768/1280/1440 px', async ({ app, page }) => {
-    app.run('search', 'rebuild');
-    const sections = ['Обзор', 'Каталог', 'Подборка', 'По тексту', 'Найдено', 'Источники', 'Обработка'];
+  test('Общая шапка, темы и масштаб 200% на 320/768/1280/1440 px', async ({ page }) => {
+    const sections = ['Обзор', 'Каталог', 'Подборка', 'По тексту', 'Найдено', 'Подписки', 'Обработка'];
     const nav = page.getByRole('navigation', { name: 'Разделы' });
     const paths = new Map([
-      ['/', 0], ['/catalog', 1], ['/sources', 5], ['/inbox', 4], ['/processing', 6],
+      ['/', 0], ['/catalog', 1], ['/sources', 5], ['/sources?kind=section', 5], ['/inbox', 4], ['/processing', 6],
       ['/search?q=CI%2FCD', 3], [item, 1], [item + '/read', 1], ['/collection?first=' + item.split('/').pop(), 2],
     ]);
     for (const [path, index] of paths) {

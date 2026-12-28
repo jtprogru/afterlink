@@ -46,9 +46,9 @@ export async function check(page) {
   await expect(card.locator('use')).toHaveAttribute('href', /#i-file-text$/)
   expect(new URL(page.url()).searchParams.get('subscription_id')).toBe('1')
   await fits()
-  await page.goto('/sources')
+  await page.goto('/sources?kind=section')
   await expect(main.locator('article').filter({hasText: 'Инфраструктура'})).toContainText('429')
-  await expect(main.getByRole('navigation', { name: 'Виды подписок' })).toHaveCount(0)
+  await expect(main.getByRole('navigation', { name: 'Виды подписок' })).toBeVisible()
   await expect(main.locator('form[action="/sources/discover"]')).toHaveCount(0)
   await button(main, 'Добавить источник').click()
   await expect(dialog.locator('[name=kind]')).toHaveValue('section')
@@ -119,7 +119,7 @@ export async function check(page) {
   await checkReactions(page)
 }
 
-// Синтетическая библиотека предоставляет разделы. Для второго экрана подменяем только контракт браузера.
+// Дополнительные состояния прямых подписок проверяем на уровне браузерного контракта.
 async function checkDirect(page, fits) {
   const active = { ID: '1', SubscriptionID: '91', Revision: '9007199254740993', Host: 'rss.example', Name: 'Новости', State: 'active', IntervalMinutes: 45, URLMask: false }
   const feeds = [active, { ...active, ID: '2', SubscriptionID: '92', State: 'paused' }, { ...active, ID: '3', SubscriptionID: '93', URLMask: true }]

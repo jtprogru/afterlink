@@ -21,7 +21,7 @@ export async function layout(browser,baseURL) {
       expect(heights.length).toBeGreaterThan(0)
       for(const height of heights) expect(height,page.url()).toBeGreaterThanOrEqual(44)
     }
-    for(const path of ['/inbox','/sources','/processing','/catalog']) {
+    for(const path of ['/inbox','/sources','/sources?kind=section','/processing','/catalog']) {
       await page.goto(path)
       await expect(page.locator('main h1')).toBeVisible()
       await checkSelects();await fits()

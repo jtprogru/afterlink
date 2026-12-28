@@ -99,8 +99,10 @@ export async function check(page) {
   const number = Date.now()
   await add(`https://habr.com/ru/articles/${number}/`)
   await upload(`<article data-article-id="${number}"><h1>Текст</h1><div id="post-content-body">Первая публикация</div></article>`)
-  await expect(card).toContainText('В очереди')
-  await expect(card.locator('form[method="post"]')).toHaveCount(0)
+  await expect(card).toContainText('Сохранена · Из браузера')
+  await expect(card).not.toContainText('В очереди')
+  await expect(card.getByRole('button', { name: 'Пересобрать Markdown' })).toBeVisible()
+  await expect(card.getByRole('link', { name: 'Читать', exact: true })).toHaveAttribute('href', /snapshot_id=1$/)
   await checkDeleteDialog(page, api, path, fits)
 }
 

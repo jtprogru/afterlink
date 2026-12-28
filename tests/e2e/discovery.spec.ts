@@ -1,7 +1,7 @@
 import { expect, fits, open, submit, test } from './fixtures';
 
 test('Источник: проверка области, включение без опроса, пауза и защита от устаревшей формы', async ({ page }) => {
-  await open(page, '/sources');
+  await open(page, '/sources?kind=section');
   await page.locator('#new-source summary').click();
   const form = page.locator('form[action="/sources"][method=post]');
   const host = 'technical-'.repeat(5) + 'blog.example';
@@ -29,7 +29,7 @@ test('Источник: проверка области, включение бе
   await expect(page.locator('main')).toContainText(host);
   await fits(page);
   const stale = await page.context().newPage();
-  await open(stale, '/sources');
+  await open(stale, '/sources?kind=section');
   const enable = page.getByRole('button', { name: 'Включить', exact: true });
   await submit(enable);
   await expect(page.locator('article h3.badge')).toContainText('Ожидает первой проверки');
@@ -70,7 +70,7 @@ test('Источник: проверка области, включение бе
 test.describe('Доставка и локальный поиск', () => {
   test.use({ library: 'corpus' });
   test('Пропустить, вернуть, сохранить: одна находка, происхождение и возврат через карточку', async ({ page }) => {
-    await open(page, '/sources');
+    await open(page, '/sources?kind=section');
     await expect(page.locator('main')).toContainText('429');
     await open(page, '/inbox?q=31&subscription_id=1');
     await expect(page.locator('main')).toContainText('Статья 31');
@@ -103,8 +103,7 @@ test.describe('Доставка и локальный поиск', () => {
     await expect(page.locator('.catalog')).not.toContainText('Статья 32');
   });
 
-  test('Фраза, технические литералы и возврат со второй страницы поиска', async ({ app, page }) => {
-    app.run('search', 'rebuild');
+  test('Фраза, технические литералы и возврат со второй страницы поиска', async ({ page }) => {
     await open(page, '/search?q=%22abc', 422);
     await expect(page.locator('#q')).toHaveValue('"abc');
     for (const term of ['CI/CD', 'error_budget']) {

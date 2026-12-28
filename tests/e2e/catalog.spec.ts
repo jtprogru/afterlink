@@ -1,10 +1,9 @@
 import { expect, fits, open, submit, test, upload } from './fixtures';
 
-test.use({ library: 'corpus' });
+test.use({ library: 'corpus', live: true });
 
-test('Точный сайт за пределами подсказок в каталоге и поиске', async ({ app, page }) => {
+test('Точный сайт за пределами подсказок в каталоге и поиске', async ({ page }) => {
   const { check } = await import('./spa-site-filter.mjs');
-  app.run('search', 'rebuild');
   await check(page);
 });
 
@@ -86,7 +85,7 @@ test('Выбранная рекомендация открывает подбо�
   expect(await ids()).toEqual(order);
 });
 
-test('После HTTP 403 ручная публикация опустошает последнюю страницу ошибок', async ({ app, page, javaScriptEnabled }) => {
+test('После HTTP 403 ручная публикация опустошает последнюю страницу ошибок', async ({ page, javaScriptEnabled }) => {
   const path = '/catalog?size=10&page=2&status=errors&unavailable=1';
   await open(page, path);
   await expect(page.locator('.catalog .item')).toHaveCount(1);
@@ -95,7 +94,6 @@ test('После HTTP 403 ручная публикация опустошает
   await expect(card.locator('#article')).toContainText('HTTP 403');
   await expect(card.locator('#retry')).toBeVisible();
   await upload(card, '<article data-article-id="12"><h1>Публикация</h1><div id="post-content-body">Копия после отказа</div></article>');
-  app.run('work-once');
   for (const current of [card, page]) {
     if (javaScriptEnabled) await current.locator('#sync').click();
     else await current.getByRole('link', { name: 'Обновить сейчас' }).click();

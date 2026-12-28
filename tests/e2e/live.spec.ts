@@ -1,6 +1,8 @@
 import type { Page } from '@playwright/test';
 import { expect, fits, open, submit, test, upload } from './fixtures';
 
+test.use({ live: true });
+
 async function tick(page: Page, seconds = 5) {
   const next = page.waitForResponse(r => r.request().resourceType() === 'fetch', { timeout: 5000 });
   await page.clock.fastForward(seconds * 1000 + 100);
@@ -124,8 +126,8 @@ test('Обновление подсказок сайтов сохраняет в
 });
 
 test.describe('Динамические области', () => {
-  test.use({ library: 'corpus' });
-  test('Прогресс, история и повторы обновляются без потери фокуса, правок и подтверждения', async ({ app, page }) => {
+  test.use({ library: 'corpus', live: false });
+  test('Прогресс, история и повторы обновляются без потери фокуса, правок и подтверждения', async ({ page }) => {
     await page.clock.install();
     const editor = await page.context().newPage();
     await add(editor, 90);
@@ -142,7 +144,7 @@ test.describe('Динамические области', () => {
     await page.locator('#job-23').focus();
     await add(editor, 92);
     await editor.close();
-    app.run('work-once');
+    // Второе добавление переключило ответ истории: задание №23 выполнено.
     expect((await tick(page)).status()).toBe(200);
     await expect(page.locator('#batch-23 progress')).toHaveAttribute('value', '1');
     await expect(page.locator('#details-23')).toHaveAttribute('open', '');

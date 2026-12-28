@@ -87,16 +87,13 @@ test('Пустая установка → ссылка, дубль, ручная
     await expect(page.locator('#article')).not.toContainText('В очереди');
   }
   await expect(page.locator('body')).toContainText('Уже в библиотеке');
+  const previous = await page.locator('[name=csrf]').first().inputValue();
   await open(page, '/articles/42', 404);
   await app.restart();
   await open(page, card);
+  await expect(page.locator('[name=csrf]').first()).not.toHaveValue(previous);
   await upload(page, raw);
-  app.run('work-once');
-  app.run('verify');
-  app.run('search', 'rebuild');
-  app.run('search', 'status');
-  app.run('search', 'update');
-  await app.restart(true);
+  await app.restart();
   await open(page, card);
   await expect(page.locator('#article')).toContainText('Сохранена · Из браузера');
   await expect(page.locator('#article')).toContainText('Попыток HTTP: 0');
@@ -130,8 +127,7 @@ test('Пустая установка → ссылка, дубль, ручная
   const second = await block.getAttribute('href');
   await open(page, card);
   await upload(page, raw.replace('Пример</h1>', 'Редакция</h1>').replace('свежесть данных', 'новую версию'));
-  app.run('work-once');
-  app.run('search', 'update');
+  await expect(page.locator('h1')).toContainText('Редакция');
   await open(page, second!, 409);
   await open(page, '/search?q=' + encodeURIComponent('"свежесть данных"'));
   await expect(page.locator('article mark')).toHaveCount(0);

@@ -56,9 +56,9 @@ export async function check(page) {
   const request=page.waitForRequest('**'+api+'/catalog')
   await nav.locator('[href="/catalog"]').click();await request
   await nav.locator('[href="/sources"]').click()
-  await expect(page.locator('main h1')).toContainText('Источники')
+  await expect(page.locator('main h1')).toContainText('Подписки')
   release()
-  await expect(page.locator('main h1')).toContainText('Источники')
+  await expect(page.locator('main h1')).toContainText('Подписки')
   await page.route(api+'/bootstrap',r=>r.fulfill({json:{version:1,csrf:'test',theme:'auto',capabilities:{readOnly:true,inbox:true}}}))
   await page.goto('/inbox')
   await expect(page.locator('main h1')).toBeVisible()

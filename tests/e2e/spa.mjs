@@ -19,17 +19,21 @@ try {
     await checkSubscriptions(shared, false);
     await shared.close();
     await app.close();
-    app = await demo({freezeTime:true});
-    const context = await browser.newContext({ baseURL: app.origin, colorScheme, viewport:{ width,height:800 },serviceWorkers:'block' });
     const errors = [];
-    // route.continue() в WebKit иногда теряет содержимое multipart-файла. Сеть ограничена прокси.
-    context.on('request', request => {
-      if(new URL(request.url()).origin!==app.origin) errors.push('Внешняя сеть');
-    });
-    context.on('weberror',e=>errors.push(e.error().message));
-    context.on('console',m=>{ if(m.type()==='error' && m.text().includes('Content Security Policy')) errors.push(m.text()) });
-    const page = await context.newPage();
-    page.setDefaultTimeout(7500);
+    async function scenario() {
+      app = await demo();
+      const baseURL = app.origin;
+      const context = await browser.newContext({ baseURL, colorScheme, viewport:{ width,height:800 },serviceWorkers:'block' });
+      // route.continue() в WebKit иногда теряет содержимое multipart-файла. Сеть ограничена прокси.
+      context.on('request', request => {
+        if(new URL(request.url()).origin!==baseURL) errors.push('Внешняя сеть');
+      });
+      context.on('weberror',e=>errors.push(e.error().message));
+      context.on('console',m=>{ if(m.type()==='error' && m.text().includes('Content Security Policy')) errors.push(m.text()) });
+      context.setDefaultTimeout(7500);
+      return context.newPage();
+    }
+    const page = await scenario();
     await page.goto('/');
     await expect(page.getByRole('navigation',{name:'Разделы'})).toBeVisible();
     await page.keyboard.press('Control+k');
@@ -59,21 +63,22 @@ try {
       if(i) await expect(page.getByRole('status')).toContainText('Уже в библиотеке');
     }
     await page.reload();await expect(page.locator('h1')).toBeVisible();
-    for(const path of ['/','/catalog','/collection','/search?q=CI%2FCD','/inbox','/sources','/processing']){
+    for(const path of ['/','/catalog','/collection','/search?q=CI%2FCD','/inbox','/sources','/sources?kind=section','/processing']){
       await page.goto(path);
       await expect(page.locator('main h1')).toHaveCount(1);
       await expect(page.locator('main [role=alert]')).toHaveCount(0);
       expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),path).toBeLessThanOrEqual(1);
     }
-    {
-      for(const name of ['catalog','article','search','feeds','feed-deletion','processing','session','site-filter']) {
-        const {check}=await import(`./spa-${name}.mjs`);
-        const tab=await context.newPage();tab.setDefaultTimeout(7500);
-        await check(tab);await tab.close();console.log(`OK: ${name}`);
-      }
+    await page.context().close();await app.close();app=null;
+    for(const name of ['catalog','article','search','feeds','feed-deletion','processing','session','site-filter']) {
+      const {check}=await import(`./spa-${name}.mjs`);
+      const tab=await scenario();
+      await check(tab);
+      await tab.context().close();await app.close();app=null;
+      console.log(`OK: ${name}`);
     }
     expect(errors).toEqual([]);
-    await context.close();await app.close();app=null;console.log(`OK: Vue ${width} ${colorScheme}`);
+    console.log(`OK: Vue ${width} ${colorScheme}`);
   }
   app = await demo({ library: 'large' });
   const large = await browser.newPage({ baseURL: app.origin, viewport: { width: 320, height: 800 } });
