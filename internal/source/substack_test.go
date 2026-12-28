@@ -26,6 +26,59 @@ func TestGenericSubstack(t *testing.T) {
 	}
 }
 
+func TestGenericSubstackSections(t *testing.T) {
+	const sections = `<h1 class="header-anchor-post">Оглавление</h1>` + blogText + `
+		<h1 class="header-anchor-post">Надёжность</h1>
+		<h1 class="header-anchor-post">Инженерия</h1>
+		<h1 class="header-anchor-post">Мышление</h1><p>Конец книги</p>`
+	page := strings.Replace(substackPost, blogText, sections, 1)
+	d, err := probeGeneric(t, blogURL, substackHead+substackFree+page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Meta.Title != "Копии" {
+		t.Fatal(d.Meta.Title)
+	}
+	md, err := article.Markdown(t.Context(), d.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := article.Reader(d.Body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, heading := range []string{"Оглавление", "Надёжность", "Инженерия", "Мышление"} {
+		if strings.Count(string(md), "## "+heading) != 1 || strings.Count(string(reader), "<h2>"+heading+"</h2>") != 1 {
+			t.Errorf("потерян или продублирован раздел %q: %s, %s", heading, md, reader)
+		}
+	}
+	for _, out := range []string{string(md), string(reader)} {
+		if !strings.Contains(out, "Конец книги") || strings.Contains(out, "Копии") {
+			t.Error(out)
+		}
+	}
+}
+
+func TestGenericSubstackTitleConflict(t *testing.T) {
+	const title = `<h1 class="post-title">Копии</h1>`
+	const section = `<h1 class="header-anchor-post">Раздел</h1>`
+	for _, tc := range []struct{ name, post string }{
+		{"two titles", strings.Replace(substackPost, title, title+title, 1)},
+		{"section outside body", strings.Replace(substackPost, title, title+section, 1)},
+		{"second title marked as section", strings.Replace(substackPost, blogText, `<h1 class="post-title header-anchor-post">Ещё</h1>`+blogText, 1)},
+		{"unmarked heading", strings.Replace(substackPost, blogText, `<h1>Ещё</h1>`+blogText, 1)},
+		{"no post title", strings.Replace(substackPost, title, `<h1>Издание</h1>`, 1)},
+		{"wrong header", strings.Replace(substackPost, "post-header", "other", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := probeGeneric(t, blogURL, substackHead+substackFree+tc.post)
+			if d != nil || err == nil || err.Error() != "не удалось однозначно определить заголовок статьи" {
+				t.Fatalf("ожидалась ошибка выбора заголовка, получено %v", err)
+			}
+		})
+	}
+}
+
 func TestGenericSubstackWidgets(t *testing.T) {
 	const widgets = `<div data-component-name="SubscribeWidget">noise</div>
 		<div data-component-name="EmbeddedPublicationToDOMWithSubscribe"><img src="/logo.png">noise</div>

@@ -146,6 +146,8 @@ func (s *Server) browserHTMLFailure(w http.ResponseWriter, r *http.Request, raw 
 		code, message = "html_unverified", "В HTML не удалось подтвердить адрес или ID статьи. Сохраните страницу целиком."
 	case errors.Is(err, source.ErrEmptyBody):
 		code, message = "html_empty", "Текст статьи пуст. Сохраните страницу после полной загрузки."
+	case errors.Is(err, source.ErrAmbiguousTitle):
+		code, message = "html_empty", "Не удалось однозначно определить заголовок статьи."
 	case errors.Is(err, source.ErrAmbiguousArticle):
 		code, message = "html_empty", "В HTML несколько статей. Не удалось однозначно определить основной текст статьи."
 	case errors.Is(err, source.ErrNoContent):

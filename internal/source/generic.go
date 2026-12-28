@@ -96,7 +96,17 @@ func extractGeneric(p page) (Document, error) {
 	marked := strings.EqualFold(meta(p.root, "og:type"), "article")
 	var root, title, body *html.Node
 	for _, candidate := range roots {
-		h, b := genericCandidate(candidate, path, marked)
+		var h *html.Node
+		substack := substackPostRoot(candidate)
+		if substack {
+			h = substackTitle(candidate)
+			if h == nil {
+				return Document{}, ErrAmbiguousTitle
+			}
+		} else {
+			h = genericTitle(candidate, path)
+		}
+		b := genericCandidateBody(candidate, h, marked, substack)
 		if b == nil {
 			continue
 		}
@@ -112,8 +122,8 @@ func extractGeneric(p page) (Document, error) {
 	return Document{Meta: blogMetadata(p, root, title), Body: body}, nil
 }
 
-func genericCandidate(root *html.Node, path string, marked bool) (*html.Node, *html.Node) {
-	title := uniqueElement(root, func(n *html.Node) bool {
+func genericTitle(root *html.Node, path string) *html.Node {
+	return uniqueElement(root, func(n *html.Node) bool {
 		if n.Data != "h1" {
 			return false
 		}
@@ -123,19 +133,21 @@ func genericCandidate(root *html.Node, path string, marked bool) (*html.Node, *h
 		section := strings.HasSuffix(href, "/") && strings.HasPrefix(path, href) && href != path
 		return root.Data != "main" || !section || text(link) != text(n)
 	})
+}
+
+func genericCandidateBody(root, title *html.Node, marked, substack bool) *html.Node {
 	if title == nil || !hasText(title) {
-		return nil, nil
+		return nil
 	}
 	teaser := func(n *html.Node) bool { return class(n, "excerpt") || class(n, "teaser") }
 	for n := root; n != nil; n = n.Parent {
 		if teaser(n) {
-			return nil, nil
+			return nil
 		}
 	}
 	if first(root, teaser) != nil {
-		return nil, nil
+		return nil
 	}
-	substack := substackPostRoot(root)
 	// Иногда post-content охватывает и шапку, и собственно блок текста.
 	body := uniqueElement(root, func(n *html.Node) bool {
 		if title.Parent.Data == "header" && title.Parent.Parent == n && class(n, "post-content") {
@@ -147,27 +159,27 @@ func genericCandidate(root *html.Node, path string, marked bool) (*html.Node, *h
 	if body == nil {
 		// Не заменяем несколько конкурирующих контейнеров всей статьёй.
 		if substack || root.Data != "article" || first(root, genericBody) != nil || title.Parent != root {
-			return nil, nil
+			return nil
 		}
 		body = root
 		root.RemoveChild(title)
 	} else if containsNode(body, title) {
-		return nil, nil
+		return nil
 	}
 	if substack {
 		if !marked || !substackBody(body) {
-			return nil, nil
+			return nil
 		}
 		prepareSubstackBody(body)
 	}
 	if !prepareBlogBody(body, body == root) {
-		return nil, nil
+		return nil
 	}
 	// Одни абзацы без разметки статьи неотличимы от длинного анонса.
 	if !marked && !token(attr(body, "itemprop"), "articleBody") && first(body, genericBlock) == nil {
-		return nil, nil
+		return nil
 	}
-	return title, body
+	return body
 }
 
 func genericBlock(n *html.Node) bool {

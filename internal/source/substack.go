@@ -18,6 +18,21 @@ func substackBody(n *html.Node) bool {
 	return class(n, "body") && class(n, "markup") && class(n.Parent, "available-content") && class(n.Parent.Parent, "dt-post-body")
 }
 
+func substackTitle(root *html.Node) *html.Node {
+	body := uniqueElement(root, substackBody)
+	title := uniqueElement(root, func(n *html.Node) bool {
+		if n.Data != "h1" {
+			return false
+		}
+		// Заголовки разделов остаются в тексте для Markdown и режима чтения.
+		return class(n, "post-title") || !class(n, "header-anchor-post") || !containsNode(body, n)
+	})
+	if title == nil || !class(title, "post-title") || !class(title.Parent, "post-header") {
+		return nil
+	}
+	return title
+}
+
 func prepareSubstackBody(body *html.Node) {
 	prune(body, func(n *html.Node) bool {
 		switch attr(n, "data-component-name") {

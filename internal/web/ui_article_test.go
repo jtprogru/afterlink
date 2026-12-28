@@ -440,6 +440,9 @@ func TestGenericBrowserHTMLAndCard(t *testing.T) {
 	post := `<article><h1>PRIVATE</h1><div itemprop="articleBody">` + strings.Repeat(`<p>`+strings.Repeat("Абзац статьи. ", 10)+`</p>`, 2) + `</div></article>`
 	for _, tc := range []struct{ raw, code string }{
 		{head + post + post, "html_empty"},
+		{head + `<meta property="og:type" content="article"><script type="application/ld+json">{"@type":"NewsArticle","url":"/posts/storage","isAccessibleForFree":true}</script>
+			<article class="newsletter-post"><div class="post-header"><h1 class="post-title">PRIVATE</h1><h1 class="post-title">Ещё</h1></div>
+			<div class="dt-post-body"><div class="available-content"><div class="body markup">Текст</div></div></div></article>`, "html_empty"},
 		{login, "html_unverified"},
 		{head + `<meta property="og:url" content="/other?id=PRIVATE">` + login, "html_mismatch"},
 		{head + `<main>Включите JavaScript PRIVATE</main>`, "html_empty"},
@@ -452,6 +455,9 @@ func TestGenericBrowserHTMLAndCard(t *testing.T) {
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.Code != tc.code || resp.Error.Message == "" || strings.Contains(w.Body.String(), "PRIVATE") {
 			t.Fatal(tc.code, w.Body, err)
+		}
+		if strings.Contains(tc.raw, "newsletter-post") && !strings.Contains(resp.Error.Message, "однозначно определить заголовок") {
+			t.Error("не объяснён отказ при нескольких заголовках", resp.Error.Message)
 		}
 		if tc.raw == head+post+post && !strings.Contains(resp.Error.Message, "однозначно") {
 			t.Error("не объяснён отказ при нескольких статьях", resp.Error.Message)

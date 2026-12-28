@@ -16,6 +16,7 @@ var (
 	ErrUnverifiedID     = errors.New("не удалось подтвердить адрес или ID статьи в HTML")
 	ErrMismatchedID     = errors.New("адрес или ID статьи не совпадает с HTML")
 	ErrNoContent        = errors.New("не найден заголовок или текст статьи")
+	ErrAmbiguousTitle   = errors.New("не удалось однозначно определить заголовок статьи")
 	ErrAmbiguousArticle = fmt.Errorf("%w: не удалось однозначно определить основной текст статьи", ErrNoContent)
 	ErrEmptyBody        = errors.New("пустой текст статьи")
 )
