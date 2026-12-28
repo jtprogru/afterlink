@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -31,6 +33,107 @@ func TestSectionControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	testSectionControls(t, l)
+	s := &deletionSlice{t, ctx, l, feedWriter(t, ctx, l), fixtureTime}
+	testSaveDiscoveryAtomic(s)
+	testInboxDoesNotAdvanceBatch(s)
+	testSectionRetry(s)
+}
+
+func testSaveDiscoveryAtomic(s *deletionSlice) {
+	s.active("atomic", 42)
+	id := s.discovery(42)
+	save := func() error { return s.second.DecideDiscovery(s.ctx, id, "new", "save", s.now) }
+	// Решение записывается после вставки статьи и привязки находки.
+	s.exec(`ALTER TABLE discoveries ADD CONSTRAINT deny_save CHECK (decision<>'saved')`)
+	var failure *pgconn.PgError
+	if err := save(); !errors.As(err, &failure) || failure.ConstraintName != "deny_save" {
+		s.Fatal("ожидался отказ записи решения", err)
+	}
+	s.exec(`ALTER TABLE discoveries DROP CONSTRAINT deny_save`)
+	s.check(`SELECT decision='new' AND article_id IS NULL AND NOT EXISTS(SELECT FROM articles)
+		AND NOT EXISTS(SELECT FROM jobs) FROM discoveries WHERE discovery_id=$1`, id)
+
+	// После отката повторное сохранение опережает ручное добавление той же ссылки.
+	a := deletionIssue(42).Candidates[0].Address
+	manual := feedWriter(s.T, s.ctx, s.Library)
+	queueFeedWriters(s.T, s.ctx, s.Library, s.second, manual, save, func() error {
+		_, err := manual.AddArticles(s.ctx, []source.Address{a}, s.now)
+		return err
+	}, nil)
+	s.check(`SELECT (SELECT count(*) FROM articles)=1 AND (SELECT count(article_id) FROM discoveries)=1
+		AND a.origin='inbox' AND d.decision='saved' AND NOT EXISTS(SELECT FROM jobs)
+		FROM articles a JOIN discoveries d ON d.article_id=a.id WHERE d.discovery_id=$1 AND a.id=$2`, id, a.ArticleID())
+}
+
+func testInboxDoesNotAdvanceBatch(s *deletionSlice) {
+	s.must(s.EnableSchedule(s.ctx, store.Schedule{Period: 1, Zone: "UTC", Cap: 1}, s.now))
+	s.active("schedule", 43, 44)
+	if reason, err := s.Tick(s.ctx, s.now); err != nil || reason != "empty" {
+		s.Fatal("находки до сохранения", reason, err)
+	}
+	s.check(`SELECT cursor=boundary AND NOT EXISTS(SELECT FROM jobs) FROM schedules WHERE enabled`)
+	first, second := s.discovery(43), s.discovery(44)
+	for _, id := range []int64{first, second} {
+		s.must(s.DecideDiscovery(s.ctx, id, "new", "save", s.now))
+	}
+	s.check(`SELECT count(article_id)=2 AND NOT EXISTS(SELECT FROM jobs) FROM discoveries WHERE discovery_id IN ($1,$2)`, first, second)
+	if reason, err := s.Tick(s.ctx, s.now+60000); err != nil || reason != "scheduled" {
+		s.Fatal("партия после сохранения", reason, err)
+	}
+	s.check(`SELECT cursor=boundary+1 AND (SELECT count(*) FROM jobs)=1
+		AND EXISTS(SELECT FROM jobs JOIN discoveries USING(article_id) WHERE discovery_id=$1)
+		FROM schedules WHERE enabled`, first)
+}
+
+func testSectionRetry(s *deletionSlice) {
+	const raw = "https://retry-section.example/rss"
+	id, err := feeds.CreateSource(s.ctx, s.Library, store.SourceInput{Name: "Повторы", HomeURL: "https://habr.com/", Host: "habr.com", PathPrefix: "/ru/", FeedURL: raw, IntervalMinutes: 30}, s.now)
+	s.must(err)
+	var feed, sub, rev int64
+	s.must(s.conn.QueryRow(s.ctx, `SELECT feed_id,subscription_id,f.revision FROM subscriptions JOIN feeds f USING(feed_id) WHERE source_id=$1`, id).Scan(&feed, &sub, &rev))
+	s.must(s.ChangeSubscription(s.ctx, sub, rev, "enable", s.now))
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	gets := 0
+	body := emptyRSS
+	client := &httpclient.Client{Policy: httpclient.DefaultPolicy(), Now: s.clock, Transport: sliceTransport(func(r *http.Request) (*http.Response, error) {
+		gets++
+		if r.URL.String() != raw {
+			s.Fatal("чужая лента")
+		}
+		if gets == 1 {
+			cancel()
+			return nil, context.Canceled
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/rss+xml"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	client.Policy.MaxAttempts = 1
+	if _, err := feeds.PollSection(ctx, s.Library, client, feed, rev+1); !errors.Is(err, context.Canceled) || gets != 1 {
+		s.Fatal("отмена последней попытки", gets, err)
+	}
+	s.must(s.second.SetFeedInterval(s.ctx, feed, rev+1, 5))
+	s.check(`SELECT interval_minutes=5 AND attempts=1 AND retry_at=$2 AND lease_token IS NULL AND last_success_at IS NULL FROM feeds WHERE feed_id=$1`, feed, s.now+1_800_000)
+	poll := func(revision int64, want int) {
+		s.Helper()
+		if _, err := feeds.PollSection(s.ctx, s.second, client, feed, revision); err != nil || gets != want {
+			s.Fatal("число GET после сокращения интервала", gets, err)
+		}
+	}
+	s.now += 1_799_999
+	poll(rev+2, 1)
+	s.now++
+	poll(rev+2, 2) // Установка границы повышает ревизию общей ленты.
+	// У каждой статьи два ключа, но дата есть только у одного из них.
+	item := func(n int, date string) string {
+		return fmt.Sprintf(`<item><link>https://habr.com/ru/articles/%d/</link><guid>%d-%t</guid>%s</item>`, n, n, date != "", date)
+	}
+	const old = `<pubDate>Wed, 31 Dec 1969 00:00:00 +0000</pubDate>`
+	items := item(45, "") + item(45, old) + item(46, old) + item(46, "")
+	body = strings.Replace(emptyRSS, "</channel>", items+"</channel>", 1)
+	s.now += 300_000
+	poll(rev+3, 3)
+	s.check(`SELECT (SELECT count(*) FROM feed_keys WHERE feed_id=$1)=4 AND (SELECT count(*) FROM subscription_seen WHERE subscription_id=$2)=2
+		AND NOT EXISTS(SELECT FROM discovery_origins WHERE subscription_id=$2)`, feed, sub)
 }
 
 func TestSectionPoll(t *testing.T) {

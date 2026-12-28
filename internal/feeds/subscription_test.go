@@ -40,33 +40,65 @@ func TestNormalizeURL(t *testing.T) {
 }
 
 type subscriptionStore struct {
-	lease             store.FeedLease
-	gate              httpclient.Gate
-	groups            []string
-	blockedUntil      int64
-	accepted          *store.FeedIssue
-	blocked, released bool
-	releaseCtx        context.Context
-	releaseErr        error
-	failure           string
+	lease                           store.FeedLease
+	gate                            httpclient.Gate
+	groups                          []string
+	blockedUntil, extended, spacing int64
+	calls                           []string
+	idle                            bool
+	claimID, revision, acceptedAt   int64
+	failedLease                     store.FeedLease
+	maxAttempts                     int
+	next, retryAt                   int64
+	attempts                        int
+	acceptErr, failErr              error
+	summary                         *store.FeedSummary
+	accepted                        *store.FeedIssue
+	blocked, released               bool
+	releaseCtx                      context.Context
+	releaseErr                      error
+	failure                         string
 }
 
-func (s *subscriptionStore) DueFeeds(context.Context, int64) ([]int64, error) {
+func (s *subscriptionStore) DueFeeds(ctx context.Context, _ int64) ([]int64, error) {
+	s.calls = append(s.calls, "due")
+	if s.idle || ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return []int64{s.lease.ID}, nil
 }
-func (s *subscriptionStore) ClaimFeed(context.Context, int64, int64, func() time.Time, time.Duration, int) (store.FeedLease, error) {
+func (s *subscriptionStore) ClaimFeed(_ context.Context, id, revision int64, _ func() time.Time, _ time.Duration, maxAttempts int) (store.FeedLease, error) {
+	s.calls = append(s.calls, "claim")
+	s.claimID, s.revision, s.maxAttempts = id, revision, maxAttempts
 	return s.lease, nil
 }
-func (s *subscriptionStore) FeedGate(store.FeedLease) httpclient.Gate { return s.gate }
-func (s *subscriptionStore) Reserve(_ context.Context, groups []string, now func() int64, _ int64) (int64, error) {
-	s.groups = groups
+func (s *subscriptionStore) FeedGate(f store.FeedLease) httpclient.Gate {
+	if f.ID != s.lease.ID || f.Token != s.lease.Token || f.Revision != s.lease.Revision {
+		return nil
+	}
+	return s.gate
+}
+func (s *subscriptionStore) Reserve(_ context.Context, groups []string, now func() int64, spacing int64) (int64, error) {
+	s.calls = append(s.calls, "reserve")
+	s.groups, s.spacing = groups, spacing
 	if now() < s.blockedUntil {
 		return s.blockedUntil, nil
 	}
 	return 0, nil
 }
-func (s *subscriptionStore) Extend(context.Context, []string, int64) error { return nil }
-func (s *subscriptionStore) ReleaseFeed(ctx context.Context, _ store.FeedLease) error {
+func (s *subscriptionStore) Extend(_ context.Context, groups []string, until int64) error {
+	s.calls = append(s.calls, "extend")
+	if !slices.Equal(groups, s.groups) {
+		return store.ErrInvalid
+	}
+	s.extended = until
+	return nil
+}
+func (s *subscriptionStore) ReleaseFeed(ctx context.Context, f store.FeedLease) error {
+	s.calls = append(s.calls, "release")
+	if f.ID != s.lease.ID || f.Token != s.lease.Token {
+		return store.ErrLease
+	}
 	s.releaseCtx = ctx
 	if s.releaseErr != nil {
 		return s.releaseErr
@@ -74,23 +106,36 @@ func (s *subscriptionStore) ReleaseFeed(ctx context.Context, _ store.FeedLease) 
 	s.released = ctx.Err() == nil
 	return ctx.Err()
 }
-func (s *subscriptionStore) FailFeed(_ context.Context, _ store.FeedLease, _ func() time.Time, reason string, blocked bool, _ int64, _ int) (int64, error) {
-	s.failure, s.blocked = reason, blocked
-	return 0, nil
+func (s *subscriptionStore) FailFeed(ctx context.Context, f store.FeedLease, _ func() time.Time, reason string, blocked bool, retryAt int64, attempts int) (int64, error) {
+	s.calls = append(s.calls, "fail")
+	s.failedLease = f
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.failure, s.blocked, s.retryAt, s.attempts = reason, blocked, retryAt, attempts
+	return s.next, s.failErr
 }
-func (s *subscriptionStore) AcceptFeed(_ context.Context, f store.FeedLease, _ func() time.Time, i store.FeedIssue) (store.FeedSummary, int64, error) {
-	if f.Priming != s.lease.Priming || f.EnabledAt != s.lease.EnabledAt {
+func (s *subscriptionStore) AcceptFeed(_ context.Context, f store.FeedLease, now func() time.Time, i store.FeedIssue) (store.FeedSummary, int64, error) {
+	s.calls = append(s.calls, "accept")
+	s.acceptedAt = now().UnixMilli()
+	if f.ID != s.lease.ID || f.Token != s.lease.Token || f.Priming != s.lease.Priming || f.EnabledAt != s.lease.EnabledAt || !slices.Equal(f.Scopes, s.lease.Scopes) {
 		return store.FeedSummary{}, 0, store.ErrConflict
 	}
+	if s.acceptErr != nil {
+		return store.FeedSummary{}, 0, s.acceptErr
+	}
 	s.accepted = &i
-	return i.Summary(), 0, nil
+	if s.summary != nil {
+		return *s.summary, s.next, nil
+	}
+	return i.Summary(), s.next, nil
 }
 
 func subscription() (*subscriptionStore, *fakeFeed) {
 	const raw = "https://rss.habr.com/private-marker/rss?token=query%2Dmarker"
 	s := &subscriptionStore{lease: store.FeedLease{ID: 1, Direct: true, Token: "lease", URL: raw, Host: "rss.habr.com", URLDigest: Digest(raw), EnabledAt: 123, ETag: `"prior"`}}
 	s.gate = s
-	return s, &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss()}
+	return s, &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss(), store: s}
 }
 
 func TestPollOneReleaseAfterCancellation(t *testing.T) {
@@ -99,7 +144,7 @@ func TestPollOneReleaseAfterCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), s, "опрос"))
 		defer cancel()
 		f.before = cancel
-		if _, err := PollOne(ctx, s, f.client(nil), 1, 1); !errors.Is(err, context.Canceled) || !s.released {
+		if _, err := PollOne(ctx, s, f.client(), 1, 1); !errors.Is(err, context.Canceled) || !s.released {
 			t.Fatal("аренда не освобождена после отмены", err)
 		}
 		deadline, ok := s.releaseCtx.Deadline()
@@ -113,7 +158,7 @@ func TestPollSubscription(t *testing.T) {
 	s, f := subscription()
 	s.lease.Priming = true
 	f.body = rssHead + `<item><link>` + habr + `42/</link><guid>First</guid></item><item><link>/root?ref=a%2Fb#here</link></item><item><link>https://other.example/x</link></item>` + rssTail
-	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 	if len(f.requests) != 1 || f.requests[0].URL.String() != s.lease.URL || f.requests[0].Header.Get("If-None-Match") != "" || !slices.Equal(s.groups, []string{"habr.com"}) {
 		t.Fatal("неверный адрес, группа или условие при установке границы")
 	}
@@ -141,7 +186,7 @@ func TestSharedFeedScopePriming(t *testing.T) {
 	poll := func() {
 		t.Helper()
 		f.requests, s.accepted = nil, nil
-		must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+		must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 		if len(f.requests) != 1 || s.accepted == nil {
 			t.Fatal("нужен один общий выпуск")
 		}
@@ -177,12 +222,12 @@ func TestSectionsWithoutDirectSubscription(t *testing.T) {
 		{ID: 3, Host: "example.org", PathPrefix: "/ops/"},
 	}
 	f.body = rss("https://example.org/ops/b", "https://other.example/a")
-	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 	if i := s.accepted; i == nil || i.Outside != 1 || len(i.Candidates) != 1 || !slices.Equal(i.Candidates[0].Matches, s.lease.Scopes) {
 		t.Fatal("общая лента не должна становиться прямой подпиской", i)
 	}
 	f.requests, s.accepted = nil, nil
-	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 1); !errors.Is(err, store.ErrInvalid) || !s.released || len(f.requests) != 0 || s.accepted != nil {
+	if _, err := ImportCurrent(t.Context(), s, f.client(), 1, 1); !errors.Is(err, store.ErrInvalid) || !s.released || len(f.requests) != 0 || s.accepted != nil {
 		t.Fatal("импорт без прямой подписки должен освободить аренду до GET", err)
 	}
 }
@@ -196,7 +241,7 @@ func TestManualPollKind(t *testing.T) {
 			s.lease.Scopes = []store.FeedScope{{ID: 2, Host: "example.org", PathPrefix: "/"}}
 			poll = PollDirect
 		}
-		if _, err := poll(t.Context(), s, f.client(nil), 1, 1); !errors.Is(err, store.ErrConflict) || !s.released || len(f.requests) != 0 {
+		if _, err := poll(t.Context(), s, f.client(), 1, 1); !errors.Is(err, store.ErrConflict) || !s.released || len(f.requests) != 0 {
 			t.Fatal("опрос через другой вид подписки", direct, err)
 		}
 	}
@@ -205,7 +250,7 @@ func TestManualPollKind(t *testing.T) {
 func TestRunPoller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f := subscription()
-		c := f.client(nil)
+		c := f.client()
 		c.Now = time.Now
 		start := time.Now()
 		var attempts []time.Duration
@@ -233,7 +278,7 @@ func TestFirstCheckAfterBlogLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f := subscription()
 		s.lease.Priming = true
-		c := f.client(nil)
+		c := f.client()
 		c.Now = time.Now
 		start := time.Now()
 		s.blockedUntil = start.Add(5 * time.Second).UnixMilli()
@@ -254,7 +299,7 @@ func TestPollOneEvents(t *testing.T) {
 	s, f := subscription()
 	ctx, log := pollLog(t.Context())
 	f.status = 304
-	_, err := PollOne(ctx, s, f.client(nil), 1, 0)
+	_, err := PollOne(ctx, s, f.client(), 1, 0)
 	must(t, err)
 	e := pollEvent(t, log, "feed.checked")
 	if e["trigger"] != "manual" || e["level"] != "INFO" || e["outcome"] != "not_modified" {
@@ -263,7 +308,7 @@ func TestPollOneEvents(t *testing.T) {
 	pollEvent(t, log, "outbound.request")
 	log.Reset()
 	f.status = 403
-	report, err := PollOne(ctx, s, f.client(nil), 1, 1)
+	report, err := PollOne(ctx, s, f.client(), 1, 1)
 	e = pollEvent(t, log, "feed.checked")
 	if !errors.Is(err, ErrPollFailed) || report != "HTTP 403; заблокировано до ручной проверки" || e["level"] != "WARN" || e["outcome"] != "blocked" || e["next_at"] != nil {
 		t.Fatal("ошибка блокировки", e)
@@ -274,14 +319,14 @@ func TestPollDueReleaseFailure(t *testing.T) {
 	s, f := subscription()
 	s.blockedUntil = f.now + 60000
 	ctx, log := pollLog(logging.WithWorkerStats(t.Context()))
-	must(t, PollDue(ctx, s, f.client(nil), io.Discard))
+	must(t, PollDue(ctx, s, f.client(), io.Discard))
 	e := pollEvent(t, log, "feed.checked")
 	if e["outcome"] != "deferred" || e["http_status"] != nil || e["next_at"] != deadline(s.blockedUntil) {
 		t.Fatal("отсрочка до GET", e)
 	}
 	log.Reset()
 	s.releaseErr = errors.New("secret")
-	if err := PollDue(ctx, s, f.client(nil), io.Discard); !errors.Is(err, s.releaseErr) {
+	if err := PollDue(ctx, s, f.client(), io.Discard); !errors.Is(err, s.releaseErr) {
 		t.Fatal("потеряна ошибка освобождения аренды")
 	}
 	e = pollEvent(t, log, "feed.checked")
@@ -291,7 +336,7 @@ func TestPollDueReleaseFailure(t *testing.T) {
 	}
 	log.Reset()
 	s.releaseErr = store.ErrConflict
-	if _, err := PollOne(ctx, s, f.client(nil), 1, 1); !errors.Is(err, s.releaseErr) {
+	if _, err := PollOne(ctx, s, f.client(), 1, 1); !errors.Is(err, s.releaseErr) {
 		t.Fatal("не передан отказ освобождения аренды")
 	}
 	e = pollEvent(t, log, "feed.checked")
@@ -304,11 +349,11 @@ func TestImportCurrent(t *testing.T) {
 	s, f := subscription()
 	s.lease.Modified = "Sat, 01 Jan 2000 00:00:00 GMT"
 	f.body = rss(habr + "42/")
-	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 0); !errors.Is(err, store.ErrInvalid) || len(f.requests) != 0 {
+	if _, err := ImportCurrent(t.Context(), s, f.client(), 1, 0); !errors.Is(err, store.ErrInvalid) || len(f.requests) != 0 {
 		t.Fatal("импорт без ревизии", err)
 	}
 	ctx, log := pollLog(t.Context())
-	if _, err := ImportCurrent(ctx, s, f.client(nil), 1, 3); err != nil || len(f.requests) != 1 || s.accepted == nil || !s.accepted.ImportCurrent || len(s.accepted.Candidates) != 1 {
+	if _, err := ImportCurrent(ctx, s, f.client(), 1, 3); err != nil || len(f.requests) != 1 || s.accepted == nil || !s.accepted.ImportCurrent || len(s.accepted.Candidates) != 1 {
 		t.Fatal("не принят текущий выпуск", err)
 	}
 	e := pollEvent(t, log, "feed.checked")
@@ -320,7 +365,7 @@ func TestImportCurrent(t *testing.T) {
 	}
 	s.accepted = nil
 	f.status = 304
-	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 3); !errors.Is(err, ErrPollFailed) || s.accepted != nil {
+	if _, err := ImportCurrent(t.Context(), s, f.client(), 1, 3); !errors.Is(err, ErrPollFailed) || s.accepted != nil {
 		t.Fatal("импорт не должен принимать 304", err)
 	}
 }
@@ -343,7 +388,7 @@ func TestPollSubscriptionRejectsSubstitution(t *testing.T) {
 			case "nil gate":
 				s.gate = nil
 			}
-			report, err := PollOne(t.Context(), s, f.client(nil), 1, 1)
+			report, err := PollOne(t.Context(), s, f.client(), 1, 1)
 			if err == nil || len(f.requests) != 0 || s.groups != nil || s.accepted != nil || strings.Contains(report+s.failure+err.Error(), "marker") {
 				t.Fatal("подмена не остановлена до GET или утечка в диагностике")
 			}
@@ -372,7 +417,7 @@ func TestPollSubscriptionReflections(t *testing.T) {
 	<entry><link href="https://dns.example/"/></entry>
 	<entry><link href="/z?ref=owner123"/></entry>
 	<entry><link href="/z?token=other"/></entry></feed>`
-	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 	i := s.accepted
 	if i == nil || i.Read != 8 || i.Invalid != 6 || len(i.Candidates) != 2 || i.ETag != "" {
 		t.Fatal("сохранена отражённая ссылка или валидатор")
@@ -388,7 +433,7 @@ func TestPollSubscriptionShortMarkers(t *testing.T) {
 	s.lease.URL = "https://rss.habr.com/rss?token=com&token=https&api_key=habr&%73ig=xy&hub=devops"
 	s.lease.URLDigest = Digest(s.lease.URL)
 	f.body = rss(habr+"42/", "/devops", "/query?ref=xy", "/abc?ref=com")
-	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 	if s.accepted == nil || len(s.accepted.Candidates) != 2 || s.accepted.Invalid != 2 {
 		t.Fatal("короткий маркер: ложное совпадение с хостом или пропуск в параметрах")
 	}
@@ -414,7 +459,7 @@ func TestPollSubscription304(t *testing.T) {
 			}
 			f.status = 304
 			f.headers.Set("ETag", `"private-marker"`)
-			err := PollDue(t.Context(), s, f.client(nil), io.Discard)
+			err := PollDue(t.Context(), s, f.client(), io.Discard)
 			if len(f.requests) != 1 || f.requests[0].Header.Get("If-None-Match") != tc.sentTag || f.requests[0].Header.Get("If-Modified-Since") != tc.modified {
 				t.Fatal("отправлены неверные условия")
 			}
@@ -434,10 +479,10 @@ func TestPollSubscription304(t *testing.T) {
 }
 
 func TestSQLitePollRejectsPersonalURL(t *testing.T) {
-	s, f := setup(t)
-	_, err := s.Writer.Exec(`UPDATE feeds SET url='https://news.example/rss?token=private-marker'`)
-	must(t, err)
-	if !errors.Is(PollDue(t.Context(), s, f.client(s), io.Discard), ErrPollFailed) || len(f.requests) != 0 {
+	s, f := subscription()
+	// Без FeedGate старая ветвь обязана отвергнуть личный адрес до допуска HTTP.
+	legacy := struct{ FeedStore }{s}
+	if !errors.Is(PollDue(t.Context(), legacy, f.client(), io.Discard), ErrPollFailed) || len(f.requests) != 0 || !s.blocked {
 		t.Fatal("личный адрес разрешён без проверки отпечатка")
 	}
 }
@@ -448,7 +493,7 @@ func TestEngineeringBlogFeed(t *testing.T) {
 	s, f := subscription()
 	s.lease.Host, s.lease.URL, s.lease.URLDigest = "www.toptal.com", raw, Digest(raw)
 	f.body = rssHead + `<item><title>Пример</title><link>` + article + `</link><guid isPermaLink="false">example-post</guid></item>` + rssTail
-	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 	if len(f.requests) != 1 || s.accepted == nil || len(s.accepted.Candidates) != 1 || s.accepted.Candidates[0].Identity != "article:www.toptal.com:developers/android/example-post" || s.accepted.Unsupported != 0 {
 		t.Fatal("публичный раздел принят за токен или адрес статьи потерян")
 	}
@@ -466,7 +511,7 @@ func TestPublicArticleRoute(t *testing.T) {
 	s.lease.URL = "https://habr.com/ru/rss/articles/"
 	s.lease.Host, s.lease.URLDigest = "habr.com", Digest(s.lease.URL)
 	f.body = rss("https://habr.com/ru/articles/42/")
-	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 	if len(s.accepted.Candidates) != 1 {
 		t.Fatal("маршрут сайта принят за персональный идентификатор")
 	}
@@ -490,7 +535,7 @@ func TestPollSubscriptionEncodedReflections(t *testing.T) {
 		s, f := subscription()
 		s.lease.URL, s.lease.URLDigest = tc.raw, Digest(tc.raw)
 		f.body = rssHead + `<item><link>/ok</link><title>` + tc.title + `</title></item><item><link>/no?ref=` + tc.ref + `</link></item>` + rssTail
-		must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+		must(t, PollDue(t.Context(), s, f.client(), io.Discard))
 		if s.accepted == nil || len(s.accepted.Candidates) != 1 || s.accepted.Candidates[0].Meta.Title != "" {
 			t.Error("отражённый адрес или параметр в другом кодировании")
 		}
