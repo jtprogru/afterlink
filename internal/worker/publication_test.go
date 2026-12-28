@@ -22,7 +22,11 @@ type publicationQueue struct {
 	ctx                                              context.Context
 	log                                              strings.Builder
 	work                                             store.Work
-	check                                            *store.PageCheck
+	check, deferredCheck                             *store.PageCheck
+	defers, failures, saves                          int
+	imageReads                                       []string
+	html, markdown                                   []byte
+	meta                                             source.Metadata
 	ms, blocked, deferred, extended                  int64
 	claims, requests, checkpoints, staged, published int
 	failure, cached, saved, pageURL                  string
@@ -60,22 +64,22 @@ func (q *publicationQueue) ClaimWork(_ context.Context, ms int64) (store.Work, b
 	return q.work, ms >= q.deferred, nil
 }
 
-func (q *publicationQueue) DownloadSource(context.Context, store.Publication) (source.Address, []byte, error) {
-	if q.work.ImagesOnly {
+func (q *publicationQueue) DownloadSource(_ context.Context, j store.Publication) (source.Address, []byte, error) {
+	if j != q.work.Publication || q.work.ImagesOnly {
 		return source.Address{}, nil, store.ErrInvalid
 	}
 	a, err := source.Resolve(q.pageURL)
 	return a, q.raw, err
 }
 
-func (q *publicationQueue) ImageSource(context.Context, store.Publication) (source.Address, []byte, error) {
-	if !q.work.ImagesOnly {
+func (q *publicationQueue) ImageSource(_ context.Context, j store.Publication) (source.Address, []byte, error) {
+	if j != q.work.Publication || !q.work.ImagesOnly {
 		return source.Address{}, nil, store.ErrInvalid
 	}
 	if q.imageErr != nil {
 		return source.Address{}, nil, q.imageErr
 	}
-	a, err := source.Resolve(original)
+	a, err := source.Resolve(q.pageURL)
 	return a, q.raw, err
 }
 
@@ -108,7 +112,12 @@ func (g publicationGate) Extend(_ context.Context, _ []string, until int64) erro
 	return nil
 }
 
-func (q *publicationQueue) DeferDownload(ctx context.Context, _ store.Publication, until int64, url string, hops int, check *store.PageCheck) (bool, error) {
+func (q *publicationQueue) DeferDownload(ctx context.Context, j store.Publication, until int64, url string, hops int, check *store.PageCheck) (bool, error) {
+	q.defers++
+	if j != q.work.Publication {
+		return false, store.ErrInvalid
+	}
+	q.deferredCheck = check
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -120,20 +129,26 @@ func (q *publicationQueue) DeferDownload(ctx context.Context, _ store.Publicatio
 	return false, nil
 }
 
-func (q *publicationQueue) FailDownload(_ context.Context, _ store.Publication, reason string, check *store.PageCheck) error {
+func (q *publicationQueue) FailDownload(_ context.Context, j store.Publication, reason string, check *store.PageCheck) error {
+	q.failures++
+	if j != q.expectedPublication() {
+		return store.ErrInvalid
+	}
 	q.failure, q.check = reason, check
 	return q.transitionErr
 }
 
-func (q *publicationQueue) CheckpointHTML(_ context.Context, j store.Publication, _ []byte, _ source.Metadata) (store.Publication, error) {
+func (q *publicationQueue) CheckpointHTML(_ context.Context, j store.Publication, raw []byte, meta source.Metadata) (store.Publication, error) {
 	q.checkpoints++
-	if q.replacement > 0 {
-		j.JobID = q.replacement
+	q.html, q.meta = raw, meta
+	if j != q.work.Publication || q.checkpoints <= q.staged {
+		return j, store.ErrInvalid
 	}
-	return j, q.checkpointErr
+	return q.expectedPublication(), q.checkpointErr
 }
 
 func (q *publicationQueue) CachedImage(_ context.Context, _ store.Publication, hash string) (int64, error) {
+	q.imageReads = append(q.imageReads, hash)
 	if hash == q.cached {
 		return int64(len(png)), nil
 	}
@@ -141,6 +156,7 @@ func (q *publicationQueue) CachedImage(_ context.Context, _ store.Publication, h
 }
 
 func (q *publicationQueue) SaveImage(_ context.Context, _ store.Publication, hash string, data []byte, mime string) error {
+	q.saves++
 	if string(data) != png || mime != "image/png" {
 		return store.ErrInvalid
 	}
@@ -156,17 +172,29 @@ func (q *publicationQueue) FinishImages(_ context.Context, _ store.Publication, 
 	return q.transitionErr
 }
 
-func (q *publicationQueue) StageMarkdown(_ context.Context, _ store.Publication, md []byte, incomplete bool) error {
-	if len(md) == 0 {
+func (q *publicationQueue) StageMarkdown(_ context.Context, j store.Publication, md []byte, incomplete bool) error {
+	if len(md) == 0 || q.checkpoints != q.staged+1 || j != q.expectedPublication() {
 		return store.ErrInvalid
 	}
 	q.staged++
+	q.markdown = md
 	q.incomplete = incomplete
 	return nil
 }
 
-func (q *publicationQueue) Publish(context.Context, store.Publication) (int64, error) {
+func (q *publicationQueue) expectedPublication() store.Publication {
+	j := q.work.Publication
+	if q.replacement > 0 {
+		j.JobID = q.replacement
+	}
+	return j
+}
+
+func (q *publicationQueue) Publish(_ context.Context, j store.Publication) (int64, error) {
 	q.published++
+	if q.published != q.staged || j != q.expectedPublication() {
+		return 0, store.ErrInvalid
+	}
 	return 42, q.transitionErr
 }
 
@@ -186,8 +214,13 @@ func (q *publicationQueue) events(t *testing.T, name string) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Count(line, `"job_id":`) > 1 || strings.Count(line, `"component":`) != 1 || strings.Contains(line, "PRIVATE") || strings.Contains(line, "habr.com") || strings.Contains(line, "secret") {
-			t.Fatal("закрытые данные или неверные ключи", line)
+		if strings.Count(line, `"job_id":`) > 1 || strings.Count(line, `"component":`) != 1 || e["event"] == nil {
+			t.Fatal("неверные ключи события", line)
+		}
+		for _, private := range []string{"notes.example", "habr.com", "utm_source", "PRIVATE", "secret", "rollback", "сбой публикации", `"article"`, `"article_id"`, `"token"`} {
+			if strings.Contains(line, private) {
+				t.Fatal("утечка в журнале очереди")
+			}
 		}
 		if e["event"] == name {
 			events = append(events, e)
@@ -199,7 +232,11 @@ func (q *publicationQueue) events(t *testing.T, name string) []map[string]any {
 func (q *publicationQueue) finishedEvent(t *testing.T, outcome, level string) map[string]any {
 	t.Helper()
 	events := q.events(t, "job.finished")
-	if len(events) != 1 || len(q.events(t, "job.claimed")) != 1 ||
+	claims := q.events(t, "job.claimed")
+	if len(events) != 1 || len(claims) != 1 || events[0]["batch_id"] != claims[0]["batch_id"] ||
+		q.replacement == 0 && events[0]["job_id"] != claims[0]["job_id"] ||
+		(outcome == "published") != (events[0]["snapshot_id"] != nil) ||
+		(outcome == "retry_wait" || outcome == "waiting_gate") != (events[0]["next_at"] != nil) ||
 		events[0]["component"] != "queue" || events[0]["outcome"] != outcome || events[0]["level"] != level || events[0]["duration_ms"] == nil {
 		t.Fatalf("ожидался один исход %s (%s): %s", outcome, level, q.log.String())
 	}
@@ -640,33 +677,21 @@ func TestPublicationCheckError(t *testing.T) {
 		t.Run(tc.url+"/"+tc.want.Error(), func(t *testing.T) {
 			q := newPublicationQueue(t)
 			q.pageURL = tc.url
-			send := func(*http.Request) (*http.Response, error) { return reply(200, "text/html", tc.raw), nil }
-			q.send = send
+			q.send = func(*http.Request) (*http.Response, error) { return reply(200, "text/html", tc.raw), nil }
 			q.once(t)
 			want := store.PageCheck{Message: tc.want.Error(), Unavailable: tc.want == source.ErrPaywall}
 			category := "extract"
 			if want.Unavailable {
 				category = "unavailable"
 			}
-			if q.failure != category || q.check == nil || *q.check != want || q.checkpoints != 0 || q.requests != 1 {
+			if q.failure != category || q.check == nil || *q.check != want || q.checkpoints+q.staged+q.published+q.defers != 0 || q.requests != 1 || q.failures != 1 {
 				t.Fatalf("проверка оригинала: %s %+v, ожидалось %s %+v", q.failure, q.check, category, want)
 			}
 			q = newPublicationQueue(t)
 			q.pageURL, q.raw, q.work.LocalOnly = tc.url, []byte(tc.raw), true
 			q.once(t)
-			if q.failure != "extract" || q.check != nil || q.checkpoints != 0 {
+			if q.failure != "extract" || q.check != nil || q.checkpoints+q.staged+q.published+q.defers != 0 || q.failures != 1 {
 				t.Fatal("ошибка локальной копии изменила проверку оригинала")
-			}
-
-			f := setupURL(t, tc.url)
-			f.send = send
-			id := f.enqueue("process")
-			f.once()
-			f.job(id, "failed", 1)
-			card, err := f.Card(t.Context(), f.id)
-			f.check(err)
-			if card.Current.ID != 0 || card.CheckError != want.Message || (card.UnavailableSince != nil) != want.Unavailable {
-				t.Fatal("неверная проверка оригинала в SQLite", card.CheckError)
 			}
 		})
 	}

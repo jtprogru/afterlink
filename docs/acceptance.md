@@ -4,6 +4,12 @@
 
 Для новых прогонов используйте `make help`: [приложение](../README.md#запуск-в-docker-compose) и [стенды](storage-stand.md) запускаются через Makefile. Имена скриптов ниже относятся к прежним прогонам, а не к командам для повторного запуска.
 
+## Тесты обработчика без БД — 28 декабря 2026 г.
+
+На базе `000e2d9` с изменениями тестов прошли 48 обычных тестов `internal/worker` с `-race`, перемешиванием и временным запретом `store.Init` и `store.Open`. До переноса [повторы](../internal/worker/retry_test.go), [картинки](../internal/worker/images_test.go), [простой](../internal/worker/run_test.go) и [контрольные точки](../internal/worker/worker_test.go) останавливались на создании SQLite. Теперь они проверяют вызовы обработчика, а не сохранность данных после завершения процесса. Три [проверки прежнего обработчика](../internal/worker/worker_legacy_test.go) прошли отдельно с `-tags=slice` на временной SQLite.
+
+На одноразовых PostgreSQL и RustFS прошли `make storage-slice`, `make storage-processing` и затем `make storage-restore`. В последнем прогоне `TestSlice` проверил [откат задания при ошибке записи проверки оригинала](../internal/postgres/queue_test.go) и [сохранность ручной копии после 403](../internal/postgres/retry_test.go). После восстановления `TestColdRestore` проверил [срок повторного захвата](../internal/postgres/cold_test.go). Локально с сетевым профилем CI прошёл `make check`, включая 36 сценариев Playwright и Vue в Chromium. В других пакетах этот прогон ещё использует SQLite.
+
 ## Схема 12 и общие ленты — 28 декабря 2026 г.
 
 `815042a` с локальными изменениями, одноразовые PostgreSQL 19 и RustFS. Рабочая установка осталась на схеме 11. Это проверка переноса подписок, не отказа от SQLite.

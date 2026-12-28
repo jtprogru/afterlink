@@ -124,7 +124,11 @@ func testRetryEligibility(t *testing.T, ctx context.Context, l *Library, id sour
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := l.FailDownload(ctx, j, reason, nil); err != nil {
+		var check *store.PageCheck
+		if reason == "unavailable" {
+			check = &store.PageCheck{Message: "HTTP 403", Unavailable: true}
+		}
+		if err := l.FailDownload(ctx, j, reason, check); err != nil {
 			t.Fatal(err)
 		}
 		c, err := l.Card(ctx, id)
@@ -160,8 +164,9 @@ func testRetryEligibility(t *testing.T, ctx context.Context, l *Library, id sour
 	if _, err := l.RetryBatch(ctx, map[source.ArticleID]int64{id: refusal}, 1); !errors.Is(err, store.ErrConflict) {
 		t.Fatal("отказ сайта принят в партию для ручной копии", err)
 	}
-	if c, err := l.Card(ctx, id); err != nil || c.Error != "" || !c.Latest.SourceFailure {
-		t.Error("отказ сайта записан как ошибка ручной копии", err)
+	if c, err := l.Card(ctx, id); err != nil || c.Error != "" || !c.Latest.SourceFailure || !c.ManualPair || c.Current.ID != version ||
+		c.CheckedAt == nil || c.UnavailableSince == nil || c.CheckError != "HTTP 403" {
+		t.Error("после отказа сайта потеряна ручная пара или проверка оригинала", c.Current.ID, c.CheckError, err)
 	}
 	bad := fail("extract")
 	fail("unavailable")

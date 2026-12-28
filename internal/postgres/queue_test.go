@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -77,6 +78,7 @@ func testQueue(t *testing.T, ctx context.Context, l, second *Library) {
 	if until, err := l.PageGate(j, 2).Reserve(ctx, groups, at, 100); err != nil || until != now+100 {
 		t.Fatal("ожидание группы", until, err)
 	}
+	testPageCheckRollback(t, ctx, l, second, j, now)
 	if cancelled, err := l.DeferDownload(ctx, j, now+50, "https://habr.com/ru/articles/99102/", 1, nil); cancelled || !errors.Is(err, store.ErrInvalid) {
 		t.Fatal("чужой переход", cancelled, err)
 	}
@@ -139,4 +141,36 @@ func testQueue(t *testing.T, ctx context.Context, l, second *Library) {
 		t.Fatal(err)
 	}
 	empty(now + 1000)
+}
+
+func testPageCheckRollback(t *testing.T, ctx context.Context, l, second *Library, j Job, now int64) {
+	t.Helper()
+	// Сбой второй записи, после UPDATE задания. Существующие статьи не трогаем.
+	if _, err := l.conn.Exec(ctx, `ALTER TABLE public.articles ADD CONSTRAINT force_check_failure CHECK(check_error IS NULL) NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := l.conn.Exec(ctx, `ALTER TABLE public.articles DROP CONSTRAINT force_check_failure`); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, retry := range []bool{true, false} {
+		var err error
+		if retry {
+			_, err = l.DeferDownload(ctx, j, now+500, "", 0, &store.PageCheck{Message: "HTTP 503"})
+		} else {
+			err = l.FailDownload(ctx, j, "unavailable", &store.PageCheck{Message: "HTTP 403", Unavailable: true})
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.ConstraintName != "force_check_failure" {
+			t.Fatal("ожидался отказ записи проверки оригинала", retry, err)
+		}
+		var unchanged bool
+		err = second.conn.QueryRow(ctx, `SELECT j.token=$2 AND j.lease_until IS NOT NULL AND j.attempts=1 AND j.next_at=0
+			AND j.failure IS NULL AND j.finished_at IS NULL AND a.checked_at IS NULL AND a.check_error IS NULL AND a.unavailable_since IS NULL
+			FROM public.jobs j JOIN public.articles a ON a.id=j.article_id WHERE j.operation_id=$1`, j.Operation, j.Token).Scan(&unchanged)
+		if err != nil || !unchanged {
+			t.Fatal("задание или проверка оригинала изменились после отката", retry, err)
+		}
+	}
 }

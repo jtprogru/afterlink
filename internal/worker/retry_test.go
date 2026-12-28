@@ -2,17 +2,13 @@ package worker
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/httpclient"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
@@ -29,170 +25,140 @@ func reply(status int, contentType, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}
 }
 
-type fixture struct {
-	*testing.T
-	*store.Store
-	client *httpclient.Client
-	dir    string
-	id     source.ArticleID
-	ms     int64
-	calls  []string
-	send   transport
-	logs   strings.Builder
+// Проверяем аргументы допуска, а решение о нём оставляем publicationGate.
+type retryProbe struct {
+	*publicationQueue
+	t                                            *testing.T
+	gate                                         httpclient.Gate
+	group                                        string
+	spacing, extension                           int64
+	defersBefore, failuresBefore, requestsBefore int
 }
 
-func (f *fixture) check(err error) {
-	f.Helper()
-	if err != nil {
-		f.Fatal(err)
+func (p *retryProbe) PageGate(j store.Publication, attempt int) httpclient.Gate {
+	if p.gate != nil || j != p.work.Publication || attempt != p.work.Attempts+1 {
+		p.t.Fatal("неверный допуск попытки", j, attempt)
 	}
+	p.gate = p.publicationQueue.PageGate(j, attempt)
+	return p
 }
 
-func setup(t *testing.T) *fixture {
-	t.Helper()
-	return setupURL(t, original)
+func (p *retryProbe) Reserve(ctx context.Context, groups []string, now func() int64, spacing int64) (int64, error) {
+	if p.group != "" || len(groups) != 1 || !strings.HasPrefix(p.pageURL, "https://"+groups[0]+"/") || now() != p.ms || spacing <= 0 || p.requests != p.requestsBefore {
+		p.t.Fatal("неверный Reserve", groups, spacing)
+	}
+	p.group, p.spacing = groups[0], spacing
+	return p.gate.Reserve(ctx, groups, now, spacing)
 }
 
-func setupURL(t *testing.T, raw string) *fixture {
+func (p *retryProbe) Extend(ctx context.Context, groups []string, until int64) error {
+	if p.extension != 0 || until <= 0 || len(groups) != 1 || groups[0] != p.group || p.requests != p.requestsBefore+1 || p.defers != p.defersBefore || p.failures != p.failuresBefore {
+		p.t.Fatal("Extend вне промежутка между GET и записью исхода", groups, until)
+	}
+	p.extension = until
+	return p.gate.Extend(ctx, groups, until)
+}
+
+func (p *retryProbe) CheckpointHTML(ctx context.Context, j store.Publication, raw []byte, meta source.Metadata) (store.Publication, error) {
+	if j != p.work.Publication || p.requests != p.requestsBefore+1 || p.staged != 0 || p.published != 0 || p.pageURL == original && string(raw) != page {
+		p.t.Fatal("неверная контрольная точка HTML")
+	}
+	return p.publicationQueue.CheckpointHTML(ctx, j, raw, meta)
+}
+
+type retryStep struct {
+	send                           transport
+	spacing, extension             int64
+	defers, failures, publications int
+	idle                           bool
+	err                            error
+}
+
+func checkRetryStep(t *testing.T, q *publicationQueue, want retryStep) {
 	t.Helper()
-	f := &fixture{T: t, ms: 100_000}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	f.check(err)
-	f.dir = filepath.Join(dir, "library")
-	f.check(store.Init(t.Context(), f.dir))
-	f.client = &httpclient.Client{Policy: httpclient.DefaultPolicy(), Now: func() time.Time { return time.UnixMilli(f.ms) }, Random: func(lo, hi int64) int64 { return lo }, Transport: transport(func(r *http.Request) (*http.Response, error) {
-		if f.send == nil || r.Method != http.MethodGet {
-			t.Errorf("неожиданный запрос")
-			return nil, errors.New("неожиданный запрос")
+	p := &retryProbe{publicationQueue: q, t: t, defersBefore: q.defers, failuresBefore: q.failures, requestsBefore: q.requests}
+	claims, attempts, gets := q.claims, q.work.Attempts, 0
+	q.send = nil
+	if want.send != nil {
+		gets = 1
+		q.send = func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != q.pageURL || p.group == "" || q.work.Attempts != attempts+1 ||
+				q.defers != p.defersBefore || q.failures != p.failuresBefore || q.checkpoints != 0 {
+				t.Fatal("неверный GET или порядок операций", r.URL, q.work.Attempts)
+			}
+			return want.send(r)
 		}
-		f.calls = append(f.calls, r.URL.String())
-		return f.send(r)
-	})}
-	f.restart()
-	t.Cleanup(func() { f.check(f.Close()) })
-	a, err := source.Resolve(raw)
-	f.check(err)
-	f.id, _, err = f.AddArticle(f.Context(), a, f.ms)
-	f.check(err)
-	return f
-}
-
-func (f *fixture) restart() {
-	if f.Store != nil {
-		f.check(f.Close())
 	}
-	s, err := store.Open(f.Context(), f.dir, false)
-	f.check(err)
-	f.Store, f.client.Store = s, s
-}
-
-func (f *fixture) enqueue(operation string) int64 {
-	f.Helper()
-	id, err := f.Enqueue(f.Context(), f.id, operation, 0, 0, f.ms)
-	f.check(err)
-	return id
-}
-
-func (f *fixture) once() string {
-	f.Helper()
-	result, err := New(f.Store, f.client).Once(f.Context())
-	f.check(err)
-	if result == "" {
-		f.Fatal("нет результата")
+	taken, err := WorkOnce(q.ctx, p, q.client)
+	if taken == want.idle || !errors.Is(err, want.err) || q.claims != claims+1 {
+		t.Fatal("захват и результат", taken, err, q.claims-claims)
 	}
-	return result
-}
-
-func (f *fixture) job(id int64, state string, attempts int) int64 {
-	f.Helper()
-	var got string
-	var n int
-	var next int64
-	f.check(f.DB.QueryRow(`SELECT state,attempts,next_at FROM jobs WHERE id=?`, id).Scan(&got, &n, &next))
-	if got != state || attempts != n {
-		f.Fatalf("job %d: %s (%d), нужно %s (%d)", id, got, n, state, attempts)
+	if p.spacing != want.spacing || p.extension != want.extension || q.requests-p.requestsBefore != gets || q.work.Attempts-attempts != gets {
+		t.Fatal("допуск, продление, запросы, попытки", p.spacing, p.extension, q.requests-p.requestsBefore, q.work.Attempts-attempts)
 	}
-	return next
+	if q.defers-p.defersBefore != want.defers || q.failures-p.failuresBefore != want.failures ||
+		q.checkpoints != want.publications || q.staged != want.publications || q.published != want.publications || q.finished || q.saved != "" {
+		t.Fatal("записи: отложено, отказ, HTML, Markdown, публикация", q.defers-p.defersBefore, q.failures-p.failuresBefore, q.checkpoints, q.staged, q.published)
+	}
 }
 
-func (f *fixture) current() store.Snapshot {
-	f.Helper()
-	s, err := store.GetSnapshot(f.Context(), f.DB, f.id, 0)
-	f.check(err)
-	return s
+func retryResponse(status int, after string) transport {
+	return func(*http.Request) (*http.Response, error) {
+		if status == 200 {
+			return reply(status, "text/html; charset=utf-8", page), nil
+		}
+		r := reply(status, "", "")
+		r.Header.Set("Retry-After", after)
+		return r, nil
+	}
 }
 
-func (f *fixture) number(query string) int64 {
-	f.Helper()
-	var n int64
-	f.check(f.DB.QueryRow(query).Scan(&n))
-	return n
+func checkRetryDeadline(t *testing.T, q *publicationQueue, until int64, message string) {
+	t.Helper()
+	if q.deferred != until || q.work.RedirectURL != "" || q.work.RedirectHops != 0 || q.deferredCheck == nil || *q.deferredCheck != (store.PageCheck{Message: message}) {
+		t.Fatal("срок или проверка оригинала", q.deferred, q.deferredCheck, q.work)
+	}
 }
 
 func TestCheckAndJobRollbackTogether(t *testing.T) {
 	for _, status := range []int{503, 403} {
-		f := setup(t)
-		id := f.enqueue("process")
-		f.send = func(*http.Request) (*http.Response, error) {
-			r := reply(status, "", "")
-			r.Header.Set("Retry-After", "600")
-			return r, nil
+		q := newPublicationQueue(t)
+		q.transitionErr = store.ErrDatabase
+		step := retryStep{send: retryResponse(status, "600"), spacing: 4200, err: store.ErrDatabase}
+		if status == 503 {
+			step.defers = 1
+		} else {
+			step.failures = 1
 		}
-		_, err := f.Writer.Exec(`CREATE TRIGGER stop_transition BEFORE UPDATE OF state ON jobs WHEN NEW.state IN ('retry_wait','failed') BEGIN SELECT RAISE(ABORT,'rollback'); END`)
-		f.check(err)
-
-		if _, err = New(f.Store, f.client).Once(f.observe(t.Context())); err == nil {
-			t.Fatal("missing transition error")
+		checkRetryStep(t, q, step)
+		e := q.finishedEvent(t, "storage_error", "ERROR")
+		if e["next_at"] != nil || q.deferred != 0 {
+			t.Fatal("сбой записи принят за назначенный повтор", e)
 		}
-		f.finished("storage_error", "ERROR")
-		f.job(id, "running", 1)
-		if f.number(`SELECT count(*) FROM articles WHERE checked_at IS NOT NULL OR unavailable_since IS NOT NULL`) != 0 {
-			t.Errorf("HTTP %d: partial commit", status)
+		if status == 503 {
+			if e["stage"] != "defer" || q.deferredCheck == nil || *q.deferredCheck != (store.PageCheck{Message: "HTTP 503"}) {
+				t.Fatal("проверка должна передаваться вместе с повтором", q.deferredCheck)
+			}
+		} else if e["stage"] != "fail" || q.failure != "unavailable" || q.check == nil || *q.check != (store.PageCheck{Message: "HTTP 403", Unavailable: true}) {
+			t.Fatal("проверка должна передаваться вместе с отказом", q.check)
 		}
 	}
 }
 
 func TestRetryAfterRestart(t *testing.T) {
-	f := setup(t)
-	job := f.enqueue("process")
-	f.send = func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() != original {
-			t.Error("чужая статья")
-		}
-		f.job(job, "running", len(f.calls))
-		if len(f.calls) == 1 {
-			return reply(503, "", ""), nil
-		}
-		return reply(200, "text/html; charset=utf-8", page), nil
-	}
-	f.once()
-	if f.job(job, "retry_wait", 1) != 105_000 || f.number(`SELECT until FROM http_limits`) != 104_200 || f.number(`SELECT count(*) FROM articles WHERE checked_at=100000 AND check_error='HTTP 503' AND unavailable_since IS NULL`) != 1 {
-		t.Fatal("неверный срок или проверка")
-	}
-	entries, err := os.ReadDir(filepath.Join(f.dir, "objects"))
-	f.check(err)
-	if len(entries) != 0 {
-		t.Fatal("файлы до успеха")
-	}
-	f.restart()
-	f.ms = 104_900
-	f.once()
-	f.job(job, "retry_wait", 1)
-	f.ms = 105_000
-	f.once()
-	f.job(job, "succeeded", 2)
-	s := f.current()
-	h, err := archive.ReadVerified(t.Context(), f.dir, s.HTML)
-	f.check(err)
-	md, err := archive.ReadVerified(t.Context(), f.dir, s.MD)
-	f.check(err)
-	if string(h) != page || !strings.Contains(string(md), "Тело публикации") || s.HTML.HTMLOrigin != "auto" || f.number(`SELECT count(*) FROM articles WHERE checked_at=105000 AND check_error IS NULL AND status='saved'`) != 1 {
-		t.Fatal("нет проверенной пары")
-	}
-	f.ms += 60_000
-	f.once()
-	if len(f.calls) != 2 || f.number(`SELECT heartbeat_at FROM worker_status`) != f.ms {
-		t.Fatal("лишний GET или нет сигнала")
+	q := newPublicationQueue(t)
+	checkRetryStep(t, q, retryStep{send: retryResponse(503, ""), spacing: 4200, defers: 1})
+	checkRetryDeadline(t, q, 105_000, "HTTP 503")
+
+	// При повторном захвате обработчик получает прогресс задания от хранилища.
+	next := newPublicationQueue(t)
+	next.work, next.deferred = q.work, q.deferred
+	next.ms = 104_900
+	checkRetryStep(t, next, retryStep{idle: true})
+	next.ms = 105_000
+	checkRetryStep(t, next, retryStep{send: retryResponse(200, ""), spacing: 4200, publications: 1})
+	if e := next.finishedEvent(t, "published", "INFO"); e["attempts_used"] != 2.0 || !strings.Contains(string(next.markdown), "Тело публикации") {
+		t.Fatal("нет пары на второй попытке", e)
 	}
 }
 
@@ -204,128 +170,106 @@ func TestBackoff(t *testing.T) {
 		{"min", 0, 104200, 105000, 115000}, {"mid", 1, 105100, 106000, 117000}, {"max", 2, 106000, 107000, 119000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := setup(t)
-			id := f.enqueue("process")
-			f.client.Random = func(lo, hi int64) int64 { return lo + (hi-lo)*tc.part/2 }
-			f.send = func(*http.Request) (*http.Response, error) { return reply(503, "", ""), nil }
-			f.once()
-			if f.job(id, "retry_wait", 1) != tc.first || f.number(`SELECT until FROM http_limits`) != tc.until {
-				t.Fatal("первый срок")
-			}
-			f.ms = tc.first
-			f.once()
-			if f.job(id, "retry_wait", 2) != tc.second {
-				t.Fatal("второй срок")
-			}
+			q := newPublicationQueue(t)
+			q.client.Random = func(lo, hi int64) int64 { return lo + (hi-lo)*tc.part/2 }
+			step := retryStep{send: retryResponse(503, ""), spacing: tc.until - q.ms, defers: 1}
+			checkRetryStep(t, q, step)
+			checkRetryDeadline(t, q, tc.first, "HTTP 503")
+			q.ms = tc.first
+			checkRetryStep(t, q, step)
+			checkRetryDeadline(t, q, tc.second, "HTTP 503")
 		})
 	}
 }
 
 func TestRetryReducedBudget(t *testing.T) {
-	f := setup(t)
-	id := f.enqueue("process")
-	f.send = func(*http.Request) (*http.Response, error) { return reply(503, "", ""), nil }
-	f.once()
-	f.restart()
-	f.client.Policy.MaxAttempts = 1
-	f.send = nil
-	f.ms = 104999
-	f.once()
-	f.job(id, "retry_wait", 1)
-	f.ms = 105000
-	f.once()
-	f.job(id, "failed", 1)
-	if f.number(`SELECT source_failure FROM jobs`) != 0 || f.number(`SELECT checked_at FROM articles`) != 100000 {
-		t.Fatal("вымышленный отказ источника")
+	q := newPublicationQueue(t)
+	checkRetryStep(t, q, retryStep{send: retryResponse(503, ""), spacing: 4200, defers: 1})
+	checkRetryDeadline(t, q, 105_000, "HTTP 503")
+	next := newPublicationQueue(t)
+	next.work, next.deferred = q.work, q.deferred
+	next.client.Policy.MaxAttempts = 1
+	next.ms = 104_999
+	checkRetryStep(t, next, retryStep{idle: true})
+	next.ms++
+	checkRetryStep(t, next, retryStep{failures: 1})
+	if next.failure != "http" || next.check != nil || next.work.Attempts != 1 {
+		t.Fatal("вымышленный отказ источника", next.failure, next.check)
 	}
 }
 
 func TestRetryThrottled(t *testing.T) {
-	f := setup(t)
-	id := f.enqueue("process")
-	f.check(f.Write(f.Context(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO http_limits VALUES('habr.com',160000,'rate_limit')`)
-		return err
-	}))
-	f.once()
-	if f.job(id, "retry_wait", 0) != 160000 || f.number(`SELECT checked_at IS NULL FROM articles`) != 1 {
-		t.Fatal("попытка до разрешения")
+	q := newPublicationQueue(t)
+	q.blocked = 160_000
+	checkRetryStep(t, q, retryStep{spacing: 4200, defers: 1})
+	if q.deferred != q.blocked || q.deferredCheck != nil {
+		t.Fatal("попытка до разрешения", q.deferred, q.deferredCheck)
 	}
-	if idle := f.once(); !strings.Contains(idle, "habr.com до 1970-01-01T00:02:40Z") {
-		t.Fatal("не указан сайт с ограничением:", idle)
+	checkRetryStep(t, q, retryStep{idle: true})
+	if e := q.finishedEvent(t, "waiting_gate", "INFO"); e["next_at"] != deadline(160_000) || e["attempts_used"] != 0.0 {
+		t.Fatal(e)
 	}
 }
 
 func TestCancellationDuringGET(t *testing.T) {
-	f := setup(t)
-	id := f.enqueue("process")
-	ctx, cancel := context.WithCancel(t.Context())
+	q := newPublicationQueue(t)
+	ctx, cancel := context.WithCancel(q.ctx)
 	defer cancel()
-	f.send = func(r *http.Request) (*http.Response, error) { cancel(); return nil, r.Context().Err() }
-	_, err := New(f.Store, f.client).Once(ctx)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("отмена: %v", err)
-	}
-	f.job(id, "running", 1)
-	if f.number(`SELECT checked_at IS NULL FROM articles`) != 1 {
-		t.Fatal("ложный отказ источника")
-	}
+	q.ctx = ctx
+	checkRetryStep(t, q, retryStep{spacing: 4200, err: context.Canceled, send: func(r *http.Request) (*http.Response, error) {
+		cancel()
+		return nil, r.Context().Err()
+	}})
+	q.finishedEvent(t, "interrupted", "INFO")
 }
 
 func TestRetryAfterCancelledResponse(t *testing.T) {
-	f := setup(t)
-	id := f.enqueue("process")
-	ctx, cancel := context.WithCancel(t.Context())
+	q := newPublicationQueue(t)
+	ctx, cancel := context.WithCancel(q.ctx)
 	defer cancel()
-	f.send = func(*http.Request) (*http.Response, error) {
+	q.ctx = ctx
+	checkRetryStep(t, q, retryStep{spacing: 4200, err: context.Canceled, defers: 1, send: func(*http.Request) (*http.Response, error) {
 		r := reply(503, "", "")
 		r.Header.Set("Retry-After", "3600")
 		cancel()
 		return r, nil
-	}
-
-	if _, err := New(f.Store, f.client).Once(f.observe(ctx)); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	e := f.finished("retry_wait", "WARN")
+	}})
+	checkRetryDeadline(t, q, 3_700_000, "HTTP 503")
+	e := q.finishedEvent(t, "retry_wait", "WARN")
 	if e["next_at"] != deadline(3_700_000) || e["http_status"] != 503.0 || e["attempts_used"] != 1.0 {
 		t.Fatal("не отмечен зафиксированный повтор")
 	}
-	f.restart()
-	if f.job(id, "retry_wait", 1) != 3_700_000 || f.number(`SELECT until FROM http_limits`) != 104_200 {
-		t.Fatal("503 должен отложить только задание")
-	}
-	f.ms, f.send = 3_699_999, nil
-	f.once()
-	f.ms++
-	f.send = func(*http.Request) (*http.Response, error) { return reply(200, "text/html", page), nil }
-	f.once()
-	f.job(id, "succeeded", 2)
+	next := newPublicationQueue(t)
+	next.work, next.deferred = q.work, q.deferred
+	next.ms = 3_699_999
+	checkRetryStep(t, next, retryStep{idle: true})
+	next.ms++
+	checkRetryStep(t, next, retryStep{send: retryResponse(200, ""), spacing: 4200, publications: 1})
 }
 
 func TestRetrySourceFailures(t *testing.T) {
 	for _, tc := range []struct {
-		name                       string
-		status                     int
-		mime, body                 string
-		sourceFailure, unavailable bool
+		name                        string
+		status                      int
+		mime, body, reason, message string
+		unavailable                 bool
 	}{
-		{"forbidden", 403, "", "", true, true},
-		{"limited", 429, "", "", true, false},
-		{"unavailable", 503, "", "", true, false},
-		{"transport", 0, "", "", true, false},
-		{"no-content", 204, "", "", false, false},
-		{"invalid-mime", 200, "text/plain", page, false, false},
-		{"foreign", 200, "text/html", strings.ReplaceAll(page, "42", "43"), false, false},
+		{"forbidden", 403, "", "", "unavailable", "HTTP 403", true},
+		{"limited", 429, "", "", "unavailable", "HTTP 429", false},
+		{"unavailable", 503, "", "", "unavailable", "HTTP 503", false},
+		{"transport", 0, "", "", "unavailable", httpclient.ErrTransport.Error(), false},
+		{"no-content", 204, "", "", "http", "HTTP 204", false},
+		{"invalid-mime", 200, "text/plain", page, "http", httpclient.ErrResponse.Error(), false},
+		{"foreign", 200, "text/html", strings.ReplaceAll(page, "42", "43"), "extract", source.ErrMismatchedID.Error(), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := setup(t)
-			f.browser(page)
-			f.once()
-			snap := f.current()
-			id := f.enqueue("refresh")
-			f.client.Policy.MaxAttempts = 1
-			f.send = func(*http.Request) (*http.Response, error) {
+			q := newPublicationQueue(t)
+			q.client.Policy.MaxAttempts = 1
+			step := retryStep{spacing: 4200, failures: 1}
+			if tc.status == 429 {
+				step.extension = 160_000
+			}
+			step.send = func(*http.Request) (*http.Response, error) {
 				if tc.status == 0 {
 					return nil, errors.New("private query")
 				}
@@ -333,72 +277,46 @@ func TestRetrySourceFailures(t *testing.T) {
 				r.Header.Set("Retry-After", "60")
 				return r, nil
 			}
-			result := f.once()
-			f.job(id, "failed", 1)
-			if strings.Contains(result, "private") || f.current().ID != snap.ID || (f.number(`SELECT source_failure FROM jobs ORDER BY id DESC LIMIT 1`) == 1) != tc.sourceFailure || (f.number(`SELECT unavailable_since IS NOT NULL FROM articles`) == 1) != tc.unavailable || (f.number(`SELECT has_error FROM library`) == 1) == tc.sourceFailure {
-				t.Fatal("неверный отказ", result)
-			}
-			if (f.number(`SELECT until FROM http_limits`) == 160000) != (tc.status == 429) {
-				t.Fatal("неверная пауза группы")
+			checkRetryStep(t, q, step)
+			q.finishedEvent(t, "failed", "WARN")
+			if strings.Contains(q.log.String(), "private") || q.failure != tc.reason || q.check == nil || *q.check != (store.PageCheck{Message: tc.message, Unavailable: tc.unavailable}) {
+				t.Fatal("неверный отказ", q.failure, q.check)
 			}
 		})
 	}
 }
 
 func TestRetryBeforeSpacing(t *testing.T) {
-	f := setup(t)
-	id := f.enqueue("process")
-	f.client.Policy.BackoffBase = time.Second
-	f.send = func(*http.Request) (*http.Response, error) { return reply(503, "", ""), nil }
-	f.once()
-	if f.job(id, "retry_wait", 1) != 101000 {
-		t.Fatal("пауза группы подменила срок задания")
+	q := newPublicationQueue(t)
+	q.client.Policy.BackoffBase = time.Second
+	checkRetryStep(t, q, retryStep{send: retryResponse(503, ""), spacing: 4200, defers: 1})
+	checkRetryDeadline(t, q, 101_000, "HTTP 503")
+	q.ms, q.blocked = 101_000, 104_200
+	checkRetryStep(t, q, retryStep{spacing: 4200, defers: 1})
+	if q.deferred != 104_200 || q.deferredCheck != nil || q.work.Attempts != 1 {
+		t.Fatal("попытка во время паузы", q.deferred, q.deferredCheck)
 	}
-	f.ms = 101000
-	f.send = nil
-	f.once()
-	if f.job(id, "retry_wait", 1) != 104200 || f.number(`SELECT checked_at FROM articles`) != 100000 {
-		t.Fatal("попытка во время паузы")
-	}
-	f.ms = 104200
-	f.send = func(*http.Request) (*http.Response, error) { return reply(200, "text/html", page), nil }
-	f.once()
-	f.job(id, "succeeded", 2)
+	q.ms = 104_200
+	checkRetryStep(t, q, retryStep{send: retryResponse(200, ""), spacing: 4200, publications: 1})
 }
 
 func TestGenericRetryAndRedirectAfterRestart(t *testing.T) {
-	f := setupURL(t, genericURL)
-	first := f.enqueue("process")
-	other, err := source.Resolve(strings.Replace(genericURL, "notes.example", "other.example", 1))
-	f.check(err)
-	_, _, err = f.AddArticle(t.Context(), other, f.ms)
-	f.check(err)
-	second, err := f.Enqueue(t.Context(), other.ArticleID(), "process", 0, 0, f.ms)
-	f.check(err)
-	f.send = func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() == other.URL {
-			return reply(200, "text/html", genericHead+genericBody), nil
-		}
-		resp := reply(429, "", "")
-		resp.Header.Set("Retry-After", "60")
-		return resp, nil
-	}
-	f.once()
-	until := f.job(first, "retry_wait", 1)
-	if until != f.ms+60_000 || f.number(`SELECT until FROM http_limits WHERE key='notes.example'`) != until {
-		t.Fatal("потеряна пауза хоста")
-	}
-	f.once()
-	f.job(second, "succeeded", 1)
-	_, err = f.Writer.Exec(`UPDATE jobs SET redirect_url='https://notes.example/posts/storage',redirect_hops=1 WHERE id=?`, first)
-	f.check(err)
-	f.restart()
-	f.ms, f.send = until, nil
-	f.once()
-	f.job(first, "failed", 1)
-	card, err := f.Card(t.Context(), f.id)
-	f.check(err)
-	if card.Address.URL != genericURL || card.CheckError != "HTTP 429" || card.UnavailableSince != nil || len(f.calls) != 2 {
-		t.Fatal("подмена перехода изменила адрес или проверку оригинала")
+	q := newPublicationQueue(t)
+	q.pageURL = genericURL
+	checkRetryStep(t, q, retryStep{send: retryResponse(429, "60"), spacing: 4200, extension: 160_000, defers: 1})
+	checkRetryDeadline(t, q, 160_000, "HTTP 429")
+
+	other := newPublicationQueue(t)
+	other.pageURL = strings.Replace(genericURL, "notes.example", "other.example", 1)
+	checkRetryStep(t, other, retryStep{spacing: 4200, publications: 1, send: func(*http.Request) (*http.Response, error) {
+		return reply(200, "text/html", genericHead+genericBody), nil
+	}})
+
+	next := newPublicationQueue(t)
+	next.pageURL, next.work, next.ms = genericURL, q.work, q.deferred
+	next.work.RedirectURL, next.work.RedirectHops = "https://notes.example/posts/storage", 1
+	checkRetryStep(t, next, retryStep{failures: 1})
+	if e := next.finishedEvent(t, "failed", "WARN"); e["reason"] != "unsafe" || next.failure != "http" || next.check != nil || next.work.Attempts != 1 {
+		t.Fatal("подмена перехода изменила проверку оригинала", e, next.check)
 	}
 }
