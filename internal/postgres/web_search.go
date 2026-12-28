@@ -106,7 +106,7 @@ const webCandidatesSQL = rankedCandidates + `SELECT a.seq` + rankedSource + `
 	AND ($4='' OR (coalesce(o.imported_metadata,s.metadata)->>'PublishedAt'<>'' AND left(coalesce(o.imported_metadata,s.metadata)->>'PublishedAt',10)<=$4))
 	AND ($7='' OR idx.author_fold=$7)
 	AND ($5='' OR EXISTS (SELECT FROM public.discoveries d JOIN public.discovery_origins o USING(discovery_id)
-		WHERE d.article_id=a.id AND o.feed_id=nullif($5,'')::bigint))` + rankOrder + ` LIMIT $6`
+		WHERE d.article_id=a.id AND o.subscription_id=nullif($5,'')::bigint))` + rankOrder + ` LIMIT $6`
 
 const webProjectionSQL = currentDocument + `,idx.blocks,` + articleSubscriptions + currentSource + completeIndex +
 	`WHERE a.seq=ANY($1::bigint[]) ORDER BY array_position($1,a.seq)`

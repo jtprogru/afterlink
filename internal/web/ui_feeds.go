@@ -72,7 +72,7 @@ type uiFeedStatus struct {
 
 type uiDirectFeed struct {
 	uiFeedStatus
-	Name                  string
+	SubscriptionID, Name  string
 	URLMask               bool
 	Attempts              int
 	EnabledAt, LeaseUntil *int64
@@ -146,7 +146,7 @@ func uiDirectFeeds(r *http.Request, p directFeedsPage) (any, error) {
 			Summary: f.Summary, Blocked: f.BlockedReason != "", LastAttempt: uiTime(f.LastAttemptAt), LastSuccess: uiTime(f.LastSuccessAt),
 			Next: uiTime(f.NextPollAt), Retry: future(f.RetryAt), LimitedUntil: future(f.LimitedUntil), Baseline: uiTime(f.BaselineAt),
 		}
-		rows = append(rows, uiDirectFeed{status, f.Name, f.URLMask, f.Attempts, uiTime(f.EnabledAt), future(f.LeaseUntil)})
+		rows = append(rows, uiDirectFeed{status, uiID(f.SubscriptionID), f.Name, f.URLMask, f.Attempts, uiTime(f.EnabledAt), future(f.LeaseUntil)})
 	}
 	// Только публичные ссылки из DiscoverLinks. Никогда не сериализуем форму POST.
 	return map[string]any{"Query": p.Query, "State": p.State, "Archived": p.Archived, "Paging": paging, "Feeds": rows, "Candidates": append([]string{}, p.Candidates...)}, nil

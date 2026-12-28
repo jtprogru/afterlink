@@ -25,19 +25,26 @@ func (l *Library) Feeds(ctx context.Context) ([]store.DirectFeed, error) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT feed_id,revision,name,host,state,interval_minutes,coalesce(format,''),
+		rows, err = tx.Query(ctx, `SELECT feed_id,subscription_id,revision,name,host,state,interval_minutes,coalesce(format,''),
 			coalesce(enabled_at,0),coalesce(baseline_at,0),coalesce(last_attempt_at,0),coalesce(last_success_at,0),
 			next_poll_at,coalesce(retry_at,0),coalesce(lease_until,0),attempts,error_count,
-			coalesce(error_code,''),coalesce(blocked_reason,''),summary,coalesce(`+feedMask+`,false) FROM public.feeds ORDER BY feed_id`)
+			coalesce(error_code,''),coalesce(blocked_reason,''),summary,coalesce(`+feedMask+`,false),
+			ARRAY(SELECT src.host FROM public.subscriptions s JOIN public.sources src USING(source_id)
+				WHERE s.feed_id=f.feed_id AND s.state IN ('active','priming'))
+			FROM public.direct_feeds f ORDER BY feed_id`)
 		if err != nil {
 			return err
 		}
 		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.DirectFeed, error) {
 			var f store.DirectFeed
-			err := row.Scan(&f.ID, &f.Revision, &f.Name, &f.Host, &f.State, &f.IntervalMinutes, &f.Format,
+			var hosts []string
+			err := row.Scan(&f.ID, &f.SubscriptionID, &f.Revision, &f.Name, &f.Host, &f.State, &f.IntervalMinutes, &f.Format,
 				&f.EnabledAt, &f.BaselineAt, &f.LastAttemptAt, &f.LastSuccessAt, &f.NextPollAt, &f.RetryAt,
-				&f.LeaseUntil, &f.Attempts, &f.ErrorCount, &f.Error, &f.BlockedReason, &f.Summary, &f.URLMask)
+				&f.LeaseUntil, &f.Attempts, &f.ErrorCount, &f.Error, &f.BlockedReason, &f.Summary, &f.URLMask, &hosts)
 			f.LimitedUntil = limits[feeds.Group(f.Host)]
+			for _, host := range hosts {
+				f.LimitedUntil = max(f.LimitedUntil, limits[feeds.Group(host)])
+			}
 			return f, err
 		})
 		return err
@@ -77,7 +84,7 @@ func (l *Library) Status(ctx context.Context) (string, error) {
 			'feeds_priming='||count(*) FILTER (WHERE state='priming'),
 			'feeds_active='||count(*) FILTER (WHERE state='active'),
 			'feeds_retired='||count(*) FILTER (WHERE state='retired'),
-			'feeds_blocked='||count(*) FILTER (WHERE blocked_reason IS NOT NULL)) FROM public.feeds),
+			'feeds_blocked='||count(*) FILTER (WHERE blocked_reason IS NOT NULL)) FROM public.subscriptions JOIN public.feeds USING(feed_id)),
 		(SELECT concat_ws(' ', 'discoveries='||count(*),
 			'discoveries_new='||count(*) FILTER (WHERE article_id IS NULL AND decision='new'),
 			'discoveries_skipped='||count(*) FILTER (WHERE article_id IS NULL AND decision='skipped'),

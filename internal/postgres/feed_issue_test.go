@@ -115,7 +115,7 @@ func pollTestDiscoveries(t *testing.T, ctx context.Context, l *Library) error {
 		t.Fatal("первые выпуски RSS и Atom должны дать по одной находке", n, err)
 	}
 	poll(b, two, atom("99501", "99502"), nil)
-	f := store.InboxFilter{State: "new", Sort: "seen", Page: 1, Query: "99502", SubscriptionID: b}
+	f := store.InboxFilter{State: "new", Sort: "seen", Page: 1, Query: "99502", SubscriptionID: directSubscriptionID(t, l, b)}
 	p, err := l.Inbox(ctx, f)
 	if err != nil || len(p.Items) != 1 {
 		t.Fatal("до второй ленты", err)
@@ -139,7 +139,7 @@ func pollTestDiscoveries(t *testing.T, ctx context.Context, l *Library) error {
 	reflected := `<item><link>https://other.example/` + secret + `/</link></item><item><link>https://other.example/</link><title>` + secret + `</title></item>`
 	old := strings.Replace(item("old", "99506"), "</item>", "<pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item>", 1)
 	poll(a, one, rss(item("id-"+secret, "99502")+item("second-id", "99502")+item("third-id", "99503")+item("undated", "99506")+old+reflected), nil)
-	f.SubscriptionID, f.Reaction = a, "like"
+	f.SubscriptionID, f.Reaction = directSubscriptionID(t, l, a), "like"
 	p, err = l.Inbox(ctx, f)
 	if err != nil || len(p.Items) != 1 || p.Items[0].ID != id || len(p.Items[0].Feeds) != 2 || p.Items[0].Reaction != "like" {
 		t.Fatal("оценка не перенеслась на вторую ленту", err)

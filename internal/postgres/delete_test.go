@@ -74,7 +74,8 @@ func TestDeleteArticle(t *testing.T) {
 	identity := store.ArticleIdentity(a)
 	digest := feeds.Digest(identity)
 	_, err = conn.Exec(ctx, `WITH d AS (INSERT INTO public.discoveries(identity,identity_digest,url,first_seen_at,last_seen_at,decision,article_id) VALUES ($1,$2,$3,1,1,'saved',$4) RETURNING discovery_id)
-	 INSERT INTO public.discovery_origins SELECT discovery_id,feed_id,1,1 FROM d CROSS JOIN public.feeds LIMIT 1`, identity, digest, a.URL, id)
+	 INSERT INTO public.discovery_origins(discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at)
+	 SELECT discovery_id,subscription_id,feed_id,1,1 FROM d CROSS JOIN public.subscriptions LIMIT 1`, identity, digest, a.URL, id)
 	if err != nil {
 		t.Fatal(err)
 	}

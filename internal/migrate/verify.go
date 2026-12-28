@@ -78,13 +78,21 @@ func (p *Plan) verifyRows(ctx context.Context, tx pgx.Tx) error {
 			h := p.jobs.limits[i]
 			return []any{h.key, h.until, h.reason}
 		}},
-		{`SELECT feed_id,name,host,url_digest,url,state,interval_minutes::bigint,format,revision,last_attempt_at,last_success_at,
-			next_poll_at,retry_at,attempts::bigint,error_count::bigint,error_code,blocked_reason,etag,last_modified,summary,enabled_at,baseline_at,
+		{`SELECT source_id FROM public.sources LIMIT 1`, 0, nil},
+		{`SELECT feed_id,host,url_digest,url,interval_minutes::bigint,format,revision,last_attempt_at,last_success_at,
+			next_poll_at,retry_at,attempts::bigint,error_count::bigint,error_code,blocked_reason,etag,last_modified,summary,
 			lease_token,lease_until FROM public.feeds ORDER BY feed_id`, len(p.feeds.feeds), func(i int) []any {
 			return append(slices.Clip(p.feeds.feeds[i]), nil, nil)
 		}},
+		{`SELECT subscription_id,feed_id,source_id,name,state,revision,enabled_at,baseline_at FROM public.subscriptions ORDER BY subscription_id`, len(p.feeds.subscriptions), func(i int) []any {
+			return p.feeds.subscriptions[i]
+		}},
 		{`SELECT feed_id,identity_digest,first_seen_at,last_seen_at FROM public.feed_seen ORDER BY feed_id,identity_digest COLLATE "C"`, len(p.feeds.seen), func(i int) []any {
 			return append(slices.Clip(p.feeds.seen[i]), nil, nil)
+		}},
+		{`SELECT subscription_id,feed_id,identity_digest FROM public.subscription_seen ORDER BY subscription_id,identity_digest COLLATE "C"`, len(p.feeds.seen), func(i int) []any {
+			seen := p.feeds.seen[i]
+			return []any{seen[0], seen[0], seen[1]}
 		}},
 		{`SELECT feed_id,item_key_digest,identity_digest FROM public.feed_keys ORDER BY feed_id,item_key_digest COLLATE "C"`, len(keys), func(i int) []any {
 			return keys[i]
@@ -92,7 +100,7 @@ func (p *Plan) verifyRows(ctx context.Context, tx pgx.Tx) error {
 		{`SELECT discovery_id,identity,identity_digest,url,title,author,published_at,first_seen_at,last_seen_at,decision,article_id FROM public.discoveries ORDER BY discovery_id`, len(p.feeds.finds), func(i int) []any {
 			return p.feeds.finds[i]
 		}},
-		{`SELECT discovery_id,feed_id,first_seen_at,last_seen_at FROM public.discovery_origins ORDER BY discovery_id,feed_id`, len(p.feeds.links), func(i int) []any {
+		{`SELECT discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at FROM public.discovery_origins ORDER BY discovery_id,subscription_id`, len(p.feeds.links), func(i int) []any {
 			return p.feeds.links[i]
 		}},
 	} {

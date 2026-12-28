@@ -32,6 +32,7 @@ interface FeedStatus {
 }
 
 export interface DirectFeed extends FeedStatus {
+  SubscriptionID: string
   Name: string
   URLMask: boolean
   Attempts: number

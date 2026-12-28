@@ -12,7 +12,7 @@ type App = {
   restart: (worker?: boolean) => Promise<void>;
 };
 
-export const test = base.extend<{ library: 'empty' | 'corpus' | 'large'; app: App }>({
+export const test = base.extend<{ library: 'empty' | 'corpus' | 'large' | 'subscriptions'; app: App }>({
   library: ['empty', { option: true }],
   app: async ({ library }, use) => {
     const bin = process.env.AFTERLINK_BIN;
@@ -30,7 +30,8 @@ export const test = base.extend<{ library: 'empty' | 'corpus' | 'large'; app: Ap
     let server: ReturnType<typeof spawn>;
     async function stop() {
       if (server?.exitCode === null && server.signalCode === null) {
-        server.kill('SIGTERM');
+        if (library === 'subscriptions') server.stdin!.end();
+        else server.kill('SIGTERM');
         const [code] = await once(server, 'exit');
         expect(code).toBe(0);
       }
@@ -39,7 +40,12 @@ export const test = base.extend<{ library: 'empty' | 'corpus' | 'large'; app: Ap
       await stop();
       const args = ['serve', '--port', String(port), '--data-dir', dir];
       if (worker) args.push('--worker');
-      server = spawn(bin!, args, { ...opts, stdio: 'ignore' });
+      server = library === 'subscriptions'
+        ? spawn(join(__dirname, '../../dist/embedded-demo'), ['-test.run=^TestUIStandalone$'], {
+          cwd, stdio: ['pipe', 'inherit', 'inherit'],
+          env: { ...opts.env, AFTERLINK_UI_PORT: String(port), AFTERLINK_E2E_LIBRARY: library },
+        })
+        : spawn(bin!, args, { ...opts, stdio: 'ignore' });
       await once(server, 'spawn');
       await expect.poll(async () => {
         const health = await fetch(origin + '/healthz', { redirect: 'error' }).catch(() => null);
@@ -48,7 +54,7 @@ export const test = base.extend<{ library: 'empty' | 'corpus' | 'large'; app: Ap
     }
     try {
       if (library === 'empty') run('init');
-      else execFileSync('go', ['test', '-tags=e2e', '-count=1', '-run=^TestSyntheticLibrary$', '.'], {
+      else if (library !== 'subscriptions') execFileSync('go', ['test', '-tags=e2e', '-count=1', '-run=^TestSyntheticLibrary$', '.'], {
         cwd: __dirname, stdio: 'inherit',
         env: { ...process.env, GOPROXY: 'off', AFTERLINK_E2E_PARENT: cwd, AFTERLINK_E2E_LIBRARY: library },
       });

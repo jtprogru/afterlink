@@ -88,7 +88,7 @@ func (s *subscriptionStore) AcceptFeed(_ context.Context, f store.FeedLease, _ f
 
 func subscription() (*subscriptionStore, *fakeFeed) {
 	const raw = "https://rss.habr.com/private-marker/rss?token=query%2Dmarker"
-	s := &subscriptionStore{lease: store.FeedLease{ID: 1, Token: "lease", URL: raw, Host: "rss.habr.com", URLDigest: Digest(raw), EnabledAt: 123, ETag: `"prior"`}}
+	s := &subscriptionStore{lease: store.FeedLease{ID: 1, Direct: true, Token: "lease", URL: raw, Host: "rss.habr.com", URLDigest: Digest(raw), EnabledAt: 123, ETag: `"prior"`}}
 	s.gate = s
 	return s, &fakeFeed{now: 100000, status: 200, headers: http.Header{}, body: rss()}
 }
@@ -128,6 +128,77 @@ func TestPollSubscription(t *testing.T) {
 	a, b := i.Candidates[0], i.Candidates[1]
 	if a.Key != "guid:First" || a.Identity != "article:habr.com:42" || a.Digest != Digest(a.Identity) || len(a.Matches) != 0 || b.Identity != "url:https://rss.habr.com/root?ref=a%2Fb" || b.Key != "link:"+Digest(b.Identity) {
 		t.Fatal("неверные ключи или адреса")
+	}
+}
+
+func TestSharedFeedScopePriming(t *testing.T) {
+	s, f := subscription()
+	team := store.FeedScope{ID: 2, Host: "example.org", PathPrefix: "/team/", EnabledAt: 10}
+	ops := store.FeedScope{ID: 3, Host: "example.org", PathPrefix: "/ops/", EnabledAt: 20, Priming: true}
+	s.lease.Scopes = []store.FeedScope{team, ops}
+	s.lease.Modified = "Wed, 21 Oct 2015 07:28:00 GMT"
+	f.body = rss("https://example.org/team/a", "https://example.org/ops/b", "https://example.org/team-two/c", "https://example.org/Team/d", "https://sub.example.org/team/e")
+	poll := func() {
+		t.Helper()
+		f.requests, s.accepted = nil, nil
+		must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+		if len(f.requests) != 1 || s.accepted == nil {
+			t.Fatal("нужен один общий выпуск")
+		}
+	}
+	poll()
+	if h := f.requests[0].Header; h.Get("If-None-Match") != "" || h.Get("If-Modified-Since") != "" {
+		t.Fatal("новый раздел не получил полный выпуск")
+	}
+	if !slices.Equal(s.groups, []string{"example.org", "habr.com"}) {
+		t.Fatal("неверные группы допуска", s.groups)
+	}
+	items := s.accepted.Candidates
+	if len(items) != 5 || s.accepted.Outside != 0 {
+		t.Fatal("отбор разделов ограничил прямую подписку")
+	}
+	for n, want := range [][]store.FeedScope{{team}, {ops}, nil, nil, nil} {
+		if !slices.Equal(items[n].Matches, want) {
+			t.Fatalf("публикация %d: разделы %v, ожидалось %v", n, items[n].Matches, want)
+		}
+	}
+	s.lease.Scopes[1].Priming = false
+	poll()
+	if h := f.requests[0].Header; h.Get("If-None-Match") != s.lease.ETag || h.Get("If-Modified-Since") != s.lease.Modified {
+		t.Fatal("после установки границ нужны оба валидатора")
+	}
+}
+
+func TestSectionsWithoutDirectSubscription(t *testing.T) {
+	s, f := subscription()
+	s.lease.Direct = false
+	s.lease.Scopes = []store.FeedScope{
+		{ID: 2, Host: "example.org", PathPrefix: "/", Priming: true},
+		{ID: 3, Host: "example.org", PathPrefix: "/ops/"},
+	}
+	f.body = rss("https://example.org/ops/b", "https://other.example/a")
+	must(t, PollDue(t.Context(), s, f.client(nil), io.Discard))
+	if i := s.accepted; i == nil || i.Outside != 1 || len(i.Candidates) != 1 || !slices.Equal(i.Candidates[0].Matches, s.lease.Scopes) {
+		t.Fatal("общая лента не должна становиться прямой подпиской", i)
+	}
+	f.requests, s.accepted = nil, nil
+	if _, err := ImportCurrent(t.Context(), s, f.client(nil), 1, 1); !errors.Is(err, store.ErrInvalid) || !s.released || len(f.requests) != 0 || s.accepted != nil {
+		t.Fatal("импорт без прямой подписки должен освободить аренду до GET", err)
+	}
+}
+
+func TestManualPollKind(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		s, f := subscription()
+		poll := PollSection
+		if !direct {
+			s.lease.Direct = false
+			s.lease.Scopes = []store.FeedScope{{ID: 2, Host: "example.org", PathPrefix: "/"}}
+			poll = PollDirect
+		}
+		if _, err := poll(t.Context(), s, f.client(nil), 1, 1); !errors.Is(err, store.ErrConflict) || !s.released || len(f.requests) != 0 {
+			t.Fatal("опрос через другой вид подписки", direct, err)
+		}
 	}
 }
 
@@ -333,10 +404,14 @@ func TestPollSubscription304(t *testing.T) {
 		{"только дата", `bad`, date, "", false, false},
 		{"отражённый ETag", `"query-marker"`, "", "", false, true},
 		{"граница", `"old"`, "", "", true, true},
+		{"граница раздела", `"old"`, "", "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := subscription()
 			s.lease.ETag, s.lease.Modified, s.lease.Priming = tc.tag, tc.modified, tc.priming
+			if tc.name == "граница раздела" {
+				s.lease.Scopes = []store.FeedScope{{ID: 2, Host: "example.org", PathPrefix: "/", Priming: true}}
+			}
 			f.status = 304
 			f.headers.Set("ETag", `"private-marker"`)
 			err := PollDue(t.Context(), s, f.client(nil), io.Discard)

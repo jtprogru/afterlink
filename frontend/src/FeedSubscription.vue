@@ -7,7 +7,7 @@ import FeedInterval from './FeedInterval.vue'
 const props = defineProps<{ feed: DirectFeed | SectionFeed }>()
 const section = computed(() => 'FeedID' in props.feed ? props.feed : null)
 const direct = computed(() => 'URLMask' in props.feed ? props.feed : null)
-const address = computed(() => `/feeds/${section.value?.FeedID ?? props.feed.ID}`)
+const address = computed(() => section.value ? `/sources/feeds/${section.value.FeedID}` : `/feeds/${props.feed.ID}`)
 const control = computed(() => section.value ? `/subscriptions/${props.feed.ID}` : address.value)
 const enabled = computed(() => ['active', 'priming'].includes(props.feed.State))
 const writable = computed(() => !caps.readOnly && (section.value ? caps.sources : caps.directFeeds))
@@ -56,7 +56,7 @@ const writable = computed(() => !caps.readOnly && (section.value ? caps.sources 
           <p v-if="feed.Error" class="error">{{ feed.Error }}</p>
         </div>
       </InfoPanel>
-      <a v-if="caps.inbox" class="btn" :href="`/inbox?subscription_id=${feed.ID}&state=all`"><Icon name="inbox" />Показать находки</a>
+      <a v-if="caps.inbox" class="btn" :href="`/inbox?subscription_id=${direct?.SubscriptionID ?? feed.ID}&state=all`"><Icon name="inbox" />Показать находки</a>
       <template v-if="writable && feed.State !== 'retired'">
         <template v-if="!direct?.URLMask">
           <form method="post" :action="`${control}/${enabled ? 'pause' : 'enable'}`" :aria-label="`Подписка №${feed.ID}`">
@@ -86,7 +86,7 @@ const writable = computed(() => !caps.readOnly && (section.value ? caps.sources 
         <Modal :title="`${section ? 'Отсоединить подписку' : 'Отписаться от ленты'} №${feed.ID}`" :label="section ? 'Отсоединить' : 'Отписаться'" icon="unlink">
           <form method="post" :action="`${control}/retire`" class="feed-fields">
             <input type="hidden" name="revision" :value="feed.Revision" />
-            <p class="warning">Подписка перейдёт в архив вместе с историей находок. {{ section ? 'Для подключения нужно снова ввести адрес.' : 'Адрес удалится из базы. Ссылка у издателя продолжит действовать.' }}</p>
+            <p class="warning">Подписка перейдёт в архив вместе с историей находок. {{ section ? 'Для подключения нужно снова ввести адрес.' : 'Адрес удалится из базы, если у ленты не останется других подписок вне архива. Ссылка у издателя продолжит действовать.' }}</p>
             <button type="submit" class="btn destructive"><Icon name="unlink" />{{ section ? 'Отсоединить' : 'Отписаться' }}</button>
           </form>
         </Modal>

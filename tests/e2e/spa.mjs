@@ -2,6 +2,7 @@
 import { chromium, webkit, expect } from '@playwright/test';
 import { demo } from '../../frontend/demo.mjs';
 import { layout } from './spa-layout.mjs';
+import { checkSubscriptions } from './shared-subscriptions.mjs';
 import { checkLargeBatch } from './spa-processing.mjs';
 
 let app;
@@ -10,6 +11,12 @@ const browser = process.env.UI_BROWSER === 'webkit'
   : await chromium.launch({ args: ['--proxy-server=http://127.0.0.1:1','--proxy-bypass-list=127.0.0.1','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
 try {
   for (const width of [320,1440]) for (const colorScheme of ['light','dark']) {
+    app = await demo({library: 'subscriptions'});
+    const shared = await browser.newPage({baseURL: app.origin, colorScheme, viewport: {width, height: 800}});
+    shared.setDefaultTimeout(7500);
+    await checkSubscriptions(shared, false);
+    await shared.close();
+    await app.close();
     app = await demo({freezeTime:true});
     const context = await browser.newContext({ baseURL: app.origin, colorScheme, viewport:{ width,height:800 },serviceWorkers:'block' });
     const errors = [];

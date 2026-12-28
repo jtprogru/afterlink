@@ -87,7 +87,7 @@ func routeAction(pattern string) string {
 		return "schedule.update"
 	case "POST /sources/discover":
 		return "feed.discover"
-	case "POST /feeds/{id}/poll":
+	case "POST /feeds/{id}/poll", "POST /sources/feeds/{id}/poll":
 		return "feed.poll"
 	case "POST /feeds/{id}/import":
 		return "feed.import"

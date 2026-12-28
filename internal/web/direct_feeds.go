@@ -27,8 +27,6 @@ type DirectFeeds interface {
 }
 
 func (s *Server) directFeedRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /sources", s.directFeeds)
-	mux.HandleFunc("POST /sources", s.directFeedAction)
 	mux.HandleFunc("POST /sources/discover", s.discoverBlog)
 	mux.HandleFunc("GET /feeds/{id}/delete", s.deleteFeed)
 	mux.HandleFunc("POST /feeds/{id}/delete", s.deleteFeed)
@@ -38,14 +36,14 @@ func (s *Server) directFeedRoutes(mux *http.ServeMux) {
 }
 
 type directFeedsPage struct {
-	Query, State, Problem, Action string
-	Archived                      int
-	CanDelete                     bool
-	Now                           int64
-	Form                          store.DirectFeed
-	Feeds                         []store.DirectFeed
-	Candidates                    []string
-	BlogProblem                   string
+	subscriptionList
+	Problem, Action string
+	CanDelete       bool
+	Now             int64
+	Form            store.DirectFeed
+	Feeds           []store.DirectFeed
+	Candidates      []string
+	BlogProblem     string
 }
 
 func (s *Server) directFeeds(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +60,7 @@ func (s *Server) directFeeds(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	page := directFeedsPage{Query: q.Get("q"), State: q.Get("state"), Now: s.now().UnixMilli()}
+	page := directFeedsPage{subscriptionList: s.subscriptionList(q), Now: s.now().UnixMilli()}
 	page.Form.IntervalMinutes = 30
 	query := strings.ToLower(page.Query)
 	for _, f := range rows {
@@ -86,7 +84,7 @@ func (s *Server) directFeeds(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) discoverBlog(w http.ResponseWriter, r *http.Request) {
-	if _, ok := sourceTarget(r); !ok || !onlyFields(r.PostForm, "csrf", "return", "blog_url") {
+	if _, ok := s.sourceTarget(r, "direct"); !ok || !onlyFields(r.PostForm, "csrf", "return", "blog_url") {
 		s.fail(w, r, store.ErrInvalid)
 		return
 	}
@@ -121,13 +119,30 @@ func (s *Server) discoverBlog(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) pollNewDirectFeed(ctx context.Context, id int64) (string, error) {
+	if s.sections == nil {
+		return feeds.PollDirect(ctx, s.direct, s.client, id, 1)
+	}
+	// У новой подписки на уже подключённую ленту ревизия общей ленты не первая.
+	rows, err := s.direct.Feeds(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, f := range rows {
+		if f.ID == id && f.State == "priming" && f.Revision > 0 {
+			return feeds.PollDirect(ctx, s.direct, s.client, id, f.Revision)
+		}
+	}
+	return "", store.ErrConflict
+}
+
 func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 	v := r.PostForm
-	target, ok := sourceTarget(r)
+	target, ok := s.sourceTarget(r, "direct")
 	action := r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]
 	fields := []string{"csrf", "return"}
 	if action == "sources" {
-		fields = append(fields, "start")
+		fields = append(fields, "kind", "start")
 		ok = ok && (!v.Has("start") || v.Get("start") == "1")
 	} else {
 		fields = append(fields, "revision")
@@ -227,7 +242,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 			default:
 				// Новая подписка уже сохранена. Ошибка GET не требует повторного добавления.
 				outcome = "created"
-				report, pollErr := feeds.PollOne(ctx, s.direct, s.client, id, 1)
+				report, pollErr := s.pollNewDirectFeed(ctx, id)
 				if errors.Is(pollErr, feeds.ErrPollFailed) {
 					observation(r).Reason = "poll_failed"
 				} else if pollErr != nil {
@@ -249,7 +264,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "poll", "import":
-		poll := feeds.PollOne
+		poll := feeds.PollDirect
 		if action == "import" {
 			if isUI(r) {
 				// В отличие от первой проверки, импорт допустим только после неё.
@@ -275,7 +290,7 @@ func (s *Server) directFeedAction(w http.ResponseWriter, r *http.Request) {
 	default:
 		err = s.direct.ControlFeed(ctx, id, revision, action, s.now().UnixMilli())
 		if action == "retire" {
-			message = "Подписка перенесена в архив. Адрес удалён, история находок сохранена."
+			message = "Подписка перенесена в архив. История находок сохранена."
 		}
 	}
 	if err != nil {

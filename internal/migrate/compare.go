@@ -79,9 +79,10 @@ func (p *Plan) compareCatalog(ctx context.Context, s *store.Store, l *postgres.L
 		return errors.New("не подтверждён каталог")
 	}
 	feeds := make(map[int64]store.LibrarySubscription)
-	for _, f := range p.feeds.feeds {
+	for i, f := range p.feeds.feeds {
 		id := f[0].(int64)
-		feeds[id] = store.LibrarySubscription{ID: id, Name: cmp.Or(f[1].(string), f[2].(string))}
+		name := p.feeds.subscriptions[i][3].(string)
+		feeds[id] = store.LibrarySubscription{ID: id, Name: cmp.Or(name, f[1].(string))}
 	}
 	bySubscription := make(map[int64]store.LibrarySubscription)
 	err = each(ctx, s.DB, `SELECT subscription_id,feed_id FROM subscriptions`, func(rows *sql.Rows) error {

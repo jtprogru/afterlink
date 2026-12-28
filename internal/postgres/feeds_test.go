@@ -148,7 +148,7 @@ func testFeeds(t *testing.T, ctx context.Context, l, second *Library) {
 		t.Fatal("дубликат отключённой подписки", err)
 	}
 	var ok bool
-	err = l.conn.QueryRow(ctx, `SELECT url IS NULL AND name='Лента' AND lease_token IS NULL AND attempts=1 AND retry_at=$2 FROM public.feeds WHERE feed_id=$1`, id, f.Until).Scan(&ok)
+	err = l.conn.QueryRow(ctx, `SELECT url IS NULL AND name='Лента' AND lease_token IS NULL AND attempts=1 AND retry_at=$2 FROM public.direct_feeds WHERE feed_id=$1`, id, f.Until).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatal("отзыв адреса или страховочная пауза", err)
 	}
@@ -214,8 +214,9 @@ func testFeeds(t *testing.T, ctx context.Context, l, second *Library) {
 	control(b, 7, "pause")
 
 	// Успешный выпуск: редактирование не обнуляет границу и валидаторы.
-	if _, err := l.conn.Exec(ctx, `UPDATE public.feeds SET state='active',baseline_at=$2,last_success_at=$2,
-		etag='v1',attempts=0,retry_at=NULL WHERE feed_id=$1`, id, now); err != nil {
+	if _, err := l.conn.Exec(ctx, `WITH activated AS (
+		UPDATE public.subscriptions SET state='active',baseline_at=$2 WHERE feed_id=$1 AND source_id IS NULL RETURNING feed_id)
+		UPDATE public.feeds SET last_success_at=$2,etag='v1',attempts=0,retry_at=NULL WHERE feed_id IN (SELECT feed_id FROM activated)`, id, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.EditFeed(ctx, id, 4, "Новая подпись", 10); err != nil {

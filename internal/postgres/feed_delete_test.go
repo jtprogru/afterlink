@@ -40,6 +40,7 @@ func TestFeedDeletion(t *testing.T) {
 	s.checkFormat()
 	s.checkGroups()
 	s.checkObservation()
+	s.checkSharedFeed()
 	s.checkArchives()
 	s.checkLease()
 	s.checkRollback()
@@ -288,10 +289,11 @@ func (s *deletionSlice) checkObservation() {
 		s.Fatal("старый ID после замены", replaced)
 	}
 	s.confirm(p, store.ErrNotFound)
-	s.check(`SELECT revision=1 AND url=$2 FROM feeds WHERE feed_id=$1`, replaced, raw)
+	s.check(`SELECT revision=1 AND url=$2 FROM direct_feeds WHERE feed_id=$1`, replaced, raw)
 	// Наблюдения без находок, заблокированная до отписки подписка.
 	h := s.active("only-seen")
 	s.exec(`INSERT INTO feed_seen SELECT $1,identity_digest,NULL,NULL FROM feed_seen WHERE feed_id=$2`, h, b)
+	s.exec(`INSERT INTO subscription_seen SELECT subscription_id,feed_id,identity_digest FROM direct_feeds JOIN feed_seen USING(feed_id) WHERE feed_id=$1`, h)
 	s.exec(`INSERT INTO feed_keys SELECT $1,item_key_digest,identity_digest FROM feed_keys WHERE feed_id=$2`, h, b)
 	_, err = s.FailFeed(s.ctx, s.claim(h), s.clock, "HTTP 410", true, 0, 0)
 	s.must(err)
@@ -302,6 +304,52 @@ func (s *deletionSlice) checkObservation() {
 	}
 	s.confirm(p, nil)
 	s.check(`SELECT count(*)=2 FROM discovery_origins WHERE feed_id=$1`, b)
+}
+
+func (s *deletionSlice) checkSharedFeed() {
+	a := s.active("section", 1071, 1072, 1073)
+	shared, removed, kept := s.discovery(1071), s.discovery(1072), s.discovery(1073)
+	s.must(s.SetReaction(s.ctx, kept, "none", "like"))
+	var section int64
+	s.must(s.conn.QueryRow(s.ctx, `WITH src AS (
+		INSERT INTO sources(name,home_url,host,path_prefix) VALUES ('Раздел','https://habr.com/ru/','habr.com','/ru/') RETURNING source_id)
+		INSERT INTO subscriptions(feed_id,source_id) SELECT $1,source_id FROM src RETURNING subscription_id`, a).Scan(&section))
+	s.must(s.ControlFeed(s.ctx, a, 2, "retire", s.now))
+	s.check(`SELECT url IS NULL FROM direct_feeds WHERE feed_id=$1`, a)
+	// Вторая подписка видела общую находку и ещё одну ссылку без находки.
+	s.exec(`INSERT INTO feed_seen VALUES ($1,repeat('a',64),1,1)`, a)
+	s.exec(`INSERT INTO feed_keys VALUES ($1,repeat('b',64),repeat('a',64))`, a)
+	s.exec(`INSERT INTO subscription_seen SELECT $1,feed_id,identity_digest FROM feed_seen WHERE feed_id=$2
+		AND identity_digest IN (repeat('a',64),(SELECT identity_digest FROM discoveries WHERE discovery_id=$3))`, section, a, shared)
+	p := s.preview(a)
+	s.exec(`INSERT INTO discovery_origins(discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at) VALUES ($1,$2,$3,1,2)`, shared, section, a)
+	s.confirm(p, store.ErrConflict)
+	p = s.preview(a)
+	if p.Total != 3 || p.Shared != 1 || p.Removed != 1 || p.KeptReaction != 1 || p.Observations != 3 {
+		s.Fatal("состав прямой подписки", p)
+	}
+	s.exec(`UPDATE subscriptions SET revision=revision+1 WHERE feed_id=$1 AND source_id IS NULL`, a)
+	s.confirm(p, store.ErrConflict)
+	p = s.preview(a)
+	s.exec(`CREATE FUNCTION lose_history() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		DELETE FROM subscription_seen WHERE feed_id=OLD.feed_id; RETURN NULL; END $$;
+		CREATE TRIGGER lose_history AFTER DELETE ON subscriptions FOR EACH ROW EXECUTE FUNCTION lose_history()`)
+	s.confirm(p, store.ErrConflict)
+	s.exec(`DROP TRIGGER lose_history ON subscriptions`)
+	s.confirm(p, nil)
+	s.confirm(p, store.ErrNotFound)
+	s.check(`SELECT revision=3 AND url='https://delete.example/section'
+		AND (SELECT count(*)=1 AND bool_and(subscription_id=$2 AND state='paused') FROM subscriptions WHERE feed_id=$1)
+		AND (SELECT count(*)=2 AND bool_and(subscription_id=$2) FROM subscription_seen WHERE feed_id=$1)
+		AND (SELECT count(*)=4 FROM feed_seen JOIN feed_keys USING(feed_id,identity_digest) WHERE feed_id=$1)
+		AND (SELECT count(*)=1 AND bool_and(subscription_id=$2 AND discovery_id=$3 AND NOT origin_removed)
+			FROM discovery_origins JOIN discoveries USING(discovery_id) WHERE feed_id=$1)
+		AND NOT EXISTS (SELECT FROM discoveries WHERE discovery_id=$4)
+		AND (SELECT origin_removed AND reaction='like' FROM discoveries WHERE discovery_id=$5)
+		FROM feeds WHERE feed_id=$1`, a, section, shared, removed, kept)
+	b := s.active("after-section", 1072, 1073)
+	s.check(`SELECT count(*)=2 AND bool_and(feed_id=$1 AND NOT origin_removed) FROM discovery_origins
+		JOIN discoveries USING(discovery_id) WHERE discovery_id IN ($2,$3)`, b, s.discovery(1072), kept)
 }
 
 func (s *deletionSlice) checkArchives() {
@@ -369,7 +417,7 @@ func (s *deletionSlice) checkRollback() {
 	}
 	s.confirm(p, store.ErrConflict)
 	s.exec(`UPDATE discoveries SET origin_removed=false WHERE discovery_id=$1`, x)
-	for _, table := range []string{"discovery_origins", "discoveries", "feed_keys"} {
+	for _, table := range []string{"discovery_origins", "discoveries", "subscription_seen", "subscriptions", "feed_keys"} {
 		s.exec(`CREATE OR REPLACE FUNCTION fail_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rollback'; END $$;
 			CREATE TRIGGER fail_delete AFTER DELETE ON ` + table + ` FOR EACH STATEMENT EXECUTE FUNCTION fail_delete()`)
 		s.confirm(p, store.ErrDatabase)
@@ -429,5 +477,5 @@ func (s *deletionSlice) checkLostCommit() {
 	}
 	newID := s.active("lost", 1061)
 	s.confirm(p, store.ErrNotFound)
-	s.check(`SELECT state='active' AND feed_id>$2 FROM feeds WHERE feed_id=$1`, newID, p.ID)
+	s.check(`SELECT state='active' AND feed_id>$2 FROM direct_feeds WHERE feed_id=$1`, newID, p.ID)
 }

@@ -108,9 +108,9 @@ func checkFeedHistory(t *testing.T, ctx context.Context, l *Library) {
 		AND (SELECT count(*) FROM discovery_origins)=15
 		AND NOT EXISTS(SELECT FROM feed_keys WHERE item_key_digest=$1)
 		AND EXISTS(SELECT FROM feed_keys WHERE item_key_digest=$2)
-		AND EXISTS(SELECT FROM feeds WHERE url_digest=$3 AND blocked_reason IS NOT NULL AND etag='"safe"' AND baseline_at IS NOT NULL)
-		AND EXISTS(SELECT FROM feeds WHERE host='origin.example' AND attempts=2 AND retry_at=last_attempt_at+600000 AND state='active')
-		AND (SELECT count(*) FROM feeds WHERE host='origin.example' AND state='retired' AND url IS NULL)=3`, feeds.Digest("guid:99509"), feeds.Digest("guid:id-private-995-test"), feeds.Digest("https://delivery.example/rss?token=private-995-test")).Scan(&ok)
+		AND EXISTS(SELECT FROM public.direct_feeds WHERE url_digest=$3 AND blocked_reason IS NOT NULL AND etag='"safe"' AND baseline_at IS NOT NULL)
+		AND EXISTS(SELECT FROM public.direct_feeds WHERE host='origin.example' AND attempts=2 AND retry_at=last_attempt_at+600000 AND state='active')
+		AND (SELECT count(*) FROM public.direct_feeds WHERE host='origin.example' AND state='retired' AND url IS NULL)=3`, feeds.Digest("guid:99509"), feeds.Digest("guid:id-private-995-test"), feeds.Digest("https://delivery.example/rss?token=private-995-test")).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatal("наблюдения, граница, отписка или срок после отказа", err)
 	}

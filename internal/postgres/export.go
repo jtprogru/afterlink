@@ -39,6 +39,14 @@ type exportFeed struct {
 	Blocked         bool    `json:"blocked"`
 }
 
+type exportSection struct {
+	exportFeed
+	FeedID     int64  `json:"feed_id"`
+	SourceID   int64  `json:"source_id"`
+	SourceHost string `json:"source_host"`
+	PathPrefix string `json:"path_prefix"`
+}
+
 func (f exportFeed) valid(host, digest string) bool {
 	if !validFeedSettings(f.Name, f.IntervalMinutes) {
 		return false
@@ -60,21 +68,26 @@ func (l *Library) ExportFeeds(ctx context.Context, w io.Writer, format string) (
 		return 0, 0, store.ErrInvalid
 	}
 	doc := struct {
-		Version int          `json:"version"`
-		Feeds   []exportFeed `json:"feeds"`
-		Retired []exportFeed `json:"retired"`
-	}{2, []exportFeed{}, []exportFeed{}}
+		Version  int             `json:"version"`
+		Feeds    []exportFeed    `json:"feeds"`
+		Retired  []exportFeed    `json:"retired"`
+		Sections []exportSection `json:"sections,omitempty"`
+	}{Version: 2, Feeds: []exportFeed{}, Retired: []exportFeed{}}
 	err = l.readSnapshot(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT feed_id,name,url,interval_minutes,format,state,blocked_reason IS NOT NULL,host,url_digest
-			FROM public.feeds ORDER BY feed_id`)
+		rows, err := tx.Query(ctx, `SELECT f.feed_id,s.subscription_id,coalesce(s.source_id,0),coalesce(src.name,s.name),
+			CASE WHEN s.state!='retired' THEN f.url END,f.interval_minutes,f.format,s.state,f.blocked_reason IS NOT NULL,
+			f.host,f.url_digest,coalesce(src.host,''),coalesce(src.path_prefix,'')
+			FROM public.feeds f JOIN public.subscriptions s USING(feed_id) LEFT JOIN public.sources src USING(source_id)
+			ORDER BY s.source_id IS NOT NULL,CASE WHEN s.source_id IS NULL THEN f.feed_id ELSE s.subscription_id END`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var f exportFeed
+			var section exportSection
+			f := &section.exportFeed
 			var host, digest string
-			if err := rows.Scan(&f.ID, &f.Name, &f.URL, &f.IntervalMinutes, &f.Format, &f.State, &f.Blocked, &host, &digest); err != nil {
+			if err := rows.Scan(&section.FeedID, &f.ID, &section.SourceID, &f.Name, &f.URL, &f.IntervalMinutes, &f.Format, &f.State, &f.Blocked, &host, &digest, &section.SourceHost, &section.PathPrefix); err != nil {
 				return err
 			}
 			if !f.valid(host, digest) {
@@ -88,9 +101,16 @@ func (l *Library) ExportFeeds(ctx context.Context, w io.Writer, format string) (
 			}
 			if f.State == "retired" {
 				f.Host = host
-				doc.Retired = append(doc.Retired, f)
+			}
+			if section.SourceID != 0 {
+				doc.Sections = append(doc.Sections, section)
+				continue
+			}
+			f.ID = section.FeedID
+			if f.State == "retired" {
+				doc.Retired = append(doc.Retired, *f)
 			} else {
-				doc.Feeds = append(doc.Feeds, f)
+				doc.Feeds = append(doc.Feeds, *f)
 			}
 		}
 		return rows.Err()
@@ -103,5 +123,5 @@ func (l *Library) ExportFeeds(ctx context.Context, w io.Writer, format string) (
 	if err := enc.Encode(doc); err != nil {
 		return 0, 0, err
 	}
-	return len(doc.Feeds) + len(doc.Retired), unknown, nil
+	return len(doc.Feeds) + len(doc.Retired) + len(doc.Sections), unknown, nil
 }

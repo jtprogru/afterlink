@@ -332,7 +332,7 @@ func (p *Plan) insert(ctx context.Context, tx pgx.Tx) error {
 	if err := p.feeds.insert(ctx, tx); err != nil {
 		return err
 	}
-	for table, col := range map[string]string{"artifacts": "id", "snapshots": "id", "batches": "id", "jobs": "job_no", "schedules": "id", "feeds": "feed_id", "discoveries": "discovery_id"} {
+	for table, col := range map[string]string{"artifacts": "id", "snapshots": "id", "batches": "id", "jobs": "job_no", "schedules": "id", "feeds": "feed_id", "subscriptions": "subscription_id", "discoveries": "discovery_id"} {
 		if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence('public.`+table+`','`+col+`'),coalesce(max(`+col+`),1),count(*)>0) FROM public.`+table); err != nil {
 			return err
 		}
@@ -341,7 +341,8 @@ func (p *Plan) insert(ctx context.Context, tx pgx.Tx) error {
 	err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM public.jobs)=$1 AND (SELECT count(*) FROM public.batches)=$2
   AND (SELECT count(*) FROM public.jobs WHERE finished_at IS NULL)=$3 AND (SELECT count(*) FROM public.discoveries)=$4
   AND (SELECT count(*) FROM public.discovery_origins)=$5 AND NOT EXISTS(SELECT FROM public.jobs WHERE token IS NOT NULL)
-  AND NOT EXISTS(SELECT FROM public.feeds WHERE state NOT IN ('paused','retired') OR lease_token IS NOT NULL)`, p.jobs.count, p.jobs.batches, p.jobs.unfinished, p.feeds.discoveries, p.feeds.origins).Scan(&valid)
+  AND NOT EXISTS(SELECT FROM public.feeds WHERE lease_token IS NOT NULL)
+  AND NOT EXISTS(SELECT FROM public.subscriptions WHERE state NOT IN ('paused','retired') OR source_id IS NOT NULL OR subscription_id<>feed_id)`, p.jobs.count, p.jobs.batches, p.jobs.unfinished, p.feeds.discoveries, p.feeds.origins).Scan(&valid)
 	if err == nil && !valid {
 		return store.ErrConflict
 	}

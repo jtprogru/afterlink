@@ -48,8 +48,10 @@ export async function check(page) {
   await fits()
   await page.goto('/sources')
   await expect(main.locator('article').filter({hasText: 'Инфраструктура'})).toContainText('429')
+  await expect(main.getByRole('navigation', { name: 'Виды подписок' })).toHaveCount(0)
   await expect(main.locator('form[action="/sources/discover"]')).toHaveCount(0)
   await button(main, 'Добавить источник').click()
+  await expect(dialog.locator('[name=kind]')).toHaveValue('section')
   const id = Date.now()
   const name = 'Раздел ' + id + 'длинноеназвание'.repeat(12)
   const host = `feed-${id}.example`
@@ -119,8 +121,8 @@ export async function check(page) {
 
 // Синтетическая библиотека предоставляет разделы. Для второго экрана подменяем только контракт браузера.
 async function checkDirect(page, fits) {
-  const active = { ID: '1', Revision: '9007199254740993', Host: 'rss.example', Name: 'Новости', State: 'active', IntervalMinutes: 45, URLMask: false }
-  const feeds = [active, { ...active, ID: '2', State: 'paused' }, { ...active, ID: '3', URLMask: true }]
+  const active = { ID: '1', SubscriptionID: '91', Revision: '9007199254740993', Host: 'rss.example', Name: 'Новости', State: 'active', IntervalMinutes: 45, URLMask: false }
+  const feeds = [active, { ...active, ID: '2', SubscriptionID: '92', State: 'paused' }, { ...active, ID: '3', SubscriptionID: '93', URLMask: true }]
   const result = { screen: 'direct_feeds', title: 'Подписки', data: {
     Candidates: [], Feeds: feeds, Query: '', State: '', Paging: { Page: 1, Size: 25, Total: feeds.length, HasNext: false },
   } }
@@ -129,12 +131,21 @@ async function checkDirect(page, fits) {
   const atom = 'https://rss.example/atom'
   const tag = '"feeds-unchanged"'
   const capabilities = { directFeeds: true, inbox: true, add: true }
+  const shared = { ID: '31', FeedID: '1', Revision: '8', Host: active.Host, State: 'active', IntervalMinutes: 45, Blocked: false }
   await page.route('**/api/ui/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname.slice('/api/ui/v1'.length)
     if (path === '/bootstrap') return route.fulfill({ json: { version: 1, csrf: 'mock', theme: 'auto', capabilities } })
     if (request.method() === 'GET') {
-      const State = new URL(request.url()).searchParams.get('state') || ''
+      const params = new URL(request.url()).searchParams
+      const State = params.get('state') || ''
+      if (params.get('kind') === 'section') {
+        const Query = params.get('q') || ''
+        const Paging = { Page: 1, Size: Number(params.get('size') || 25), Total: 1, HasNext: false }
+        const sub = State === 'retired' ? { ...shared, ID: '32', State } : shared
+        const Rules = [{ ID: '2', Revision: '3', Name: 'Команда', Question: 'team', Host: 'example.org', PathPrefix: '/team/', Subscriptions: [sub], Paging }]
+        return route.fulfill({ json: { screen: 'sources', title: 'Источники', data: { Rules, State, Query, Paging, Archived: 1 } } })
+      }
       const Feeds = feeds.filter(f => (f.State === 'retired') === (State === 'retired'))
       const Archived = feeds.filter(f => f.State === 'retired').length
       const Paging = { ...result.data.Paging, Total: Feeds.length }
@@ -142,6 +153,12 @@ async function checkDirect(page, fits) {
     }
     const fields = Object.fromEntries(new URLSearchParams(request.postData()))
     calls.push([path, fields])
+    if (path.startsWith('/sources/') && path !== '/sources/discover' || fields.kind === 'section') {
+      if (path === '/sources/feeds/1/poll') shared.Blocked = true
+      if (path === '/sources/feeds/1/unblock') shared.Blocked = false
+      if (path === '/sources/feeds/1/interval') shared.IntervalMinutes = Number(fields.interval_minutes)
+      return route.fulfill({ json: { target: '/sources?kind=section', message: 'Источник сохранён' } })
+    }
     if (path === '/sources/discover') {
       if (fields.blog_url.endsWith('/empty')) return route.fulfill({ status: 422, json: { ...result, error: { message: 'Лента не найдена.' } } })
       if (fields.blog_url.endsWith('/busy')) return route.fulfill({ status: 429, json: { ...result, error: { message: 'Попробуйте позже.' } } })
@@ -163,6 +180,11 @@ async function checkDirect(page, fits) {
   const dialog = page.getByRole('dialog')
   const button = (where, name) => where.getByRole('button', { name, exact: true })
   await expect(rows).toHaveCount(3)
+  const kinds = page.getByRole('navigation', { name: 'Виды подписок' })
+  await expect(kinds).toHaveCount(0)
+  capabilities.sources = true
+  await page.reload()
+  await expect(kinds.getByRole('link', { name: 'Прямые подписки' })).toHaveAttribute('aria-current', 'page')
   await expect(button(rows.nth(1), 'Изменить')).toBeVisible()
   await expect(button(rows.nth(1), 'Включить')).toBeVisible()
   await expect(button(rows.nth(1), 'Пауза')).toHaveCount(0)
@@ -210,7 +232,7 @@ async function checkDirect(page, fits) {
   await expect(page.getByRole('status')).toContainText('уже есть')
   await expect(rows).toHaveCount(3)
   await expect(options).toHaveCount(0)
-  expect(calls.at(-1)).toEqual(['/sources', { feed_url: rss, name: '', interval_minutes: '30', start: '1' }])
+  expect(calls.at(-1)).toEqual(['/sources', { kind: 'direct', feed_url: rss, name: '', interval_minutes: '30', start: '1' }])
 
   await button(page, 'Найти ленту').press('Enter')
   await find('team/*')
@@ -220,7 +242,7 @@ async function checkDirect(page, fits) {
   await options.last().check()
   await button(page, 'Добавить на паузе').click()
   await expect(rows).toHaveCount(3)
-  expect(calls.at(-1)).toEqual(['/sources', { feed_url: atom, name: '', interval_minutes: '30' }])
+  expect(calls.at(-1)).toEqual(['/sources', { kind: 'direct', feed_url: atom, name: '', interval_minutes: '30' }])
 
   const feed_url = 'https://rss.example/private-marker'
   await button(page, 'Новая подписка').press('Enter')
@@ -236,7 +258,7 @@ async function checkDirect(page, fits) {
   await button(dialog, 'Добавить на паузе').press('Enter')
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('status')).toContainText('Готово')
-  expect(calls.at(-1)).toEqual(['/sources', { feed_url, name: 'Читаю', interval_minutes: '125' }])
+  expect(calls.at(-1)).toEqual(['/sources', { kind: 'direct', feed_url, name: 'Читаю', interval_minutes: '125' }])
   await button(rows.nth(1), 'Изменить').press('Enter')
   await dialog.locator('[name=name]').fill('Архив')
   await button(dialog, 'Сохранить').click()
@@ -268,11 +290,12 @@ async function checkDirect(page, fits) {
       const archive = page.getByRole('link', { name: /Архив 1/ })
       await archive.press('Enter')
       await expect(archive).toHaveAttribute('aria-current', 'page')
+      expect(new URL(page.url()).searchParams.get('kind')).toBe('direct')
       await expect(rows).toHaveCount(1)
       await expect(rows).toContainText('В архиве')
       await expect(button(rows, 'Снять блокировку')).toHaveCount(0)
       await expect(button(page, 'Новая подписка')).toHaveCount(0)
-      await expect(rows.getByRole('link', { name: 'Показать находки' })).toHaveAttribute('href', '/inbox?subscription_id=1&state=all')
+      await expect(rows.getByRole('link', { name: 'Показать находки' })).toHaveAttribute('href', '/inbox?subscription_id=91&state=all')
       await fits()
     }
     const trigger = button(rows.nth(id - 1), label)
@@ -296,6 +319,53 @@ async function checkDirect(page, fits) {
   await page.getByRole('link', { name: /Архив 0/ }).click()
   await expect(page.locator('.empty')).toContainText('Архив пока пуст')
   await page.getByRole('link', { name: 'Текущие' }).click()
+  await kinds.getByRole('link', { name: 'Источники' }).press('Enter')
+  await expect(kinds.getByRole('link', { name: 'Источники' })).toHaveAttribute('aria-current', 'page')
+  await expect(rows.getByRole('link', { name: 'Показать находки' })).toHaveAttribute('href', '/inbox?subscription_id=31&state=all')
+  await expect(rows.locator('form[action="/subscriptions/31/pause"]')).toHaveCount(1)
+  const main = page.locator('main')
+  await button(main, 'Добавить источник').press('Enter')
+  for (const [field, value] of Object.entries({ name: 'Команда', home_url: 'https://example.org/', host: 'example.org', path_prefix: '/team/' })) {
+    await dialog.locator(`[name=${field}]`).fill(value)
+  }
+  await button(dialog, 'Добавить источник').press('Enter')
+  await expect(page.getByRole('status')).toContainText('Источник сохранён')
+  expect(calls.at(-1)).toEqual(['/sources', expect.objectContaining({ kind: 'section', feed_url: '' })])
+  await main.getByRole('searchbox', { name: 'Вопрос' }).fill('team')
+  await main.locator('select[name=state]').selectOption('active')
+  await main.locator('select[name=size]').selectOption('10')
+  await button(main, 'Применить').click()
+  await expect(main.getByRole('link', { name: 'Сбросить' })).toBeVisible()
+  const filtered = page.url()
+  expect(Object.fromEntries(new URL(filtered).searchParams)).toEqual({ kind: 'section', q: 'team', state: 'active', size: '10' })
+  for (const [action, label] of [['poll', 'Проверить сейчас'], ['unblock', 'Снять блокировку'], ['interval', 'Интервал']]) {
+    await button(rows, label).press('Enter')
+    if (action === 'interval') await dialog.locator('[name=interval_minutes]').fill('55')
+    else await dialog.getByRole('checkbox').check()
+    await button(dialog, action === 'interval' ? 'Изменить общий интервал' : label).press('Enter')
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole('status')).toContainText('Источник сохранён')
+    await expect(page).toHaveURL(filtered)
+    expect(calls.at(-1)).toEqual([`/sources/feeds/1/${action}`, { revision: '8', ...(action === 'interval' ? { interval_minutes: '55' } : confirmed) }])
+  }
+  await expect(rows).toContainText('Каждые 55 мин')
+  await main.getByRole('link', { name: /^Архив/ }).press('Enter')
+  await expect(rows).toContainText('В архиве')
+  await main.getByRole('searchbox', { name: 'Вопрос' }).fill('team')
+  await button(main, 'Применить').click()
+  await main.getByRole('link', { name: 'Сбросить' }).press('Enter')
+  await expect(main.getByRole('link', { name: 'Сбросить' })).toHaveCount(0)
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ kind: 'section', state: 'retired', size: '10' })
+  await expect(rows.getByRole('link', { name: 'Показать находки' })).toHaveAttribute('href', '/inbox?subscription_id=32&state=all')
+  await button(rows, 'Подключить ленту').press('Enter')
+  await dialog.locator('[name=feed_url]').fill(feed_url)
+  await button(dialog, 'Подключить').press('Enter')
+  await expect(rows).toContainText('Включена')
+  expect(calls.at(-1)).toEqual(['/sources/2/subscriptions', { revision: '3', feed_url, interval_minutes: '30' }])
+  await expect(page).toHaveURL('/sources?kind=section')
+  await fits()
+  await kinds.getByRole('link', { name: 'Прямые подписки' }).press('Enter')
+  await expect(rows).toHaveCount(3)
   Object.assign(capabilities, { readOnly: true, add: false })
   await page.reload()
   await expect(rows).toHaveCount(3)
@@ -304,7 +374,7 @@ async function checkDirect(page, fits) {
   await expect(button(page, 'Найти ленту')).toHaveCount(0)
   await expect(button(rows.first(), 'Изменить')).toHaveCount(0)
   await expect(button(rows.nth(1), 'Восстановить')).toHaveCount(0)
-  await expect(rows.first().getByRole('link', { name: 'Показать находки' })).toHaveAttribute('href', '/inbox?subscription_id=1&state=all')
+  await expect(rows.first().getByRole('link', { name: 'Показать находки' })).toHaveAttribute('href', '/inbox?subscription_id=91&state=all')
 }
 
 // В SQLite нет оценок. Оставляем настоящую выдачу, добавляем право и имитируем изменение отметки.

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -167,8 +168,8 @@ func TestLegacyBackup(t *testing.T) {
 	must(t, Create(ctx, dir, func(f *Files) (Manifest, error) { return sample(t, f, false), nil }))
 	m, err := Verify(ctx, dir)
 	must(t, err)
-	if m.Schema != 11 {
-		t.Fatal("ожидалась схема 11", m.Schema)
+	if m.Schema != 12 {
+		t.Fatal("ожидалась схема 12", m.Schema)
 	}
 	// При отказе проверка должна закончиться до любого обращения к хранилищам.
 	rejectUpgrade := func() {
@@ -181,25 +182,36 @@ func TestLegacyBackup(t *testing.T) {
 		}
 	}
 	rejectUpgrade()
-	m.Schema = 9
-	rewriteManifest(t, dir, m)
-	rejectUpgrade()
-	m.Schema = 10
-	rewriteManifest(t, dir, m)
-	if _, err := Verify(ctx, dir); err == nil {
-		t.Fatal("обычная проверка приняла схему 10")
+	for _, schema := range []int{9, 13, 10, 11} {
+		m.Schema = schema
+		rewriteManifest(t, dir, m)
+		if _, err := Verify(ctx, dir); err == nil {
+			t.Fatal("обычная проверка приняла схему", schema)
+		}
+		if _, _, err := Restore(ctx, dir, nil, nil); !errors.Is(err, errInvalid) {
+			t.Fatal("обычное восстановление приняло схему", schema, err)
+		}
+		if schema == 9 || schema == 13 {
+			rejectUpgrade()
+			continue
+		}
+		legacy, err := VerifyLegacy(ctx, dir)
+		must(t, err)
+		if !reflect.DeepEqual(legacy, m) {
+			t.Fatal("изменён манифест схемы", schema)
+		}
+		legacy.Library = strings.Repeat("z", 32)
+		rewriteManifest(t, dir, legacy)
+		rejectUpgrade()
+		legacy = m
+		legacy.ArticlesSHA256 = m.FeedsSHA256
+		rewriteManifest(t, dir, legacy)
+		rejectUpgrade()
+		legacy = m
+		legacy.FeedsSHA256 = m.ArticlesSHA256
+		rewriteManifest(t, dir, legacy)
+		rejectUpgrade()
 	}
-	if _, _, err := Restore(ctx, dir, nil, nil); !errors.Is(err, errInvalid) {
-		t.Fatal("обычное восстановление приняло схему 10", err)
-	}
-	legacy, err := VerifyLegacy(ctx, dir)
-	must(t, err)
-	if legacy.Schema != 10 || legacy.Library != m.Library || legacy.DumpSHA256 != m.DumpSHA256 {
-		t.Fatal("изменён манифест схемы 10")
-	}
-	legacy.Library = strings.Repeat("z", 32)
-	rewriteManifest(t, dir, legacy)
-	rejectUpgrade()
 	rewriteManifest(t, dir, m)
 	must(t, os.Truncate(filepath.Join(dir, blobName(m.Objects[0].Key)), 1))
 	rejectUpgrade()

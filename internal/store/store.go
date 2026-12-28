@@ -21,7 +21,7 @@ var (
 	ErrNotFound        = errors.New("не найдено")
 	ErrLease           = errors.New("право на выполнение утрачено")
 	ErrBinding         = errors.New("не совпадает идентификатор или версия библиотеки")
-	ErrUpgradeRequired = fmt.Errorf("требуется отдельное обновление библиотеки с версии 10, см. docs/docker.md: %w", ErrBinding)
+	ErrUpgradeRequired = fmt.Errorf("требуется отдельное обновление библиотеки со схемы 10 или 11, см. docs/docker.md: %w", ErrBinding)
 	ErrDatabase        = errors.New("база данных недоступна или схема не установлена")
 	ErrBucket          = errors.New("не удалось проверить хранилище файлов")
 )

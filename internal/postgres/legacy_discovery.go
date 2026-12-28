@@ -105,7 +105,7 @@ func (aliases legacyAliases) adopt(ctx context.Context, tx pgx.Tx) error {
 			from, to = append(from, feeds.Digest(key)), append(to, digest)
 		}
 	}
-	// FK feed_keys → feed_seen: сначала создаём цель для каждой ленты, потом переключаем все ключи.
+	// Сначала создаём цель в feed_seen для обеих ссылок: feed_keys и subscription_seen.
 	const pairs = `unnest($1::text[],$2::text[]) AS p(src,dst)`
 	tag, err := tx.Exec(ctx, `INSERT INTO public.feed_seen AS s
 		SELECT feed_id,p.dst,min(first_seen_at),max(last_seen_at) FROM public.feed_seen
@@ -138,6 +138,15 @@ func (aliases legacyAliases) adopt(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE public.feed_keys SET identity_digest=p.dst FROM `+pairs+` WHERE identity_digest=p.src`, from, to); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `WITH moved AS (
+		DELETE FROM public.subscription_seen s USING `+pairs+` WHERE s.identity_digest=p.src
+		RETURNING s.subscription_id,s.feed_id,p.dst,s.first_seen_at,s.last_seen_at)
+		INSERT INTO public.subscription_seen AS s(subscription_id,feed_id,identity_digest,first_seen_at,last_seen_at)
+		SELECT subscription_id,feed_id,dst,min(first_seen_at),max(last_seen_at) FROM moved GROUP BY subscription_id,feed_id,dst
+		ON CONFLICT(subscription_id,identity_digest) DO UPDATE SET first_seen_at=least(s.first_seen_at,excluded.first_seen_at),
+		last_seen_at=greatest(s.last_seen_at,excluded.last_seen_at)`, from, to); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM public.feed_seen WHERE identity_digest=ANY($1)`, from)

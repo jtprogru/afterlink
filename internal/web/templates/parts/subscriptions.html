@@ -1,12 +1,18 @@
 {{define "subscription-list-header"}}
 {{with .Data}}
 {{$archive := eq .State "retired"}}
+{{if .BothKinds}}
+<nav class="tabs" aria-label="Виды подписок">
+  <a href="/sources?kind=direct" {{if eq .Kind "direct"}}aria-current="page"{{end}}>{{template "icon" "rss"}}Прямые подписки</a>
+  <a href="/sources?kind=section" {{if eq .Kind "section"}}aria-current="page"{{end}}>{{template "icon" "globe"}}Источники</a>
+</nav>
+{{end}}
 <nav class="tabs" aria-label="Списки подписок">
-  <a href="/sources" {{if not $archive}}aria-current="page"{{end}}>{{if $.Direct}}{{template "icon" "rss"}}Текущие{{else}}{{template "icon" "globe"}}Все источники{{end}}</a>
-  <a href="/sources?state=retired" {{if $archive}}aria-current="page"{{end}}>{{template "icon" "archive"}}Архив <span>{{.Archived}}</span></a>
+  <a href="{{.ListURL false}}" {{if not $archive}}aria-current="page"{{end}}>{{if eq .Kind "direct"}}{{template "icon" "rss"}}Текущие{{else}}{{template "icon" "globe"}}Все источники{{end}}</a>
+  <a href="{{.ListURL true}}" {{if $archive}}aria-current="page"{{end}}>{{template "icon" "archive"}}Архив <span>{{.Archived}}</span></a>
 </nav>
 {{if $archive}}
-  {{if $.Direct}}<p class="lead" id="address-hint">Эти ленты больше не проверяются. История находок сохранена. Для восстановления нужен прежний адрес ленты.</p>
+  {{if eq .Kind "direct"}}<p class="lead" id="address-hint">Эти подписки больше не пополняют «Найдено». История находок сохранена. Для восстановления нужен прежний адрес ленты.</p>
   {{else}}<p class="lead">Здесь только отсоединённые подписки. Чтобы вернуть подписку, нажмите «Подключить ленту» и введите прежний адрес.</p>{{end}}
 {{end}}
 {{end}}
@@ -16,9 +22,10 @@
 {{with .Data}}
 {{$archive := eq .State "retired"}}
 {{$field := "question"}}{{$label := "Вопрос"}}
-{{if $.Direct}}{{$field = "q"}}{{$label = "Название подписки"}}{{end}}
+{{if eq .Kind "direct"}}{{$field = "q"}}{{$label = "Название подписки"}}{{end}}
 <search class="tools row">
-  <form class="row grow" action="/sources" method="get" aria-label="{{if $archive}}Поиск в архиве{{else if $.Direct}}Отбор подписок{{else}}Отбор источников{{end}}">
+  <form class="row grow" action="/sources" method="get" aria-label="{{if $archive}}Поиск в архиве{{else if eq .Kind "direct"}}Отбор подписок{{else}}Отбор источников{{end}}">
+    {{if .BothKinds}}<input type="hidden" name="kind" value="{{.Kind}}">{{end}}
     <div class="local grow">
       {{template "icon" "search"}}
       <label class="sr" for="{{$field}}">{{$label}}</label><input id="{{$field}}" type="search" name="q" placeholder="{{$label}}" value="{{.Query}}" maxlength="512" autocorrect="off" autocapitalize="none" spellcheck="false">
@@ -33,7 +40,7 @@
         <option value="paused" {{if eq .State "paused"}}selected{{end}}>На паузе</option>
       </select></label>
     {{end}}
-    {{if or .Query (and .State (not $archive))}}<a class="btn" href="/sources{{if $archive}}?state=retired{{end}}">{{template "icon" "rotate-ccw"}}Сбросить</a>{{end}}
+    {{if or .Query (and .State (not $archive))}}<a class="btn" href="{{.ListURL $archive}}">{{template "icon" "rotate-ccw"}}Сбросить</a>{{end}}
   </form>
   {{template "views"}}
 </search>
@@ -43,7 +50,7 @@
 {{define "subscription-empty"}}
 <section class="empty">
   {{if eq .Data.State "retired"}}{{template "icon" "archive"}}<h2>{{if .Data.Query}}В архиве ничего не найдено{{else}}Архив пока пуст{{end}}</h2>
-  {{else if .Direct}}{{template "icon" "rss"}}<h2>Подписок не найдено.</h2>
+  {{else if eq .Data.Kind "direct"}}{{template "icon" "rss"}}<h2>Подписок не найдено.</h2>
   {{else}}{{template "icon" "globe"}}<h2>Источников не найдено.</h2>{{end}}
 </section>
 {{end}}

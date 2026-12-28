@@ -17,6 +17,21 @@ import (
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
+func directSubscriptionID(t *testing.T, l *Library, feed int64) int64 {
+	t.Helper()
+	rows, err := l.Feeds(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range rows {
+		if f.ID == feed && f.SubscriptionID > 0 {
+			return f.SubscriptionID
+		}
+	}
+	t.Fatalf("нет прямой подписки для ленты №%d", feed)
+	return 0
+}
+
 func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 	t.Helper()
 	if _, err := l.Inbox(ctx, store.InboxFilter{}); !errors.Is(err, store.ErrInvalid) {
@@ -38,8 +53,12 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 	defer func() {
 		exec(`DELETE FROM public.discovery_origins WHERE discovery_id=ANY($1)`, discoveries)
 		exec(`DELETE FROM public.discoveries WHERE discovery_id=ANY($1)`, discoveries)
+		exec(`DELETE FROM public.subscriptions WHERE feed_id=ANY($1) AND source_id IS NULL`, ids)
 		exec(`DELETE FROM public.feeds WHERE feed_id=ANY($1)`, ids)
 	}()
+	// nextval не откатывается: номер первой ленты будет номером второй подписки.
+	exec(`BEGIN; INSERT INTO public.feeds(host,url_digest,url,interval_minutes)
+		VALUES ('reader.example',repeat('a',64),'https://reader.example/rollback',30); ROLLBACK`)
 	const name = "Хабр, тест"
 	for i, label := range []string{name, name, ""} {
 		id, inserted, err := l.AddFeed(ctx, label, fmt.Sprintf("https://reader.example/rss/%d?token=hidden", i), 30)
@@ -48,11 +67,14 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 		}
 		ids = append(ids, id)
 	}
-	first, retired, unnamed := ids[0], ids[1], ids[2]
-	if err := l.ControlFeed(ctx, retired, 1, "retire", 100); err != nil {
+	first, retired, unnamed := directSubscriptionID(t, l, ids[0]), directSubscriptionID(t, l, ids[1]), directSubscriptionID(t, l, ids[2])
+	if first == ids[0] || retired != ids[0] {
+		t.Fatal("ожидали расхождение номеров после отката")
+	}
+	if err := l.ControlFeed(ctx, ids[1], 1, "retire", 100); err != nil {
 		t.Fatal(err)
 	}
-	add := func(identity, raw, title, decision string, published, article any, feed int64) int64 {
+	add := func(identity, raw, title, decision string, published, article any, subscription int64) int64 {
 		t.Helper()
 		var id int64
 		err := l.conn.QueryRow(ctx, `INSERT INTO public.discoveries(identity,identity_digest,url,title,author,published_at,first_seen_at,last_seen_at,decision,article_id)
@@ -61,7 +83,8 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 			t.Fatal(err)
 		}
 		discoveries = append(discoveries, id)
-		exec(`INSERT INTO public.discovery_origins(discovery_id,feed_id,first_seen_at,last_seen_at) VALUES($1,$2,10,20)`, id, feed)
+		exec(`INSERT INTO public.discovery_origins(discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at)
+			SELECT $1,subscription_id,feed_id,10,20 FROM public.direct_feeds WHERE subscription_id=$2`, id, subscription)
 		return id
 	}
 	d := add(store.ArticleIdentity(indexed), indexed.URL, "Из ленты", "skipped", "2025-01-02T00:00:00+05:00", indexed.ArticleID(), first)
@@ -71,7 +94,8 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 	if err != nil || len(before.Hits) != 0 {
 		t.Fatal("подписка без связей", before, err)
 	}
-	exec(`INSERT INTO public.discovery_origins(discovery_id,feed_id,first_seen_at,last_seen_at) VALUES($1,$2,15,30)`, d, retired)
+	exec(`INSERT INTO public.discovery_origins(discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at)
+		SELECT $1,subscription_id,feed_id,15,30 FROM public.direct_feeds WHERE subscription_id=$2`, d, retired)
 	found, err := l.Find(ctx, v)
 	if err != nil || len(found.Hits) != 1 || found.Hits[0].ID != indexed.ArticleID() || found.Generation == before.Generation || found.Documents != before.Documents {
 		t.Fatal("новая связь без переиндексации", found, err)
@@ -205,7 +229,7 @@ func testInboxReader(t *testing.T, ctx context.Context, l *Library) {
 	v.Del("generation")
 	reader := *l
 	reader.objects = duringRead{l.objects, func() {
-		if err := l.EditFeed(ctx, first, 1, "Новое имя", 30); err != nil {
+		if err := l.EditFeed(ctx, ids[0], 1, "Новое имя", 30); err != nil {
 			t.Fatal(err)
 		}
 	}}

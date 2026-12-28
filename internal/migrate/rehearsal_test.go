@@ -129,9 +129,12 @@ func checkRehearsalInbox(t *testing.T, l *postgres.Library, id source.ArticleID)
 	var ok bool
 	rehearsalCheck(t, conn.QueryRow(ctx, `SELECT
 		(SELECT url=$1 AND url_digest=$2 AND lease_token IS NULL FROM public.feeds WHERE feed_id=1)
+		AND NOT EXISTS(SELECT FROM public.sources)
+		AND (SELECT subscription_id=1 AND source_id IS NULL AND state='paused' FROM public.subscriptions WHERE feed_id=1)
 		AND (SELECT count(*)=22 FROM public.feed_seen WHERE feed_id=1)
+		AND (SELECT count(*)=22 FROM public.subscription_seen WHERE feed_id=1 AND subscription_id=1)
 		AND (SELECT count(*)=23 FROM public.feed_keys WHERE feed_id=1)
-		AND (SELECT count(*)=21 FROM public.discovery_origins WHERE feed_id=1)
+		AND (SELECT count(*)=21 FROM public.discovery_origins WHERE feed_id=1 AND subscription_id=1)
 		AND EXISTS (SELECT FROM public.feed_seen WHERE feed_id=1 AND identity_digest=$3 AND first_seen_at IS NULL AND last_seen_at IS NULL)
 		AND (SELECT count(*)=2 FROM public.feed_keys WHERE feed_id=1 AND identity_digest=$4 AND item_key_digest IN ($5,$6))`,
 		rehearsalFeed, feeds.Digest(rehearsalFeed), feeds.Digest(store.ArticleIdentity(rehearsalAddress(t, 900000))),

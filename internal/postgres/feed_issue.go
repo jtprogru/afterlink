@@ -3,6 +3,7 @@ package postgres
 import (
 	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,12 @@ func observations(issue store.FeedIssue) ([]*observation, error) {
 		} else if o.Identity != item.Identity || item.Address.IsGeneric() && o.URL != item.URL {
 			return nil, store.ErrConflict
 		}
+		// Два пути к одной статье могут принадлежать разным разделам.
+		for _, scope := range item.Matches {
+			if !slices.Contains(o.Matches, scope) {
+				o.Matches = append(o.Matches, scope)
+			}
+		}
 		o.Meta.Title = cmp.Or(o.Meta.Title, item.Meta.Title)
 		o.Meta.Author = cmp.Or(o.Meta.Author, item.Meta.Author)
 		if item.Meta.PublishedAt != "" {
@@ -60,7 +67,10 @@ func observations(issue store.FeedIssue) ([]*observation, error) {
 }
 
 func (l *Library) AcceptFeed(ctx context.Context, f store.FeedLease, clock func() time.Time, issue store.FeedIssue) (store.FeedSummary, int64, error) {
-	if issue.Format == "" && (issue.ImportCurrent || f.Priming || f.ETag == "" && f.Modified == "" || len(issue.Candidates) != 0) || issue.Format != "" && issue.Format != "RSS" && issue.Format != "Atom" {
+	if issue.ImportCurrent && !f.Direct {
+		return store.FeedSummary{}, 0, store.ErrInvalid
+	}
+	if issue.Format == "" && (issue.ImportCurrent || f.NeedsFullIssue() || f.ETag == "" && f.Modified == "" || len(issue.Candidates) != 0) || issue.Format != "" && issue.Format != "RSS" && issue.Format != "Atom" {
 		return store.FeedSummary{}, 0, store.ErrInvalid
 	}
 	items, err := observations(issue)
@@ -69,17 +79,21 @@ func (l *Library) AcceptFeed(ctx context.Context, f store.FeedLease, clock func(
 	}
 	var next int64
 	summary := issue.Summary()
+	summary.Scoped, summary.Outside = len(f.Scopes) > 0, issue.Outside
 	err = l.write(ctx, func(tx pgx.Tx) error {
 		now := clock().UnixMilli()
 		var owned bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.feeds WHERE `+feedOwner+`
-			AND url=$5 AND url_digest=$6 AND host=$7 AND enabled_at=$8 AND (state='priming')=$9
-			AND attempts=$10 AND interval_minutes*60000=$11)`, f.ID, f.Revision, f.Token, now, f.URL, f.URLDigest, f.Host, f.EnabledAt, f.Priming, f.Attempts+1, f.Interval).Scan(&owned)
+			AND url=$5 AND url_digest=$6 AND host=$7 AND attempts=$8 AND interval_minutes*60000=$9)`,
+			f.ID, f.Revision, f.Token, now, f.URL, f.URLDigest, f.Host, f.Attempts+1, f.Interval).Scan(&owned)
 		if err != nil {
 			return err
 		}
 		if !owned {
 			return store.ErrLease
+		}
+		if err := checkParticipants(ctx, tx, f); err != nil {
+			return err
 		}
 		if issue.Format != "" {
 			aliases := make(legacyAliases)
@@ -98,10 +112,16 @@ func (l *Library) AcceptFeed(ctx context.Context, f store.FeedLease, clock func(
 		}
 		now = clock().UnixMilli()
 		next = now + f.Interval
-		return updateFeed(ctx, tx, f, now, `lease_token=NULL,lease_until=NULL,state='active',
-			baseline_at=coalesce(baseline_at,$4), revision=revision+CASE WHEN state='priming' THEN 1 ELSE 0 END,
+		if f.NeedsFullIssue() {
+			if _, err := tx.Exec(ctx, `UPDATE public.subscriptions SET state='active',baseline_at=$2,revision=revision+1
+				WHERE feed_id=$1 AND state='priming'`, f.ID, now); err != nil {
+				return err
+			}
+		}
+		return updateFeed(ctx, tx, f, now, `lease_token=NULL,lease_until=NULL,
+			revision=revision+CASE WHEN $10 THEN 1 ELSE 0 END,
 			format=coalesce(nullif($5,''),format),etag=nullif($6,''),last_modified=nullif($7,''),
-			last_success_at=$4,next_poll_at=$8,retry_at=NULL,error_count=0,error_code=NULL,attempts=0,summary=$9`, issue.Format, issue.ETag, issue.Modified, next, summary.String())
+			last_success_at=$4,next_poll_at=$8,retry_at=NULL,error_count=0,error_code=NULL,attempts=0,summary=$9`, issue.Format, issue.ETag, issue.Modified, next, summary.String(), f.NeedsFullIssue())
 	})
 	if err != nil {
 		return store.FeedSummary{}, 0, err
@@ -110,10 +130,56 @@ func (l *Library) AcceptFeed(ctx context.Context, f store.FeedLease, clock func(
 }
 
 func observeFeed(ctx context.Context, tx pgx.Tx, f store.FeedLease, o *observation, now int64, current bool, c *store.FeedSummary) error {
-	var fresh bool
-	err := tx.QueryRow(ctx, `INSERT INTO public.feed_seen AS s VALUES ($1,$2,$3,$3)
+	var sections []int64
+	for _, scope := range o.Matches {
+		if !slices.Contains(f.Scopes, scope) {
+			return store.ErrLease
+		}
+		sections = append(sections, scope.ID)
+	}
+	if !f.Direct && len(sections) == 0 {
+		return store.ErrInvalid
+	}
+	rows, err := tx.Query(ctx, `WITH seen AS (
+		INSERT INTO public.feed_seen AS s VALUES ($1,$2,$3,$3)
 		ON CONFLICT(feed_id,identity_digest) DO UPDATE SET last_seen_at=greatest(s.last_seen_at,$3)
-		RETURNING old.feed_id IS NULL`, f.ID, o.Digest, now).Scan(&fresh)
+		RETURNING feed_id,identity_digest), observed AS (
+		INSERT INTO public.subscription_seen AS ss SELECT subscription_id,feed_id,identity_digest,$3,$3
+		FROM seen JOIN public.subscriptions USING(feed_id) WHERE state IN ('active','priming')
+		AND (source_id IS NULL OR subscription_id=ANY($4::bigint[]))
+		ON CONFLICT(subscription_id,identity_digest) DO UPDATE SET last_seen_at=greatest(ss.last_seen_at,$3)
+		RETURNING subscription_id,old.subscription_id IS NULL AS fresh)
+		SELECT subscription_id,source_id IS NULL,state='priming',enabled_at,fresh,
+		CASE WHEN source_id IS NOT NULL AND NOT fresh THEN EXISTS (
+			SELECT FROM public.discovery_origins o JOIN public.discoveries d USING(discovery_id)
+			WHERE o.subscription_id=s.subscription_id AND d.identity_digest=$2) ELSE false END
+		FROM observed JOIN public.subscriptions s USING(subscription_id)`, f.ID, o.Digest, now, sections)
+	if err != nil {
+		return err
+	}
+	var sub, enabled int64
+	var direct, priming, fresh, sent, baseline, old, eligible bool
+	var deliver []int64
+	_, err = pgx.ForEachRow(rows, []any{&sub, &direct, &priming, &enabled, &fresh, &sent}, func() error {
+		switch {
+		case direct && current:
+			eligible = true
+		case !direct && priming:
+			baseline = true
+		case !fresh:
+			if sent {
+				deliver = append(deliver, sub)
+			}
+		case !priming && o.earliest != nil && o.earliest.UnixMilli() < enabled:
+			old = true
+		default:
+			eligible = true
+			if !direct {
+				deliver = append(deliver, sub)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -130,16 +196,17 @@ func observeFeed(ctx context.Context, tx pgx.Tx, f store.FeedLease, o *observati
 	if matched != len(o.keys) {
 		return store.ErrConflict
 	}
-	eligible := false
-	switch {
-	case current:
-		eligible = true
-	case !fresh:
-		c.Duplicates++
-	case !f.Priming && o.earliest != nil && o.earliest.UnixMilli() < f.EnabledAt:
+	if baseline {
+		c.Baseline++
+	}
+	if old {
 		c.Old++
-	default:
-		eligible = true
+	}
+	if !eligible && !baseline && !old {
+		c.Duplicates++
+	}
+	if !f.Direct && len(deliver) == 0 {
+		return nil
 	}
 	var linked *source.ArticleID
 	if o.Address.Adapter != "" {
@@ -178,16 +245,19 @@ func observeFeed(ctx context.Context, tx pgx.Tx, f store.FeedLease, o *observati
 	if err != nil {
 		return err
 	}
-	// Первый выпуск другой ленты мог встретить эту статью до появления находки.
+	// Обратная привязка допустима только для прямых. Граница раздела не даёт происхождения.
 	var added int
 	err = tx.QueryRow(ctx, `WITH origins AS (
-		INSERT INTO public.discovery_origins AS d SELECT $1,feed_id,first_seen_at,last_seen_at FROM public.feed_seen WHERE identity_digest=$2
-		ON CONFLICT(discovery_id,feed_id) DO UPDATE SET last_seen_at=excluded.last_seen_at
+		INSERT INTO public.discovery_origins AS d (discovery_id,feed_id,first_seen_at,last_seen_at,subscription_id)
+		SELECT $1,feed_id,ss.first_seen_at,ss.last_seen_at,subscription_id FROM public.subscription_seen ss
+		JOIN public.subscriptions USING(subscription_id,feed_id) WHERE identity_digest=$2
+		AND (source_id IS NULL OR subscription_id=ANY($3::bigint[]))
+		ON CONFLICT(discovery_id,subscription_id) DO UPDATE SET last_seen_at=excluded.last_seen_at
 		WHERE excluded.last_seen_at IS NOT NULL AND (d.last_seen_at IS NULL OR d.last_seen_at < excluded.last_seen_at)
 		RETURNING old.feed_id IS NULL AS added),
 		relinked AS (UPDATE public.discoveries SET origin_removed=false
 			WHERE discovery_id=$1 AND origin_removed AND EXISTS (SELECT FROM origins WHERE added))
-		SELECT count(*) FROM origins WHERE added`, id, o.Digest).Scan(&added)
+		SELECT count(*) FROM origins WHERE added`, id, o.Digest, deliver).Scan(&added)
 	c.Links += added
 	return err
 }

@@ -56,7 +56,16 @@ func normalizeFeed(raw string, interval int) (string, error) {
 	return u.String(), nil
 }
 
-func CreateSource(ctx context.Context, s *store.Store, in store.SourceInput, now int64) (int64, error) {
+// SourceStore управляет правилами разделов независимо от опроса ленты.
+type SourceStore interface {
+	RegisterSource(context.Context, store.SourceInput) (int64, error)
+	UpdateSource(context.Context, int64, int64, store.SourceInput, int64) error
+	AttachFeed(context.Context, int64, int64, string, int) error
+	SourceRules(context.Context) ([]store.SourceRule, error)
+	FeedRateLimits(context.Context, int64) (map[string]int64, error)
+}
+
+func CreateSource(ctx context.Context, s SourceStore, in store.SourceInput, now int64) (int64, error) {
 	if err := normalizeRule(&in); err != nil {
 		return 0, err
 	}
@@ -73,14 +82,14 @@ func CreateSource(ctx context.Context, s *store.Store, in store.SourceInput, now
 	return s.RegisterSource(ctx, in)
 }
 
-func EditSource(ctx context.Context, s *store.Store, id, revision int64, in store.SourceInput, now int64) error {
+func EditSource(ctx context.Context, s SourceStore, id, revision int64, in store.SourceInput, now int64) error {
 	if err := normalizeRule(&in); err != nil {
 		return err
 	}
 	return s.UpdateSource(ctx, id, revision, in, now)
 }
 
-func AttachFeed(ctx context.Context, s *store.Store, id, revision int64, raw string, interval int) error {
+func AttachFeed(ctx context.Context, s SourceStore, id, revision int64, raw string, interval int) error {
 	normalized, err := normalizeFeed(raw, interval)
 	if err != nil {
 		return err
@@ -117,7 +126,7 @@ func matches(scope store.FeedScope, u *url.URL) bool {
 }
 
 // SourceRules вычисляет общие паузы и оставляет для показа только хост ленты.
-func SourceRules(ctx context.Context, s *store.Store, now int64) ([]store.SourceRule, error) {
+func SourceRules(ctx context.Context, s SourceStore, now int64) ([]store.SourceRule, error) {
 	rules, err := s.SourceRules(ctx)
 	if err != nil {
 		return nil, err

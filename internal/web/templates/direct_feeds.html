@@ -8,6 +8,7 @@
 {{define "feed-settings"}}
   <label class="field" for="name-{{.ID}}">Название (необязательно)<input id="name-{{.ID}}" name="name" value="{{.Name}}" maxlength="512"></label>
   <label class="field" for="minutes-{{.ID}}">Интервал, мин<input id="minutes-{{.ID}}" type="number" name="interval_minutes" min="5" max="1440" value="{{.IntervalMinutes}}" required></label>
+  <p class="hint">{{if .ID}}Изменение интервала затронет все подписки на эту ленту.{{else}}Если лента уже подключена к разделу, сохранится её интервал.{{end}}</p>
 {{end}}
 {{define "feed-form"}}
 {{with .Data}}
@@ -17,7 +18,7 @@
   {{if .Candidates}}<p id="found-hint">Проверьте адрес перед добавлением. Издатель может включать в ленту статьи из других разделов. Подписка ещё не создана.</p>{{end}}
   <form class="feed-fields" action="{{if .Problem}}{{$.Path}}{{else}}/sources{{end}}" method="post" aria-labelledby="feed-form">
     {{template "feed-context" $}}
-    {{with .Form.Revision}}<input type="hidden" name="revision" value="{{.}}">{{end}}
+    {{if .Form.ID}}<input type="hidden" name="revision" value="{{.Form.Revision}}">{{else}}<input type="hidden" name="kind" value="direct">{{end}}
     {{if .Candidates}}
       <fieldset class="feed-options" aria-describedby="address-hint found-hint">
         <legend>{{if eq (len .Candidates) 1}}Найденная лента{{else}}Выберите ленту{{end}}</legend>
@@ -26,7 +27,7 @@
         {{end}}
       </fieldset>
     {{else if ne .Action "edit"}}{{template "feed-address" .Form}}{{end}}
-    {{if ne .Action "edit"}}<p id="address-hint" class="hint">Полный адрес хранится в базе до отписки и может остаться в резервных копиях. В списке виден только хост.{{if $.Installed}} Проверка ленты обращается к издателю.{{end}}</p>{{end}}
+    {{if ne .Action "edit"}}<p id="address-hint" class="hint">Полный адрес хранится в базе до отключения последней подписки на эту ленту и может остаться в резервных копиях. В списке виден только хост.{{if $.Installed}} Проверка ленты обращается к издателю.{{end}}</p>{{end}}
     {{if ne .Action "restore"}}{{template "feed-settings" .Form}}{{end}}
     {{if eq .Action "edit"}}<button class="btn primary" type="submit">{{template "icon" "check"}}Сохранить</button>
     {{else if eq .Action "restore"}}<button class="btn primary" type="submit">{{template "icon" "link"}}Восстановить</button>
@@ -69,7 +70,7 @@
           {{with .NextPollAt}}<dt>Плановый срок:</dt><dd>{{date .}}</dd>{{end}}
         {{end}}
       </dl>
-      {{if and (ne .State "retired") (ne .State "paused") (not .URLMask)}}<div id="pause-hint-{{.ID}}" class="hint">На паузе лента не опрашивается.</div>{{end}}
+      {{if and (ne .State "retired") (ne .State "paused") (not .URLMask)}}<div id="pause-hint-{{.ID}}" class="hint">На паузе подписка не пополняет «Найдено».</div>{{end}}
     </div>
   </div>
 {{end}}
@@ -130,7 +131,7 @@
       {{end}}
     {{end}}
     <button class="btn{{if not .URLMask}} extra{{end}}" type="button" popovertarget="edit-feed-{{.ID}}" aria-label="Изменить" data-tip="Изменить">{{template "icon" "pencil"}}</button>
-    <a class="btn" href="/inbox?subscription_id={{.ID}}&amp;state=all" aria-label="Найдено" data-tip="Показать находки" aria-describedby="title-{{.ID}}">{{template "icon" "inbox"}}</a>
+    <a class="btn" href="/inbox?subscription_id={{.SubscriptionID}}&amp;state=all" aria-label="Найдено" data-tip="Показать находки" aria-describedby="title-{{.ID}}">{{template "icon" "inbox"}}</a>
     {{if eq .State "retired"}}
       <button class="btn" type="button" popovertarget="restore-feed-{{.ID}}" aria-label="Восстановить" data-tip="Восстановить">{{template "icon" "link"}}</button>
     {{else if not .URLMask}}
@@ -216,7 +217,7 @@
           <form class="feed-fields" action="/feeds/{{.ID}}/replace" method="post" aria-label="Заменить адрес подписки №{{.ID}}" aria-describedby="replace-hint-{{.ID}}">
             {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
             <label class="field" for="replace-{{.ID}}">Новый адрес RSS или Atom (HTTPS)<input id="replace-{{.ID}}" name="feed_url" type="url" required maxlength="8192" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
-            <div id="replace-hint-{{.ID}}" class="warning">{{template "icon" "triangle-alert"}}<span>Текущий адрес скрыт. Новый адрес получит отдельную подписку на паузе с тем же названием и интервалом. Если вы уже отписывались от этой ленты, восстановится её подписка на паузе со своими настройками.</span></div>
+            <div id="replace-hint-{{.ID}}" class="warning">{{template "icon" "triangle-alert"}}<span>Текущий адрес скрыт. Подписка на новый адрес будет на паузе. Новая лента получит прежнее название и интервал. У общей ленты сохранится её интервал, у архивной подписки — её настройки.</span></div>
             <label class="check"><input type="checkbox" name="confirm" value="1" required> Отписаться от №{{.ID}} с сохранением истории и добавить или восстановить указанную ленту</label>
             <button class="btn primary" type="submit">{{template "icon" "link"}}Заменить адрес</button>
           </form>
@@ -225,7 +226,7 @@
           <summary class="btn danger">{{template "icon" "unlink"}}Отписаться</summary>
           <form class="feed-fields" action="/feeds/{{.ID}}/retire" method="post" aria-label="Отписаться от ленты №{{.ID}}">
             {{template "feed-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
-            <div id="retire-hint-{{.ID}}" class="warning">{{template "icon" "triangle-alert"}}<span>Подписка перейдёт в архив вместе с историей находок. Адрес удалится из базы. Ссылка у издателя продолжит действовать.</span></div>
+            <div id="retire-hint-{{.ID}}" class="warning">{{template "icon" "triangle-alert"}}<span>Подписка перейдёт в архив вместе с историей находок. Адрес удалится из базы, если у ленты не останется других подписок вне архива. Ссылка у издателя продолжит действовать.</span></div>
             <button type="submit" class="btn destructive" aria-describedby="retire-hint-{{.ID}}">{{template "icon" "unlink"}}Отписаться</button>
           </form>
         </details>

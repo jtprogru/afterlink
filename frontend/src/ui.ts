@@ -263,7 +263,8 @@ export async function submit(e:SubmitEvent){
     if(!result.target || !internal(result.target))throw Error()
     const leavingArchive=location.pathname==='/sources' && new URLSearchParams(location.search).get('state')==='retired' &&
       (action.pathname.endsWith('/restore') || action.pathname.endsWith('/subscriptions'))
-    const sameList=!leavingArchive && (result.target==='/inbox'||result.target==='/sources') && location.pathname===result.target
+    const listTarget=screen.value.screen==='sources' && caps.directFeeds ? '/sources?kind=section' : location.pathname
+    const sameList=!leavingArchive && (location.pathname==='/inbox'||location.pathname==='/sources') && result.target===listTarget
     const batchControl=location.pathname==='/processing' && action.pathname.startsWith('/processing/batches/')
     if(sameList || batchControl || result.target===at) {
       await load(true)

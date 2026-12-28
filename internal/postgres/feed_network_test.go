@@ -126,7 +126,7 @@ func TestFeedResume(t *testing.T) {
 	poll("", 0)
 	gate(0)
 	var ok bool
-	err = l.conn.QueryRow(ctx, `SELECT attempts=0 AND retry_at=$2 AND error_count=2 AND baseline_at IS NULL FROM feeds WHERE feed_id=$1`, ids[0], fixtureTime+365000).Scan(&ok)
+	err = l.conn.QueryRow(ctx, `SELECT attempts=0 AND retry_at=$2 AND error_count=2 AND baseline_at IS NULL FROM public.direct_feeds WHERE feed_id=$1`, ids[0], fixtureTime+365000).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatal("последняя попытка сократила интервал", err)
 	}
@@ -159,8 +159,11 @@ func testBlogSubscription(t *testing.T, l *Library, now int64) {
 	}
 	const mask = blog + "/*"
 	var bad int64
-	err = l.conn.QueryRow(ctx, `INSERT INTO public.feeds(name,host,url,url_digest,state,enabled_at,error_code,error_count,interval_minutes)
-		VALUES ('Ошибка','www.toptal.com',$1,$2,'priming',$3,'HTTP 406',1,1440) RETURNING feed_id`, mask, feeds.Digest(mask), now).Scan(&bad)
+	err = l.conn.QueryRow(ctx, `WITH added AS (
+		INSERT INTO public.feeds(host,url,url_digest,error_code,error_count,interval_minutes)
+		VALUES ('www.toptal.com',$1,$2,'HTTP 406',1,1440) RETURNING feed_id)
+		INSERT INTO public.subscriptions(feed_id,name,state,enabled_at)
+		SELECT feed_id,'Ошибка','priming',$3 FROM added RETURNING feed_id`, mask, feeds.Digest(mask), now).Scan(&bad)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +194,7 @@ func testBlogSubscription(t *testing.T, l *Library, now int64) {
 		t.Fatal("не восстановлена исходная лента", got, err)
 	}
 	var ok bool
-	err = l.conn.QueryRow(ctx, `SELECT a.state='paused' AND a.url=$3 AND a.name='Архив' AND a.interval_minutes=5 AND b.state='retired' AND b.url IS NULL AND b.error_code='HTTP 406' FROM public.feeds a,public.feeds b WHERE a.feed_id=$1 AND b.feed_id=$2`, id, bad, links[0]).Scan(&ok)
+	err = l.conn.QueryRow(ctx, `SELECT a.state='paused' AND a.url=$3 AND a.name='Архив' AND a.interval_minutes=5 AND b.state='retired' AND b.url IS NULL AND b.error_code='HTTP 406' FROM public.direct_feeds a,public.direct_feeds b WHERE a.feed_id=$1 AND b.feed_id=$2`, id, bad, links[0]).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatal("утрачена история или изменены настройки", err)
 	}
@@ -229,7 +232,7 @@ func testBlogSubscription(t *testing.T, l *Library, now int64) {
 		if _, err = feeds.PollOne(ctx, l, c, id, 0); err != nil {
 			t.Fatal(err)
 		}
-		p, err := l.Inbox(ctx, store.InboxFilter{State: "new", Sort: "seen", Page: 1, SubscriptionID: id})
+		p, err := l.Inbox(ctx, store.InboxFilter{State: "new", Sort: "seen", Page: 1, SubscriptionID: directSubscriptionID(t, l, id)})
 		if err != nil || gets != i+1 || len(p.Items) != want || i > 0 && p.Items[0].URL != article || !p.Items[0].Supported || p.Items[0].ArticleID != "" {
 			t.Fatal("текущий выпуск, адаптер Toptal или повтор", i, len(p.Items), err)
 		}
@@ -261,11 +264,15 @@ func testCurrentImport(t *testing.T, l *Library, now int64) {
 		fmt.Fprintf(&body, `<item><link>%s</link><title>Статья %d</title><pubDate>Sat, 01 Jan 2000 00:00:00 GMT</pubDate></item>`, addr.URL, n)
 	}
 	body.WriteString(`</channel></rss>`)
-	_, err = l.conn.Exec(ctx, `UPDATE public.feeds SET state='active',baseline_at=$2,last_success_at=$2,format='RSS',etag='"same"' WHERE feed_id=$1 AND state='priming'`, id, now)
+	_, err = l.conn.Exec(ctx, `WITH activated AS (
+		UPDATE public.subscriptions SET state='active',baseline_at=$2 WHERE feed_id=$1 AND source_id IS NULL AND state='priming' RETURNING feed_id)
+		UPDATE public.feeds SET last_success_at=$2,format='RSS',etag='"same"' WHERE feed_id IN (SELECT feed_id FROM activated)`, id, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = l.conn.Exec(ctx, `INSERT INTO public.feed_seen SELECT $1,d,$3,$3 FROM unnest($2::text[]) d`, id, digests, now)
+	_, err = l.conn.Exec(ctx, `WITH seen AS (
+		INSERT INTO public.feed_seen SELECT $1,d,$3,$3 FROM unnest($2::text[]) d RETURNING feed_id,identity_digest)
+		INSERT INTO public.subscription_seen SELECT subscription_id,feed_id,identity_digest FROM seen JOIN public.direct_feeds USING(feed_id)`, id, digests, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +295,7 @@ func testCurrentImport(t *testing.T, l *Library, now int64) {
 		if err != nil || count != 100 {
 			t.Fatal("не все ссылки или создана статья", count, err)
 		}
-		p, err := l.Inbox(ctx, store.InboxFilter{State: "all", Sort: "seen", Page: 1, SubscriptionID: id, Query: "86227"})
+		p, err := l.Inbox(ctx, store.InboxFilter{State: "all", Sort: "seen", Page: 1, SubscriptionID: directSubscriptionID(t, l, id), Query: "86227"})
 		if err != nil || len(p.Items) != 1 || p.Items[0].URL != "https://habr.com/ru/articles/86227/" || p.Items[0].ArticleID != "" || len(p.Items[0].Feeds) != 1 {
 			t.Fatal("расхождение после импорта", err)
 		}
@@ -325,7 +332,7 @@ func testPersonalIssue(t *testing.T, l *Library, id int64, c *httpclient.Client,
 	if _, _, err := l.ExportFeeds(ctx, &export, ""); err != nil || !strings.Contains(export.String(), siblingFeed) {
 		t.Fatal("утрачен исходный адрес в экспорте", err)
 	}
-	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: id, State: "new", Sort: "seen", Page: 1})
+	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: directSubscriptionID(t, l, id), State: "new", Sort: "seen", Page: 1})
 	if err != nil || len(page.Items) != 1 || page.Items[0].Title != "" || page.Items[0].Author != "" || page.Items[0].URL != "https://habr.com/ru/articles/81623/" {
 		t.Fatal("отражение в ссылке или метаданных", err)
 	}

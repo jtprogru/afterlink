@@ -39,6 +39,7 @@ type pollRequest struct {
 	httpclient.Request
 	base    *url.URL
 	markers feedMarkers
+	direct  bool
 }
 
 func (r pollRequest) prepareIssue(ctx context.Context, scopes []store.FeedScope, body []byte) (store.FeedIssue, error) {
@@ -59,16 +60,14 @@ func (r pollRequest) prepareIssue(ctx context.Context, scopes []store.FeedScope,
 		candidate := store.FeedCandidate{URL: u.String(), Meta: source.Metadata{
 			Title: r.markers.clean(item.Title), Author: r.markers.clean(item.Author), PublishedAt: r.markers.clean(item.PublishedAt),
 		}}
-		if r.Gate == nil {
-			for _, sub := range scopes {
-				if matches(sub, u) {
-					candidate.Matches = append(candidate.Matches, sub)
-				}
+		for _, sub := range scopes {
+			if matches(sub, u) {
+				candidate.Matches = append(candidate.Matches, sub)
 			}
-			if len(candidate.Matches) == 0 {
-				issue.Outside++
-				continue
-			}
+		}
+		if !r.direct && len(candidate.Matches) == 0 {
+			issue.Outside++
+			continue
 		}
 		addr, err := source.Resolve(candidate.URL)
 		if err == nil {
@@ -141,7 +140,7 @@ func PollDue(ctx context.Context, s FeedStore, c *httpclient.Client, out io.Writ
 	}()
 	var failed int
 	for _, id := range ids {
-		result, err := pollOne(ctx, s, c, id, 0, "automatic")
+		result, err := pollOne(ctx, s, c, id, 0, "automatic", "")
 		counts[result.outcome]++
 		report := result.report
 		switch {
@@ -169,10 +168,19 @@ type feedGateProvider interface {
 	FeedGate(store.FeedLease) httpclient.Gate
 }
 
+// PollGroups перечисляет общие ограничения издателя ленты и всех активных разделов.
+func PollGroups(host string, scopes []store.FeedScope) []string {
+	groups := []string{Group(host)}
+	for _, sub := range scopes {
+		groups = append(groups, Group(sub.Host))
+	}
+	slices.Sort(groups)
+	return slices.Compact(groups)
+}
+
 func newPollRequest(s FeedStore, f store.FeedLease) (pollRequest, error) {
-	r := pollRequest{Request: httpclient.Request{Kind: "feed", URL: f.URL, Attempt: f.Attempts + 1}}
+	r := pollRequest{Request: httpclient.Request{Kind: "feed", URL: f.URL, Attempt: f.Attempts + 1}, direct: f.Direct}
 	var err error
-	var priming bool
 	if provider, ok := s.(feedGateProvider); ok {
 		r.base, err = NormalizeURL(f.URL)
 		if err != nil || r.base.String() != f.URL || r.base.Host != f.Host || Digest(f.URL) != f.URLDigest {
@@ -182,24 +190,16 @@ func newPollRequest(s FeedStore, f store.FeedLease) (pollRequest, error) {
 		if r.Gate == nil {
 			return r, store.ErrInvalid
 		}
-		r.Groups = []string{Group(r.base.Host)}
 		r.markers = markersFor(r.base)
-		priming = f.Priming
 	} else {
 		r.base, err = httpclient.ValidateURL(f.URL)
 		if err != nil {
 			return r, err
 		}
 		r.Authorize = f.Authorize
-		groups := []string{Group(r.base.Host)}
-		for _, sub := range f.Scopes {
-			groups = append(groups, Group(sub.Host))
-			priming = priming || sub.Priming
-		}
-		slices.Sort(groups)
-		r.Groups = slices.Compact(groups)
 	}
-	if !priming {
+	r.Groups = PollGroups(r.base.Host, f.Scopes)
+	if !f.NeedsFullIssue() {
 		headers := make(http.Header)
 		headers.Set("If-None-Match", r.markers.clean(f.ETag))
 		headers.Set("If-Modified-Since", r.markers.clean(f.Modified))
@@ -215,7 +215,17 @@ func newPollRequest(s FeedStore, f store.FeedLease) (pollRequest, error) {
 }
 
 func PollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64) (string, error) {
-	result, err := pollOne(ctx, s, c, id, revision, "manual")
+	result, err := pollOne(ctx, s, c, id, revision, "manual", "")
+	return result.report, err
+}
+
+func PollDirect(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64) (string, error) {
+	result, err := pollOne(ctx, s, c, id, revision, "manual", "direct")
+	return result.report, err
+}
+
+func PollSection(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64) (string, error) {
+	result, err := pollOne(ctx, s, c, id, revision, "manual", "section")
 	return result.report, err
 }
 
@@ -224,7 +234,7 @@ func ImportCurrent(ctx context.Context, s FeedStore, c *httpclient.Client, id, r
 	if _, ok := s.(feedGateProvider); !ok || revision <= 0 {
 		return "", store.ErrInvalid
 	}
-	result, err := pollOne(ctx, s, c, id, revision, "import")
+	result, err := pollOne(ctx, s, c, id, revision, "import", "direct")
 	return result.report, err
 }
 
@@ -326,7 +336,7 @@ func (r *pollResult) finish(ctx context.Context, trigger string, elapsed time.Du
 	log.LogAttrs(ctx, level, msg, attrs...)
 }
 
-func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64, trigger string) (result pollResult, err error) {
+func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64, trigger, kind string) (result pollResult, err error) {
 	start := time.Now()
 	ctx = logging.WithLogger(ctx, logging.From(ctx).With("feed_id", id))
 	defer func() { result.finish(ctx, trigger, time.Since(start), err) }()
@@ -355,6 +365,12 @@ func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revisio
 		}
 	}()
 	result.stage = "request"
+	if current && !f.Direct {
+		return result, store.ErrInvalid
+	}
+	if kind == "direct" && !f.Direct || kind == "section" && len(f.Scopes) == 0 {
+		return result, store.ErrConflict
+	}
 	req, err := newPollRequest(s, f)
 	if current {
 		req.Headers = nil
@@ -365,7 +381,7 @@ func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revisio
 	}
 	// Поиск ленты на странице блога мог только что занять интервал этого хоста.
 	// До первого GET допускаем одно короткое ожидание с повторной проверкой допуска.
-	if err == nil && !resp.Sent && resp.Until > 0 && revision > 0 && req.Gate != nil && (f.Priming || current) {
+	if err == nil && !resp.Sent && resp.Until > 0 && revision > 0 && req.Gate != nil && (f.NeedsFullIssue() || current) {
 		if wait := time.UnixMilli(resp.Until).Sub(clock()); wait <= 6*time.Second {
 			select {
 			case <-ctx.Done():

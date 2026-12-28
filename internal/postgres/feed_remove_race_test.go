@@ -134,14 +134,14 @@ func TestFeedRemovalRace(t *testing.T) {
 				}
 			case "восстановление":
 				stale(func() error { return first.RestoreFeed(ctx, a, 3, "https://delete.example/"+name) })
-				s.check(`SELECT state='paused' FROM feeds WHERE feed_id=$1`, a)
+				s.check(`SELECT state='paused' FROM direct_feeds WHERE feed_id=$1`, a)
 			case "замена адреса":
 				b := s.active(name + "b")
 				stale(func() error {
 					_, err := first.ReplaceFeed(ctx, b, 2, "https://delete.example/"+name)
 					return err
 				})
-				s.check(`SELECT state='paused' FROM feeds WHERE feed_id=$1`, a)
+				s.check(`SELECT state='paused' FROM direct_feeds WHERE feed_id=$1`, a)
 			case "два архива":
 				b := s.archive(name+"b", article)
 				s.must(s.SetReaction(ctx, id, "none", "dislike"))

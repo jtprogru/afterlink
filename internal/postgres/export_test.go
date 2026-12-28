@@ -97,10 +97,12 @@ func testExports(t *testing.T, ctx context.Context, l *Library) {
 	}
 	live := add("one")
 	defer exec(`DELETE FROM public.feeds WHERE feed_id=$1`, live)
+	defer exec(`DELETE FROM public.subscriptions WHERE source_id IS NULL AND feed_id=$1`, live)
 	retired := add("two")
 	defer exec(`DELETE FROM public.feeds WHERE feed_id=$1`, retired)
+	defer exec(`DELETE FROM public.subscriptions WHERE source_id IS NULL AND feed_id=$1`, retired)
 	exec(`UPDATE public.feeds SET format='Atom',blocked_reason='secret',etag='secret' WHERE feed_id=$1`, live)
-	exec(`UPDATE public.feeds SET name='' WHERE feed_id=$1`, retired)
+	exec(`UPDATE public.subscriptions SET name='' WHERE feed_id=$1 AND source_id IS NULL`, retired)
 	if err := l.ControlFeed(ctx, retired, 1, "retire", fixtureTime); err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,7 @@
   {{with .Problem}}<p class="error" role="alert" tabindex="-1" autofocus>{{.}}</p>{{end}}
   <form class="feed-fields" action="{{if .Problem}}{{$.Path}}{{else}}/sources{{end}}" method="post" aria-labelledby="source-form">
     {{template "source-context" $}}
-    {{with .Form.Revision}}<input type="hidden" name="revision" value="{{.}}">{{end}}
+    {{if .Form.ID}}<input type="hidden" name="revision" value="{{.Form.Revision}}">{{else}}<input type="hidden" name="kind" value="section">{{end}}
     {{if ne .Action "attach"}}
       {{template "source-fields" .Form}}
       <p class="hint">Хост без поддоменов. Путь учитывает регистр и границу сегмента: /team/ не включает /team-two/. Для всего сайта укажите /.</p>
@@ -68,7 +68,7 @@
 </header>
 {{if .Problem}}
   <section class="panel padded">{{template "source-form" $}}</section>
-  <a class="btn back" href="/sources">{{template "icon" "arrow-left"}}К источникам</a>
+  <a class="btn back" href="{{or $.Back "/sources?kind=section"}}">{{template "icon" "arrow-left"}}К источникам</a>
 {{else}}
 {{template "subscription-list-header" $}}
 {{if ne .State "retired"}}<p class="lead">Подписки на разделы сайта. Первый выпуск задаёт границу отбора.</p>{{end}}
@@ -136,19 +136,19 @@
         <h3>Проверка и интервал ленты №{{.FeedID}}</h3>
         <div class="hint">Общий интервал для подписок: {{.Shared}}</div>
         {{if .Blocked}}
-          <form class="feed-fields" action="/feeds/{{.FeedID}}/unblock" method="post" aria-label="Разблокировать ленту №{{.FeedID}}">
+          <form class="feed-fields" action="/sources/feeds/{{.FeedID}}/unblock" method="post" aria-label="Разблокировать ленту №{{.FeedID}}">
             {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
             <label class="check" for="unblock-{{.ID}}"><input id="unblock-{{.ID}}" type="checkbox" name="confirm" value="1" required> Настройки проверены</label>
             <button class="btn primary" type="submit">{{template "icon" "lock-open"}}Снять блокировку</button>
           </form>
         {{else if ne .State "paused"}}
-          <form class="feed-fields" action="/feeds/{{.FeedID}}/poll" method="post" aria-label="Проверить ленту №{{.FeedID}}">
+          <form class="feed-fields" action="/sources/feeds/{{.FeedID}}/poll" method="post" aria-label="Проверить ленту №{{.FeedID}}">
             {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
             <label class="check" for="poll-{{.ID}}"><input id="poll-{{.ID}}" type="checkbox" name="confirm" value="1" required> Запросить ленту для всех её включённых подписок</label>
             <button class="btn primary" type="submit">{{template "icon" "refresh-cw"}}Проверить сейчас</button>
           </form>
         {{end}}
-        <form class="feed-fields" action="/feeds/{{.FeedID}}/interval" method="post" aria-label="Интервал ленты №{{.FeedID}}">
+        <form class="feed-fields" action="/sources/feeds/{{.FeedID}}/interval" method="post" aria-label="Интервал ленты №{{.FeedID}}">
           {{template "source-context" $}}<input type="hidden" name="revision" value="{{.Revision}}">
           <label class="field" for="minutes-{{.ID}}">Интервал, мин <input id="minutes-{{.ID}}" type="number" name="interval_minutes" min="5" max="1440" value="{{.IntervalMinutes}}" required></label>
           <button type="submit" class="btn outline">{{template "icon" "clock"}}Изменить общий интервал</button>
@@ -184,6 +184,6 @@
 </article>
 {{else}}{{template "subscription-empty" $}}{{end}}
 {{if .Rules}}</div>{{end}}
-{{if ne .State "retired"}}<p class="hint feed-note">После простоя возможны пропуски. Для регулярной проверки нужен отдельный запуск <code>afterlink feeds poll</code>.</p>{{end}}
+{{if ne .State "retired"}}<p class="hint feed-note">После простоя возможны пропуски. {{if $.Installed}}Включённые подписки проверяет отдельный обработчик.{{else if $.Direct}}На этом стенде автоматического опроса нет.{{else}}Для регулярной проверки нужен отдельный запуск <code>afterlink feeds poll</code>.{{end}}</p>{{end}}
 </div>
 {{end}}{{end}}{{end}}

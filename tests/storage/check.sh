@@ -5,21 +5,21 @@ umask 077
 cd "$(dirname "$0")/../.."
 : "${1:?Используйте make docker-storage-check}"
 state="$HOME/.config/afterlink/stand-04"
-[[ -f "$state/client.env" ]] || { echo 'Сначала выполните make docker-storage-init' >&2; exit 1; }
+[[ -f $state/client.env && -s $state/volumes-v12 ]] || { echo 'Нужна новая пустая пара для схемы 12' >&2; exit 1; }
 # shellcheck disable=SC1091
 source "$state/client.env"
-[[ $PGHOST:$PGPORT/$PGDATABASE == 127.0.0.1:15432/afterlink_test && $AWS_ENDPOINT_URL_S3 == http://127.0.0.1:19000 && $S3_BUCKET == afterlink-test ]]
+[[ $PGHOST:$PGPORT/$PGDATABASE == 127.0.0.1:15432/afterlink_test && $AWS_ENDPOINT_URL_S3 == http://127.0.0.1:19000 && $S3_BUCKET == afterlink-test ]] || exit 1
 "$@" config --quiet pg s3
 for service in pg s3; do
   container=$("$@" ps --status running -q "$service")
-  [[ -n $container && $(docker inspect -f '{{index .Config.Labels "afterlink.stand"}}' "$container") == 04 ]] || {
-    echo "Не запущен сервис Compose: $service" >&2
+  [[ -n $container && $(docker inspect -f '{{index .Config.Labels "afterlink.stand"}}:{{range .Mounts}}{{.Name}}{{end}}' "$container") == "04:afterlink-04-v12-$service" ]] || {
+    echo "Не подтверждены служба и том схемы 12: $service" >&2
     exit 1
   }
 done
 
-[[ $("$@" port pg 5432) == "$PGHOST:$PGPORT" ]]
-[[ $("$@" port s3 9000) == 127.0.0.1:19000 ]]
+[[ $("$@" port pg 5432) == "$PGHOST:$PGPORT" ]] || exit 1
+[[ $("$@" port s3 9000) == 127.0.0.1:19000 ]] || exit 1
 unset PGSERVICE PGSERVICEFILE PGOPTIONS
 export PGHOST PGHOSTADDR=127.0.0.1 PGPORT PGDATABASE PGUSER PGPASSWORD PGCONNECT_TIMEOUT=5
 pg_result=$(psql -X -qAt -v ON_ERROR_STOP=1 <<'SQL'

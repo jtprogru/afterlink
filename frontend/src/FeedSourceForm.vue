@@ -10,6 +10,7 @@ defineProps<{ rule?: SourceRule; attach?: boolean }>()
   <form method="post" :action="rule ? `/sources/${rule.ID}/${attach ? 'subscriptions' : 'edit'}` : '/sources'"
     class="feed-fields">
     <input v-if="rule" type="hidden" name="revision" :value="rule.Revision" />
+    <input v-else type="hidden" name="kind" value="section" />
     <template v-if="!attach">
       <label class="field">Название<input name="name" :value="rule?.Name" maxlength="512" required /></label>
       <label class="field">Домашний адрес<input name="home_url" type="url" :value="rule?.HomeURL" maxlength="8192" required /></label>

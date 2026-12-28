@@ -1,27 +1,33 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { href, useView } from './ui'
+import { caps, href, useView } from './ui'
 import { currentStates, type FeedListData } from './feeds'
 
 const props = defineProps<{ data: FeedListData; direct?: boolean }>()
 const view = useView(props.direct ? 'direct_feeds' : 'sources')
 const searchLabel = props.direct ? 'Название подписки' : 'Вопрос'
 const archive = computed(() => props.data.State === 'retired')
-const currentURL = computed(() => href({ size: props.data.Paging.Size }, '/sources'))
+const kind = computed(() => caps.directFeeds && caps.sources ? (props.direct ? 'direct' : 'section') : null)
+const currentURL = computed(() => href({ kind: kind.value, size: props.data.Paging.Size }, '/sources'))
 const archiveURL = computed(() => href({ state: 'retired' }, currentURL.value))
 </script>
 
 <template>
+  <nav v-if="kind" class="tabs" aria-label="Виды подписок">
+    <a href="/sources?kind=direct" :aria-current="direct ? 'page' : undefined"><Icon name="rss" />Прямые подписки</a>
+    <a href="/sources?kind=section" :aria-current="!direct ? 'page' : undefined"><Icon name="globe" />Источники</a>
+  </nav>
   <nav class="tabs" aria-label="Списки подписок">
     <a :href="currentURL" :aria-current="!archive ? 'page' : undefined"><Icon :name="direct ? 'rss' : 'globe'" />{{ direct ? 'Текущие' : 'Все источники' }}</a>
     <a :href="archiveURL" :aria-current="archive ? 'page' : undefined"><Icon name="archive" />Архив <span>{{ data.Archived }}</span></a>
   </nav>
-  <p v-if="archive && direct" class="lead">Эти ленты больше не проверяются. История находок сохранена. Для восстановления нужен прежний адрес ленты.</p>
+  <p v-if="archive && direct" class="lead">Эти подписки больше не пополняют «Найдено». История находок сохранена. Для восстановления нужен прежний адрес ленты.</p>
   <p v-else-if="archive" class="lead">Здесь только отсоединённые подписки. Чтобы вернуть подписку, нажмите «Подключить ленту» и введите прежний адрес.</p>
   <p v-else-if="!direct" class="lead">Подписки на разделы сайта. Первый выпуск задаёт границу отбора.</p>
   <div class="listing feed-list">
     <search class="tools row">
       <form class="row grow" action="/sources" method="get" :aria-label="archive ? 'Поиск в архиве' : direct ? 'Отбор подписок' : 'Отбор источников'">
+        <input v-if="kind" type="hidden" name="kind" :value="kind" />
         <div class="local grow">
           <Icon name="search" />
           <input type="search" name="q" :aria-label="searchLabel" :placeholder="searchLabel" maxlength="512" :value="data.Query" />

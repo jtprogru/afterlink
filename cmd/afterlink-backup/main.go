@@ -21,7 +21,7 @@ const usage = `afterlink-backup create|restore --dir /путь/к/комплек
 afterlink-backup verify --dir /путь/к/комплекту
 afterlink-backup verify-legacy --dir /путь/к/комплекту
 afterlink-backup upgrade --dir /путь/к/комплекту --offline
-verify и restore требуют схему 11. verify-legacy проверяет копию схемы 10, upgrade переносит её в схему 11.
+verify и restore требуют схему 12. verify-legacy проверяет копию схемы 10 или 11, upgrade переносит её в схему 12.
 --offline подтверждает, что все процессы записи остановлены. Восстанавливайте только собственный доверенный комплект в новую пустую пару.`
 
 func main() {

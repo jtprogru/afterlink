@@ -122,10 +122,15 @@ for fault in assets upstream html version; do
   refuse_worker "$reason"
 done
 # Проверяем обход при перезапуске без сети: невалидный URL отклоняется до GET.
-"${sql[@]}" -c "INSERT INTO public.feeds(host,url_digest,url,state,enabled_at,next_poll_at)
-  VALUES ('invalid.example',repeat('a',64),'invalid-a','priming',1,1),
-         ('invalid.example',repeat('b',64),'invalid-b','paused',NULL,0),
-         ('invalid.example',repeat('c',64),'invalid-c','priming',1,9223372036854775807)"
+"${sql[@]}" -c "WITH added AS (
+  INSERT INTO public.feeds(host,url_digest,url,next_poll_at)
+  VALUES ('invalid.example',repeat('a',64),'invalid-a',1),
+         ('invalid.example',repeat('b',64),'invalid-b',0),
+         ('invalid.example',repeat('c',64),'invalid-c',9223372036854775807)
+  RETURNING feed_id,url)
+  INSERT INTO public.subscriptions(feed_id,state,enabled_at)
+  SELECT feed_id,CASE WHEN url='invalid-b' THEN 'paused' ELSE 'priming' END,
+         CASE WHEN url!='invalid-b' THEN 1 END FROM added"
 make docker-app-up
 [[ $("${app[@]}" wget -qO- "$url/api/ui/v1${card#"$url"}/read") == *'свежесть данных'* ]]
 for _ in {1..20}; do

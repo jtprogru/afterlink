@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/feeds"
@@ -26,7 +27,7 @@ func (l *Library) FeedGate(f store.FeedLease) httpclient.Gate {
 }
 
 func (g feedGate) Reserve(ctx context.Context, groups []string, clock func() int64, spacing int64) (int64, error) {
-	if len(groups) != 1 || clock == nil || spacing <= 0 {
+	if clock == nil || spacing <= 0 {
 		return 0, store.ErrInvalid
 	}
 	f := g.feed
@@ -34,7 +35,7 @@ func (g feedGate) Reserve(ctx context.Context, groups []string, clock func() int
 	if err != nil || u.String() != f.URL || u.Host != f.Host || feeds.Digest(f.URL) != f.URLDigest {
 		return 0, httpclient.ErrUnsafe
 	}
-	if groups[0] != feeds.Group(f.Host) {
+	if !slices.Equal(groups, feeds.PollGroups(f.Host, f.Scopes)) {
 		return 0, store.ErrLease
 	}
 	var blocked int64
@@ -45,10 +46,10 @@ func (g feedGate) Reserve(ctx context.Context, groups []string, clock func() int
 			return store.ErrInvalid
 		}
 		var until int64
-		err := tx.QueryRow(ctx, `SELECT coalesce((SELECT until FROM public.http_limits WHERE key=$5),0)
+		err := tx.QueryRow(ctx, `SELECT coalesce((SELECT max(until) FROM public.http_limits WHERE key=ANY($5::text[])),0)
 			FROM public.feeds WHERE `+feedOwner+` AND host=$6 AND url_digest=$7 AND url=$8
 			AND attempts=$9 AND lease_until=$10 AND interval_minutes*60000=$11 AND (retry_at IS NULL OR retry_at<=$4)`,
-			f.ID, f.Revision, f.Token, now, groups[0], f.Host, f.URLDigest, f.URL, f.Attempts, f.Until, f.Interval).Scan(&until)
+			f.ID, f.Revision, f.Token, now, groups, f.Host, f.URLDigest, f.URL, f.Attempts, f.Until, f.Interval).Scan(&until)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return store.ErrLease
 		}
@@ -59,6 +60,9 @@ func (g feedGate) Reserve(ctx context.Context, groups []string, clock func() int
 			blocked = until
 			return nil
 		}
+		if err := checkParticipants(ctx, tx, f); err != nil {
+			return err
+		}
 		// При отмене GET ответ может не дойти до FailFeed.
 		retry := f.Until
 		if f.FinalAttempt {
@@ -67,26 +71,26 @@ func (g feedGate) Reserve(ctx context.Context, groups []string, clock func() int
 		if err := updateFeed(ctx, tx, f, now, `attempts=attempts+1,last_attempt_at=$4,retry_at=$5`, retry); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, saveSpacing, groups[0], next)
+		_, err = tx.Exec(ctx, `INSERT INTO public.http_limits(key,until,reason)
+			SELECT key,$2,'spacing' FROM unnest($1::text[]) key
+			ON CONFLICT(key) DO UPDATE SET until=excluded.until,reason=excluded.reason`, groups, next)
 		return err
 	})
 	return blocked, err
 }
 
 func (g feedGate) Extend(ctx context.Context, groups []string, until int64) error {
-	if len(groups) != 1 {
-		return store.ErrInvalid
-	}
 	f := g.feed
-	if groups[0] != feeds.Group(f.Host) {
+	if !slices.Equal(groups, feeds.PollGroups(f.Host, f.Scopes)) {
 		return store.ErrLease
 	}
 	// 429 относится к группе даже после отписки или смены владельца.
 	return g.library.write(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO public.http_limits AS h (key,until,reason)
-			SELECT $1::text,$2::bigint,'rate_limit' FROM public.feeds WHERE feed_id=$3 AND host=$4 AND url_digest=$5`+keepLongerLimit,
-			groups[0], until, f.ID, f.Host, f.URLDigest)
-		if err == nil && tag.RowsAffected() != 1 {
+			SELECT key,$2::bigint,'rate_limit' FROM public.feeds CROSS JOIN unnest($1::text[]) key
+			WHERE feed_id=$3 AND host=$4 AND url_digest=$5`+keepLongerLimit,
+			groups, until, f.ID, f.Host, f.URLDigest)
+		if err == nil && tag.RowsAffected() != int64(len(groups)) {
 			return store.ErrLease
 		}
 		return err

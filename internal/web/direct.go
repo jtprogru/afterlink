@@ -1,4 +1,4 @@
-//go:build pgapp || slice
+//go:build pgapp || slice || e2e
 
 package web
 
@@ -16,24 +16,25 @@ type DirectLibrary interface {
 	DirectFeeds
 }
 
-type appStore interface {
+// AppStore объединяет операции хранилища для приложения с обработкой статей.
+type AppStore interface {
 	DirectLibrary
 	processingStore
 	cardActions
 }
 
 // NewDirect обслуживает одноразовый стенд с настоящими запросами к издателям.
-func NewDirect(library appStore, client *httpclient.Client, host string, workerEnabled bool) (http.Handler, error) {
+func NewDirect(library AppStore, client *httpclient.Client, host string, workerEnabled bool) (http.Handler, error) {
 	return newDirectApp(library, client, host, workerEnabled, false)
 }
 
 // NewInstalled обслуживает постоянную установку Docker Compose.
-func NewInstalled(library appStore, client *httpclient.Client, host string, workerEnabled bool) (http.Handler, error) {
+func NewInstalled(library AppStore, client *httpclient.Client, host string, workerEnabled bool) (http.Handler, error) {
 	return newDirectApp(library, client, host, workerEnabled, true)
 }
 
 // Доступ к закреплённой сессии сериализует вызывающий код.
-func newDirectApp(library appStore, client *httpclient.Client, host string, workerEnabled, installed bool) (http.Handler, error) {
+func newDirectApp(library AppStore, client *httpclient.Client, host string, workerEnabled, installed bool) (http.Handler, error) {
 	if client == nil || client.Transport != nil {
 		return nil, store.ErrInvalid
 	}
@@ -52,6 +53,7 @@ func newDirect(library DirectLibrary, client *httpclient.Client, host string) (*
 		return nil, err
 	}
 	s.direct, s.intake, s.client = library, library, client
+	s.sections, _ = library.(sectionStore)
 	if client.Now != nil {
 		s.now = client.Now
 	}

@@ -31,8 +31,12 @@ func run(ctx context.Context) error {
 	err = conn.QueryRow(ctx, `SELECT NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
 		AND current_setting('transaction_read_only')='on'
 		AND NOT has_schema_privilege('public','CREATE')
-		AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.feeds'::regclass AND attnum>0
-			AND NOT attisdropped AND attname NOT IN ('feed_id','name','host')
+		AND NOT has_any_column_privilege('public.feeds','SELECT')
+		AND NOT has_any_column_privilege('public.direct_feeds','SELECT')
+		AND NOT has_any_column_privilege('public.subscriptions','SELECT')
+		AND NOT has_any_column_privilege('public.sources','SELECT')
+		AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.subscription_labels'::regclass AND attnum>0
+			AND NOT attisdropped AND attname NOT IN ('subscription_id','feed_id','name','host')
 			AND has_column_privilege(attrelid,attnum,'SELECT'))
 		AND NOT has_column_privilege('public.jobs','token','SELECT')
 		AND NOT has_column_privilege('public.outbox','token','SELECT')

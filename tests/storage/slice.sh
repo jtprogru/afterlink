@@ -137,7 +137,7 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC, afterlink_reader;
 GRANT USAGE ON SCHEMA public TO afterlink_reader;
 GRANT SELECT ON public.library_meta, public.articles, public.snapshots, public.checked_snapshots, public.artifacts, public.images,
   public.metadata_overrides, public.search_documents, public.search_parts TO afterlink_reader;
-GRANT SELECT (feed_id, name, host) ON public.feeds TO afterlink_reader;
+GRANT SELECT (subscription_id, feed_id, name, host) ON public.subscription_labels TO afterlink_reader;
 GRANT SELECT (discovery_id, identity, url, title, author, published_at, first_seen_at, last_seen_at, decision, article_id, reaction, origin_removed)
   ON public.discoveries TO afterlink_reader;
 GRANT SELECT ON public.discovery_origins TO afterlink_reader;
@@ -318,6 +318,9 @@ if [[ ${1-} == --preview || ${1-} == --web || ${1-} == --feeds || ${1-} == --fee
   trap 'exit 129' HUP
 fi
 start_services
+if [[ $# == 0 || ${1-} == --backup ]]; then
+  run_checked TestSectionSchema -race
+fi
 if [[ $# == 1 ]]; then
   umask 077
   work=$(mktemp -d)
@@ -350,6 +353,9 @@ if [[ $# == 1 && $1 != --failures ]]; then
     fi
     exit 0
   fi
+  if [[ $1 == --backup || $1 == --feed-poll ]]; then
+    CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags "-X main.version=${AFTERLINK_BUILD:-slice}" -o "$work/backup" ./cmd/afterlink-backup
+  fi
   if [[ $1 == --migrate || $1 == --compare || $1 == --backup ]]; then
     test_package=./internal/migrate
     export AFTERLINK_MIGRATOR="$work/afterlink-migrate" AFTERLINK_RETRY_COPY="$work/retry-copy"
@@ -359,7 +365,6 @@ if [[ $# == 1 && $1 != --failures ]]; then
       test_package=./internal/backup run_checked TestUpgradeSchema -race
       scenarios=(TestMigrationRehearsal)
       export AFTERLINK_BACKUP_FIXTURE=1
-      CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags "-X main.version=$AFTERLINK_BUILD" -o "$work/backup" ./cmd/afterlink-backup
     else
       unset AFTERLINK_BACKUP_FIXTURE
       if [[ $1 == --compare ]]; then
@@ -418,6 +423,29 @@ if [[ $# == 1 && $1 != --failures ]]; then
       "${backup[@]}" restore --dir "$work/repaired" --offline
       run_checked TestBackupLargeSearch -timeout=2m
       "${backup[@]}" verify --dir "$work/good"
+      # Сравниваем DDL без необязательных оценок, как в обоих старых дампах.
+      schema_only() {
+        docker exec "$pg" pg_dump -U afterlink -d afterlink_slice --schema-only --no-owner --no-privileges |
+          grep -Ev '^\\(un)?restrict '
+      }
+      docker exec "$pg" psql -X -v ON_ERROR_STOP=1 -U afterlink -d afterlink_slice -c 'ALTER TABLE public.discoveries DROP COLUMN reaction'
+      schema_only >"$work/schema-12.sql"
+      for version in 10 11; do
+        remove_services
+        start_services
+        legacy="$work/legacy-$version"
+        AFTERLINK_LEGACY_DUMP="$legacy" AFTERLINK_LEGACY_SCHEMA=$version test_package=./internal/backup run_checked TestLegacyDump
+        "${backup[@]}" verify-legacy --dir "$legacy"
+        remove_services
+        start_services
+        reject restore --dir "$legacy" --offline
+        "${backup[@]}" upgrade --dir "$legacy" --offline
+        "${backup[@]}" create --dir "$work/upgraded-$version" --offline
+        cmp "$legacy/feeds.json" "$work/upgraded-$version/feeds.json"
+        schema_only >"$work/schema-upgraded.sql"
+        diff -u "$work/schema-12.sql" "$work/schema-upgraded.sql"
+        "${backup[@]}" verify-legacy --dir "$legacy"
+      done
     fi
     exit 0
   fi
@@ -446,6 +474,17 @@ if [[ $# == 1 && $1 != --failures ]]; then
     exit 0
   fi
   if [[ $1 == --feed-poll ]]; then
+    run_checked TestSectionControls -race
+    remove_services
+    start_services
+    run_checked TestSectionPoll -race
+    "$work/backup" create --dir "$work/sections" --offline
+    remove_services
+    start_services
+    "$work/backup" restore --dir "$work/sections" --offline
+    run_checked TestSectionRestore -race
+    remove_services
+    start_services
     run_checked TestFeedDeletion -race
     remove_services
     start_services

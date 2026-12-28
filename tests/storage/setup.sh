@@ -12,23 +12,40 @@ case $(docker info --format '{{.OSType}}/{{.Architecture}}') in
   *) echo 'Стенд рассчитан на linux/arm64' >&2; exit 1 ;;
 esac
 network=afterlink-04
-prefix=afterlink-04-pg19
+prefix=afterlink-04-v12
 binding=fresh
-if [[ $1 == --upgrade || $1 == --pg19 ]]; then
-  if [[ $1 == --upgrade ]]; then
-    previous=$state-v10 schema=10 action=upgrade
-  else
-    previous=$state-pg18 schema=11 action=restore
-  fi
+check_volumes() {
+  local expected=$1 service container
   shift
+  for service in pg s3; do
+    container=$("$@" ps -q "$service")
+    [[ -n $container && $(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$container") == "$expected-$service" ]] || {
+      echo "Не подтверждён том $expected-$service. Запись отменена." >&2; exit 1;
+    }
+  done
+}
+if [[ $1 == --upgrade ]]; then
+  shift
+  previous=$state-pre-v12
   [[ ${OFFLINE:-} == 1 && -z ${AFTERLINK_CONFIG_DIR:-} && -d $state && ! -L $state &&
-     ! -e $previous && ! -L $previous && ! -e $state/volumes-pg19 ]] || {
+     ! -e $previous && ! -L $previous && ! -e $state/volumes-v12 && ! -L $state/volumes-v12 ]] || {
     echo "Нужны исходные настройки, свободный $previous и OFFLINE=1." >&2; exit 1;
   }
+  schema=$(jq -er .Schema "${BACKUP_DIR:?}/manifest.json")
+  [[ $schema == 10 || $schema == 11 ]] || exit 1
+  major=18 source_prefix=$network
+  if [[ -s $state/volumes-pg19 ]]; then
+    [[ $schema == 11 && ! -e $state/volumes-v11 ]] || exit 1
+    major=19 source_prefix=$network-pg19
+  elif [[ -s $state/volumes-v11 ]]; then
+    [[ $schema == 11 ]] || exit 1
+    source_prefix=$network-v11
+  fi
+  check_volumes "$source_prefix" "$@"
   active=$("$@" --profile ui --profile worker ps -q afterlink worker ui)
   [[ -z $active ]] || { echo 'Сначала остановите клиентов, включая UI.' >&2; exit 1; }
   id=$("$@" exec -T pg psql -XqAt -U afterlink -d afterlink_test -v ON_ERROR_STOP=1 -c "SELECT instance_id FROM public.library_meta
-    WHERE singleton AND ready AND schema_version=$schema AND current_setting('server_version_num')::int/10000=18
+    WHERE singleton AND ready AND schema_version=$schema AND current_setting('server_version_num')::int/10000=$major
       AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
       AND pid<>pg_backend_pid() AND backend_type='client backend')")
   [[ $id =~ ^[0-9a-f]{32}$ && $id == "$(jq -er .Library "${BACKUP_DIR:?}/manifest.json")" ]] || {
@@ -36,8 +53,10 @@ if [[ $1 == --upgrade || $1 == --pg19 ]]; then
   }
   manifest=$(shasum -a 256 < "$BACKUP_DIR/manifest.json")
   manifest=${manifest%% *}
-  [[ $manifest =~ ^[0-9a-f]{64}$ && $manifest == "$(<"$BACKUP_DIR/manifest.sha256")" ]]
-  binding="$action $manifest"
+  [[ $manifest =~ ^[0-9a-f]{64}$ && $manifest == "$(<"$BACKUP_DIR/manifest.sha256")" ]] || {
+    echo 'Не совпала контрольная сумма манифеста.' >&2; exit 1;
+  }
+  binding="upgrade $manifest"
   docker network inspect "$network" >/dev/null
 elif docker network inspect "$network" >/dev/null 2>&1 || [[ -e $state ]]; then
   echo 'Сеть или каталог стенда уже существует. Проверьте состояние перед повторной установкой.' >&2
@@ -84,14 +103,9 @@ EOF
 for service in pg s3; do
   docker volume create --label afterlink.stand=04 "$prefix-$service" >/dev/null
 done
-printf '%s\n' "$binding" >"$state/volumes-pg19"
+printf '%s\n' "$binding" >"$state/volumes-v12"
 make docker-storage-up
-for service in pg s3; do
-  container=$("$@" ps -q "$service")
-  [[ $(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$container") == "$prefix-$service" ]] || {
-    echo 'Не подтверждены новые тома. Запись отменена.' >&2; exit 1;
-  }
-done
+check_volumes "$prefix" "$@"
 
 "$@" exec -T pg psql -X -U postgres -v ON_ERROR_STOP=1 <<SQL
 CREATE ROLE afterlink LOGIN PASSWORD '$PGPASSWORD';

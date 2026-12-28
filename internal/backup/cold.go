@@ -126,25 +126,25 @@ func Capture(ctx context.Context, dir, build string, cfg *pgx.ConnConfig, b post
 type Timing struct{ Archive, Index time.Duration }
 
 func Restore(ctx context.Context, dir string, cfg *pgx.ConnConfig, b postgres.Objects) (Manifest, Timing, error) {
-	return restore(ctx, dir, cfg, b, postgres.SchemaVersion)
+	return restore(ctx, dir, cfg, b, currentSchema)
 }
 
 // Upgrade возвращает манифест исходной копии. Меняется только новая пара.
 func Upgrade(ctx context.Context, dir string, cfg *pgx.ConnConfig, b postgres.Objects) (Manifest, Timing, error) {
-	if postgres.SchemaVersion != 11 {
+	if postgres.SchemaVersion != 12 {
 		return Manifest{}, Timing{}, errRestore
 	}
 	return restore(ctx, dir, cfg, b, legacySchema)
 }
 
-func restore(ctx context.Context, dir string, cfg *pgx.ConnConfig, b postgres.Objects, schema int) (Manifest, Timing, error) {
+func restore(ctx context.Context, dir string, cfg *pgx.ConnConfig, b postgres.Objects, acceptSchema func(int) bool) (Manifest, Timing, error) {
 	start := time.Now()
 	f, err := Open(dir)
 	if err != nil {
 		return Manifest{}, Timing{}, errInvalid
 	}
 	defer func() { _ = f.Close() }()
-	m, err := f.verify(ctx, schema)
+	m, err := f.verify(ctx, acceptSchema)
 	if err != nil {
 		return Manifest{}, Timing{}, errInvalid
 	}
@@ -180,8 +180,8 @@ func (f *Files) restore(ctx context.Context, m Manifest, cfg *pgx.ConnConfig, b 
 	if err := cmd.Run(); err != nil {
 		return timing, errRestore
 	}
-	if m.Schema == legacySchema {
-		err = pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error { return upgradeSchema(ctx, tx, m.Library) })
+	if m.Schema != postgres.SchemaVersion {
+		err = pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error { return upgradeSchema(ctx, tx, m) })
 		if err != nil {
 			return timing, errRestore
 		}
@@ -215,15 +215,26 @@ func (f *Files) restore(ctx context.Context, m Manifest, cfg *pgx.ConnConfig, b 
 }
 
 // Сверяем версию и установку в самом дампе до первого PUT в RustFS.
-func upgradeSchema(ctx context.Context, tx pgx.Tx, id string) error {
-	tag, err := tx.Exec(ctx, `UPDATE public.library_meta SET schema_version=$1
-		WHERE singleton AND ready AND instance_id=$2 AND schema_version=$3`, postgres.SchemaVersion, id, legacySchema)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
+func upgradeSchema(ctx context.Context, tx pgx.Tx, m Manifest) error {
+	if !legacySchema(m.Schema) {
 		return postgres.ErrBinding
 	}
-	_, err = tx.Exec(ctx, postgres.FeedOriginsSchema)
-	return err
+	step := func(from int, ddl string) error {
+		tag, err := tx.Exec(ctx, `UPDATE public.library_meta SET schema_version=$1
+			WHERE singleton AND ready AND instance_id=$2 AND schema_version=$3`, from+1, m.Library, from)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return postgres.ErrBinding
+		}
+		_, err = tx.Exec(ctx, ddl)
+		return err
+	}
+	if m.Schema == 10 {
+		if err := step(10, postgres.FeedOriginsSchema); err != nil {
+			return err
+		}
+	}
+	return step(11, postgres.SectionSchema)
 }

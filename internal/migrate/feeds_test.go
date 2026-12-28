@@ -57,12 +57,16 @@ func TestReadFeeds(t *testing.T) {
 		t.Fatal("неверная сводка переноса")
 	}
 	const raw = "https://delivery.example/list?token=private-value"
-	if !reflect.DeepEqual(p.feeds[0][:6], []any{int64(7), "", "delivery.example", feeds.Digest(raw), raw, "paused"}) ||
-		!reflect.DeepEqual(p.feeds[1][:6], []any{int64(9), "Новости", "delivery.example", feeds.Digest("https://delivery.example/old-private-id"), nil, "retired"}) {
-		t.Fatal("подписки перенесены неверно")
+	if !reflect.DeepEqual(p.feeds[0][:4], []any{int64(7), "delivery.example", feeds.Digest(raw), raw}) ||
+		!reflect.DeepEqual(p.feeds[1][:4], []any{int64(9), "delivery.example", feeds.Digest("https://delivery.example/old-private-id"), nil}) {
+		t.Fatal("адреса лент перенесены неверно")
 	}
-	if !reflect.DeepEqual(p.feeds[0][20:], []any{(*int64)(nil), (*int64)(nil)}) {
-		t.Fatal("разные начальные границы перенесены как общая")
+	enabled, baseline := int64(1), int64(2)
+	if !reflect.DeepEqual(p.subscriptions, [][]any{
+		{int64(7), int64(7), nil, "", "paused", int64(8), (*int64)(nil), (*int64)(nil)},
+		{int64(9), int64(9), nil, "Новости", "retired", int64(2), &enabled, &baseline},
+	}) {
+		t.Fatal("неверные прямые подписки или начальные границы")
 	}
 	digest := feeds.Digest("article:habr.com:42")
 	if !reflect.DeepEqual(p.seen, [][]any{{int64(7), digest}, {int64(9), digest}}) || !reflect.DeepEqual(p.keys, [][]any{
@@ -70,7 +74,7 @@ func TestReadFeeds(t *testing.T) {
 	}) {
 		t.Fatal("потеря или повторное хеширование ключей")
 	}
-	if !reflect.DeepEqual(p.links, [][]any{{int64(12), int64(7), int64(10), int64(40)}}) {
+	if !reflect.DeepEqual(p.links, [][]any{{int64(12), int64(7), int64(7), int64(10), int64(40)}}) {
 		t.Fatal("не свернуты даты либо добавлена связь начальной границы")
 	}
 }
@@ -189,7 +193,7 @@ func TestReadGenericDiscoveries(t *testing.T) {
 	for i, identity := range []string{"url:" + genericPost, store.ArticleIdentity(a)} {
 		id, digest := int64(i+1), feeds.Digest(identity)
 		if !reflect.DeepEqual(p.finds[i][:3], []any{id, identity, digest}) ||
-			!reflect.DeepEqual(p.links[2*i:2*i+2], [][]any{{id, int64(1), int64(10), int64(20)}, {id, int64(2), int64(30), int64(40)}}) {
+			!reflect.DeepEqual(p.links[2*i:2*i+2], [][]any{{id, int64(1), int64(1), int64(10), int64(20)}, {id, int64(2), int64(2), int64(30), int64(40)}}) {
 			t.Fatal("изменён ключ или даты происхождений", id)
 		}
 	}

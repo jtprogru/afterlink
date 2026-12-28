@@ -266,6 +266,11 @@ func checkGenericDiscoveries(t *testing.T, l *postgres.Library) {
 		t.Fatal("старая находка недоступна для сохранения")
 	}
 	conn, _ := targetPair(t)
+	var ok bool
+	rehearsalCheck(t, conn.QueryRow(ctx, `SELECT last_value=2 AND is_called FROM public.subscriptions_subscription_id_seq`).Scan(&ok))
+	if !ok {
+		t.Fatal("не выровнен генератор ID подписок")
+	}
 	var key string
 	rehearsalCheck(t, conn.QueryRow(ctx, `SELECT identity FROM public.discoveries WHERE discovery_id=1`).Scan(&key))
 	if key != "url:"+genericPost {
@@ -296,8 +301,8 @@ func checkGenericDiscoveries(t *testing.T, l *postgres.Library) {
 			}
 		}
 	}
-	var ok bool
 	rehearsalCheck(t, conn.QueryRow(ctx, `SELECT (SELECT count(*)=4 FROM public.feed_keys) AND (SELECT count(*)=4 FROM public.feed_seen)
+		AND (SELECT count(*)=4 FROM public.subscription_seen WHERE subscription_id=feed_id)
 		AND (SELECT count(*)=2 FROM public.articles WHERE adapter='notes.example')
 		AND NOT EXISTS(SELECT FROM public.jobs j JOIN public.articles a ON a.id=j.article_id WHERE a.adapter='notes.example')`).Scan(&ok))
 	if !ok {
@@ -365,7 +370,10 @@ func testChangedRows(t *testing.T, dir string) {
 		`UPDATE public.schedules SET cursor=cursor+1`,
 		`UPDATE public.timer_runs SET run_at=run_at+1`,
 		`INSERT INTO public.http_limits VALUES ('extra',123,'spacing')`,
-		`UPDATE public.feeds SET name='Другая лента'`,
+		`INSERT INTO public.sources(source_id,name,home_url,host,path_prefix) VALUES(1,'Сайт','https://example.org/','example.org','/')`,
+		`UPDATE public.subscriptions SET name='Другая лента'`,
+		`UPDATE public.subscriptions SET revision=revision+1`,
+		`DELETE FROM public.subscription_seen`,
 		`UPDATE public.feeds SET next_poll_at=next_poll_at+1`,
 		`UPDATE public.feed_seen SET first_seen_at=1`,
 		`DELETE FROM public.feed_keys`,
@@ -399,7 +407,8 @@ func (b *changedFeedTarget) PutIfAbsent(ctx context.Context, key string, data []
 		return err
 	}
 	if !b.changed && strings.HasPrefix(key, "objects/") {
-		tag, err := b.conn.Exec(ctx, `UPDATE public.feeds SET feed_id=8 WHERE feed_id=7`)
+		tag, err := b.conn.Exec(ctx, `WITH moved AS (UPDATE public.feeds SET feed_id=8 WHERE feed_id=7 RETURNING feed_id)
+			UPDATE public.subscriptions SET feed_id=moved.feed_id,subscription_id=moved.feed_id FROM moved WHERE subscriptions.feed_id=7`)
 		b.changed = tag.RowsAffected() == 1
 		return err
 	}

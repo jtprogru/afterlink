@@ -6,7 +6,7 @@ export async function check(page) {
   const archive = '/sources?state=retired&q=rss&size=10&page=2'
   const ID = '9007199254740993'
   const path = `/feeds/${ID}/delete`
-  const feed = { ID, Name: 'rss' + 'Название'.repeat(60), Host: 'rss.example', State: 'retired', URLMask: false, IntervalMinutes: 30 }
+  const feed = { ID, SubscriptionID: '42', Name: 'rss' + 'Название'.repeat(60), Host: 'rss.example', State: 'retired', URLMask: false, IntervalMinutes: 30 }
   const preview = { ID, Name: feed.Name, Host: feed.Host, Observations: 27, Total: 5, Removed: 1, Shared: 1,
     KeptArticle: 1, KeptSkipped: 1, KeptReaction: 1 }
   const capabilities = { directFeeds: true, deleteArticle: true, deleteFeed: false }

@@ -32,8 +32,10 @@ func feedDeletionMode(ctx context.Context, tx pgx.Tx) (bool, error) {
 	err := tx.QueryRow(ctx, `SELECT ready AND NOT pg_is_in_recovery() AND current_setting('default_transaction_read_only')='off'
 		AND has_table_privilege('public.library_meta','UPDATE')
 		AND has_column_privilege('public.discoveries','origin_removed','UPDATE')
+		AND has_table_privilege('public.direct_feeds','SELECT')
 		AND NOT EXISTS (SELECT FROM unnest(ARRAY['public.feeds','public.discovery_origins','public.discoveries',
-			'public.feed_seen','public.feed_keys']::regclass[]) t WHERE NOT has_table_privilege(t,'DELETE') OR NOT has_table_privilege(t,'SELECT')),
+			'public.feed_seen','public.feed_keys','public.subscriptions','public.subscription_seen']::regclass[]) t
+			WHERE NOT has_table_privilege(t,'DELETE') OR NOT has_table_privilege(t,'SELECT')),
 		a.attnum IS NOT NULL, coalesce(a.atttypid='text'::regtype AND c.contype='c' AND c.convalidated AND c.conenforced
 		AND c.conkey=ARRAY[a.attnum] AND pg_get_expr(c.conbin,c.conrelid)=$1,false)
 		FROM public.library_meta LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid='public.discoveries'::regclass
@@ -90,9 +92,10 @@ func (l *Library) DeleteFeed(ctx context.Context, id int64, fingerprint string) 
 
 type feedDeletionPlan struct {
 	store.FeedDeletion
-	all, remove, detach []int64
-	history, retained   []byte
-	reactions           bool
+	all, remove, detach   []int64
+	history, retained     []byte
+	subscriptionID        int64
+	reactions, sharedFeed bool
 }
 
 func (p *feedDeletionPlan) result(ctx context.Context, err error) (store.FeedDeletion, error) {
@@ -112,7 +115,9 @@ func (p *feedDeletionPlan) calculate(ctx context.Context, tx pgx.Tx, installatio
 	}
 	p.ID, p.reactions = id, reactions
 	var retired bool
-	err = tx.QueryRow(ctx, `SELECT `+feedName+`,f.host,f.state='retired' FROM public.feeds f WHERE feed_id=$1`, id).Scan(&p.Name, &p.Host, &retired)
+	err = tx.QueryRow(ctx, `SELECT `+feedName+`,f.host,f.state='retired',f.subscription_id,
+		EXISTS(SELECT FROM public.subscriptions WHERE feed_id=$1 AND source_id IS NOT NULL)
+		FROM public.direct_feeds f WHERE f.feed_id=$1`, id).Scan(&p.Name, &p.Host, &retired, &p.subscriptionID, &p.sharedFeed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.ErrNotFound
 	}
@@ -123,7 +128,7 @@ func (p *feedDeletionPlan) calculate(ctx context.Context, tx pgx.Tx, installatio
 		return store.ErrConflict
 	}
 	h := sha256.New()
-	h.Write(fmt.Appendf(nil, "feed-deletion:q1:v1:%s:%t\n", installation, reactions))
+	h.Write(fmt.Appendf(nil, "feed-deletion:q1:v2:%s:%t:%t\n", installation, reactions, p.sharedFeed))
 	if err := p.discoveries(ctx, tx, h); err != nil {
 		return err
 	}
@@ -138,8 +143,8 @@ func (p *feedDeletionPlan) calculate(ctx context.Context, tx pgx.Tx, installatio
 // До записи берём только ID с реальной связью А. После — тот же набор ID,
 // даже когда у находки больше нет связей. Сверяем все поля, кроме самого флага.
 func (p *feedDeletionPlan) discoveries(ctx context.Context, tx pgx.Tx, fingerprint hash.Hash) error {
-	where := `d.discovery_id IN (SELECT discovery_id FROM public.discovery_origins WHERE feed_id=$1)`
-	args := []any{p.ID}
+	where := `d.discovery_id IN (SELECT discovery_id FROM public.discovery_origins WHERE subscription_id=$1)`
+	args := []any{p.subscriptionID}
 	if fingerprint == nil {
 		where = `d.discovery_id=ANY($2)`
 		args = append(args, p.all)
@@ -150,7 +155,7 @@ func (p *feedDeletionPlan) discoveries(ctx context.Context, tx pgx.Tx, fingerpri
 	}
 	rows, err := tx.Query(ctx, `SELECT d.discovery_id,d.origin_removed,d.decision,d.article_id IS NOT NULL,`+reactionSQL+`,
 		(to_jsonb(d)-'origin_removed')::text,
-		(SELECT jsonb_agg(o ORDER BY o.feed_id)::text FROM public.discovery_origins o WHERE o.discovery_id=d.discovery_id AND o.feed_id<>$1)
+		(SELECT jsonb_agg(o ORDER BY o.subscription_id)::text FROM public.discovery_origins o WHERE o.discovery_id=d.discovery_id AND o.subscription_id<>$1)
 		FROM public.discoveries d WHERE `+where+` ORDER BY d.discovery_id`, args...)
 	if err != nil {
 		return err
@@ -232,12 +237,12 @@ func feedHashRow(h hash.Hash, row []byte) {
 // включая даты связей, все GUID, наблюдения, ревизию и url_digest подписки.
 func (p *feedDeletionPlan) feedRows(ctx context.Context, tx pgx.Tx, deleting bool) error {
 	h := sha256.New()
-	collect := func(table, order string) (int64, error) {
-		sql := `SELECT * FROM public.` + table + ` WHERE feed_id=$1`
-		if deleting {
-			sql = `DELETE FROM public.` + table + ` WHERE feed_id=$1 RETURNING *`
+	collect := func(table, order, where string, remove bool, args ...any) (int64, error) {
+		sql := `SELECT * FROM public.` + table + ` WHERE ` + where
+		if deleting && remove {
+			sql = `DELETE FROM public.` + table + ` WHERE ` + where + ` RETURNING *`
 		}
-		rows, err := tx.Query(ctx, `WITH affected AS (`+sql+`) SELECT to_jsonb(a)::text FROM affected a ORDER BY `+order, p.ID)
+		rows, err := tx.Query(ctx, `WITH affected AS (`+sql+`) SELECT to_jsonb(a)::text FROM affected a ORDER BY `+order, args...)
 		if err != nil {
 			return 0, err
 		}
@@ -247,7 +252,10 @@ func (p *feedDeletionPlan) feedRows(ctx context.Context, tx pgx.Tx, deleting boo
 		}
 		return rows.CommandTag().RowsAffected(), rows.Err()
 	}
-	n, err := collect("discovery_origins", "discovery_id")
+	direct := func(table, order string) (int64, error) {
+		return collect(table, order, `subscription_id=$1`, true, p.subscriptionID)
+	}
+	n, err := direct("discovery_origins", "discovery_id")
 	if err != nil {
 		return err
 	}
@@ -262,13 +270,33 @@ func (p *feedDeletionPlan) feedRows(ctx context.Context, tx pgx.Tx, deleting boo
 			return err
 		}
 	}
-	if _, err := collect("feed_keys", "item_key_digest"); err != nil {
+	if p.Observations, err = direct("subscription_seen", "identity_digest"); err != nil {
 		return err
 	}
-	if p.Observations, err = collect("feed_seen", "identity_digest"); err != nil {
+	n, err = direct("subscriptions", "subscription_id")
+	if err != nil {
 		return err
 	}
-	n, err = collect("feeds", "feed_id")
+	if n != 1 {
+		return store.ErrConflict
+	}
+	// Даже архивный раздел сохраняет общую историю ленты. Сверяем её без удаления.
+	if p.sharedFeed {
+		const others = `feed_id=$1 AND subscription_id<>$2`
+		if _, err := collect("subscriptions", "subscription_id", others, false, p.ID, p.subscriptionID); err != nil {
+			return err
+		}
+		if _, err := collect("subscription_seen", "subscription_id,identity_digest", others, false, p.ID, p.subscriptionID); err != nil {
+			return err
+		}
+	}
+	if _, err := collect("feed_keys", "item_key_digest", `feed_id=$1`, !p.sharedFeed, p.ID); err != nil {
+		return err
+	}
+	if _, err := collect("feed_seen", "identity_digest", `feed_id=$1`, !p.sharedFeed, p.ID); err != nil {
+		return err
+	}
+	n, err = collect("feeds", "feed_id", `feed_id=$1`, !p.sharedFeed, p.ID)
 	if err != nil {
 		return err
 	}

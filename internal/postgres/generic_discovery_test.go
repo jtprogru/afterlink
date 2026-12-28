@@ -54,7 +54,7 @@ func (s *deletionSlice) testGenericPublication() {
 		_, err = feeds.PollOne(ctx, s.Library, c, feed, 0)
 		s.must(err)
 	}
-	page, err := s.Inbox(ctx, store.InboxFilter{SubscriptionID: feed, State: "new", Sort: "seen", Page: 1})
+	page, err := s.Inbox(ctx, store.InboxFilter{SubscriptionID: directSubscriptionID(s.T, s.Library, feed), State: "new", Sort: "seen", Page: 1})
 	s.must(err)
 	if len(page.Items) != 1 || len(page.Items[0].Feeds) != 2 || !page.Items[0].Supported || page.Items[0].ArticleID != "" {
 		t.Fatal("ожидалась одна находка из двух лент", page.Items)
@@ -98,6 +98,22 @@ func (s *deletionSlice) testGenericPublication() {
 	}
 }
 
+const seedLegacyDiscovery = `WITH seen AS (INSERT INTO public.feed_seen VALUES ($1,$2,10,20)),
+	keys AS (INSERT INTO public.feed_keys VALUES ($1,$3,$2)),
+	history AS (INSERT INTO public.subscription_seen
+		SELECT subscription_id,feed_id,$2 FROM public.direct_feeds WHERE feed_id=$1 RETURNING subscription_id,feed_id),
+	d AS (INSERT INTO public.discoveries(identity,identity_digest,url,first_seen_at,last_seen_at,title,decision,reaction)
+		VALUES ('url:'||$4,$2,$4,10,20,$5,'skipped','like') RETURNING discovery_id)
+	INSERT INTO public.discovery_origins(discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at)
+	SELECT discovery_id,subscription_id,feed_id,10,20 FROM d CROSS JOIN history RETURNING discovery_id`
+
+const seedLegacyOrigin = `WITH seen AS (INSERT INTO public.feed_seen(feed_id,identity_digest)
+	SELECT $1,identity_digest FROM public.discoveries WHERE discovery_id=$2 RETURNING feed_id,identity_digest),
+	history AS (INSERT INTO public.subscription_seen
+		SELECT subscription_id,feed_id,identity_digest FROM seen JOIN public.direct_feeds USING(feed_id) RETURNING subscription_id,feed_id)
+	INSERT INTO public.discovery_origins(discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at)
+	SELECT $2,subscription_id,feed_id,12,17 FROM history`
+
 func testGenericHistory(t *testing.T, l *Library, now int64) {
 	t.Helper()
 	ctx := t.Context()
@@ -116,20 +132,14 @@ func testGenericHistory(t *testing.T, l *Library, now int64) {
 	seed := func(item store.FeedCandidate) int64 {
 		t.Helper()
 		var id int64
-		s.must(l.conn.QueryRow(ctx, `WITH seen AS (INSERT INTO feed_seen VALUES ($1,$2,10,20)),
-			keys AS (INSERT INTO feed_keys VALUES ($1,$3,$2)), d AS (
-			INSERT INTO discoveries(identity,identity_digest,url,first_seen_at,last_seen_at,title,decision,reaction)
-			VALUES ('url:'||$4,$2,$4,10,20,'Заголовок','skipped','like') RETURNING discovery_id)
-			INSERT INTO discovery_origins SELECT discovery_id,$1,10,20 FROM d RETURNING discovery_id`,
-			first, old(item), feeds.Digest("link:"+old(item)), item.URL).Scan(&id))
+		s.must(l.conn.QueryRow(ctx, seedLegacyDiscovery, first, old(item), feeds.Digest("link:"+old(item)), item.URL, "Заголовок").Scan(&id))
 		return id
 	}
 	post := candidate("https://notes.example/" + strings.Repeat("q", 4000))
 	slash := candidate(post.URL + "/")
 	id, neighbor := seed(post), seed(slash)
-	s.exec(`INSERT INTO feed_seen(feed_id,identity_digest) VALUES ($1,$2)`, second, old(post))
-	s.exec(`INSERT INTO discovery_origins VALUES ($1,$2,12,17)`, id, second)
-	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: second, State: "skipped", Sort: "seen", Page: 1})
+	s.exec(seedLegacyOrigin, second, id)
+	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: directSubscriptionID(t, l, second), State: "skipped", Sort: "seen", Page: 1})
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != id || !page.Items[0].Supported || len(page.Items[0].Feeds) != 2 {
 		t.Fatal("старая находка до записи", err)
 	}
@@ -146,7 +156,8 @@ func testGenericHistory(t *testing.T, l *Library, now int64) {
 
 	baseline := candidate("https://notes.example/baseline?x=1&x=2")
 	baseline.Key = "guid:unchanged"
-	s.exec(`INSERT INTO feed_seen VALUES ($1,$2,3,7)`, first, old(baseline))
+	s.exec(`WITH seen AS (INSERT INTO feed_seen VALUES ($1,$2,3,7) RETURNING feed_id,identity_digest)
+		INSERT INTO subscription_seen SELECT subscription_id,feed_id,identity_digest FROM seen JOIN public.direct_feeds USING(feed_id)`, first, old(baseline))
 	s.exec(`INSERT INTO feed_keys VALUES ($1,$2,$3)`, first, feeds.Digest(baseline.Key), old(baseline))
 	poll := candidate("https://notes.example/poll")
 	pollID := seed(poll)

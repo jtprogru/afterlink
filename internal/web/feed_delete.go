@@ -78,7 +78,7 @@ func (s *Server) deleteFeed(w http.ResponseWriter, r *http.Request) {
 	archive := cmp.Or(back(r), "/sources?state=retired")
 	u, err := url.Parse(archive)
 	v := r.PostForm
-	if !ok || err != nil || u.Path != "/sources" || u.Query().Get("state") != "retired" || !onlyFields(r.URL.Query(), "return") ||
+	if !ok || err != nil || u.Path != "/sources" || s.sourceKind(u.Query()) != "direct" || u.Query().Get("state") != "retired" || !onlyFields(r.URL.Query(), "return") ||
 		r.Method == "POST" && (!onlyFields(v, "csrf", "return", "confirm", "token") || v.Get("confirm") != "1" || v.Get("token") == "") {
 		s.fail(w, r, store.ErrInvalid)
 		return

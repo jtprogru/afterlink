@@ -46,10 +46,16 @@ var reactionSchema string
 //go:embed feed_origins.sql
 var FeedOriginsSchema string
 
-var schema = baseSchema + outboxSchema + httpSchema + imagesSchema + scheduleSchema + feedsSchema + inboxSchema + reactionSchema + FeedOriginsSchema
+// SectionSchema разделяет ленты и подписки при переходе с версии 11.
+//
+//go:embed sections.sql
+var SectionSchema string
+
+var schema11 = baseSchema + outboxSchema + httpSchema + imagesSchema + scheduleSchema + feedsSchema + inboxSchema + reactionSchema + FeedOriginsSchema
+var schema = schema11 + SectionSchema
 
 const (
-	SchemaVersion = 11
+	SchemaVersion = 12
 	markerKey     = "afterlink-library"
 )
 
@@ -164,7 +170,7 @@ func Open(ctx context.Context, conn *pgx.Conn, objects Objects) (*Library, error
 		FROM public.library_meta WHERE singleton`).Scan(&l.id, &version, &ready, &l.deletion, &l.reactions); err != nil {
 		return nil, cmp.Or(ctx.Err(), ErrDatabase)
 	}
-	if version == 10 && ready {
+	if (version == 10 || version == 11) && ready {
 		return nil, store.ErrUpgradeRequired
 	}
 	if version != SchemaVersion || !ready {

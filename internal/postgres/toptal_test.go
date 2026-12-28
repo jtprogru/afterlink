@@ -37,11 +37,7 @@ func testToptalHistory(t *testing.T, l *Library, feed, now int64) {
 		raw := post.raw
 		old := feeds.Digest("url:" + raw)
 		var id int64
-		err := l.conn.QueryRow(ctx, `WITH seen AS (INSERT INTO public.feed_seen VALUES($1,$2,10,20)),
-			keys AS (INSERT INTO public.feed_keys VALUES($1,$3,$2)), d AS (
-			INSERT INTO public.discoveries(identity,identity_digest,url,first_seen_at,last_seen_at,decision,reaction)
-			VALUES('url:'||$4,$2,$4,10,20,'skipped','like') RETURNING discovery_id)
-			INSERT INTO public.discovery_origins SELECT discovery_id,$1,10,20 FROM d RETURNING discovery_id`, feed, old, feeds.Digest("guid:"+slug), raw).Scan(&id)
+		err := l.conn.QueryRow(ctx, seedLegacyDiscovery, feed, old, feeds.Digest("guid:"+slug), raw, "").Scan(&id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,13 +50,11 @@ func testToptalHistory(t *testing.T, l *Library, feed, now int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = l.conn.Exec(ctx, `WITH seen AS (INSERT INTO public.feed_seen(feed_id,identity_digest)
-		SELECT $1,identity_digest FROM public.discoveries WHERE discovery_id=$2)
-		INSERT INTO public.discovery_origins VALUES($2,$1,12,17)`, other, ids["skip"])
+	_, err = l.conn.Exec(ctx, seedLegacyOrigin, other, ids["skip"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: feed, State: "skipped", Sort: "seen", Page: 1})
+	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: directSubscriptionID(t, l, feed), State: "skipped", Sort: "seen", Page: 1})
 	if err != nil || len(page.Items) != len(posts) {
 		t.Fatal("потеряны прежние находки", err)
 	}

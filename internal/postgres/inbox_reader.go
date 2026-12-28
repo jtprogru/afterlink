@@ -11,17 +11,17 @@ import (
 
 // Имя не уникально. После отписки остаются и ID, и безопасный хост.
 const feedName = `coalesce(nullif(f.name,''),f.host) COLLATE "C"`
-const feedOrder = feedName + `,f.feed_id`
-const feedFields = `'ID',f.feed_id,'Name',` + feedName
+const feedOrder = feedName + `,f.subscription_id`
+const feedFields = `'ID',f.subscription_id,'Name',` + feedName
 const originList = `jsonb_agg(jsonb_build_object(` + feedFields + `) ORDER BY ` + feedOrder + `)
 	FROM public.discoveries d JOIN public.discovery_origins o USING(discovery_id)
-	JOIN public.feeds f USING(feed_id) `
+	JOIN public.subscription_labels f USING(subscription_id) `
 const articleSubscriptions = `(SELECT ` + originList + `WHERE d.article_id=a.id)`
 
 func subscriptions(ctx context.Context, tx interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) ([]store.LibrarySubscription, error) {
-	rows, err := tx.Query(ctx, `SELECT f.feed_id,`+feedName+` FROM public.feeds f ORDER BY `+feedOrder)
+	rows, err := tx.Query(ctx, `SELECT f.subscription_id,`+feedName+` FROM public.subscription_labels f ORDER BY `+feedOrder)
 	if err != nil {
 		return nil, err
 	}
@@ -70,11 +70,11 @@ func (l *Library) Inbox(ctx context.Context, filter store.InboxFilter) (store.In
 			FROM public.discoveries d LEFT JOIN public.articles a ON a.id=d.article_id
 			LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object(`+feedFields+`,
 				'FirstSeen',o.first_seen_at,'LastSeen',o.last_seen_at) ORDER BY `+feedOrder+`) AS feeds
-				FROM public.discovery_origins o JOIN public.feeds f USING(feed_id)
+				FROM public.discovery_origins o JOIN public.subscription_labels f USING(subscription_id)
 				WHERE o.discovery_id=d.discovery_id) origins ON true
 			WHERE (origins.feeds IS NOT NULL OR d.origin_removed) AND `+where+` AND ($3::text='' OR `+reaction+`=coalesce(nullif($3,'none'),''))
 			AND ($1::bigint=0 OR EXISTS (SELECT FROM public.discovery_origins o
-				WHERE o.discovery_id=d.discovery_id AND o.feed_id=$1))
+				WHERE o.discovery_id=d.discovery_id AND o.subscription_id=$1))
 			ORDER BY `+order+`,d.discovery_id DESC LIMIT $2`, filter.SubscriptionID, limit, filter.Reaction)
 		if err != nil {
 			return err

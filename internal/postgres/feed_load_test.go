@@ -57,7 +57,8 @@ func TestFeedLoad(t *testing.T) {
 	const link = "https://stories.example/read?story="
 	item := func(key string) string { return `<item><link>` + link + key + `</link></item>` }
 	poll(item("a#one") + item("b#one") + item("a#two"))
-	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: id, State: "new", Sort: "seen", Page: 1})
+	sub := directSubscriptionID(t, l, id)
+	page, err := l.Inbox(ctx, store.InboxFilter{SubscriptionID: sub, State: "new", Sort: "seen", Page: 1})
 	missing := map[string]bool{link + "a": true, link + "b": true}
 	for _, d := range page.Items {
 		if d.Supported {
@@ -126,7 +127,7 @@ func TestFeedLoad(t *testing.T) {
 	}
 	measure(fmt.Sprintf("уникальные %d×%d", rounds, batch), 2+batch*(1+rounds))
 
-	if _, err := conn.Exec(ctx, `ANALYZE public.feeds, public.feed_seen, public.feed_keys, public.discoveries, public.discovery_origins`); err != nil {
+	if _, err := conn.Exec(ctx, `ANALYZE public.feeds, public.subscriptions, public.subscription_seen, public.feed_seen, public.feed_keys, public.discoveries, public.discovery_origins`); err != nil {
 		t.Fatal("не удалось собрать статистику")
 	}
 	due := now.Add(5 * time.Minute).UnixMilli()
@@ -134,7 +135,7 @@ func TestFeedLoad(t *testing.T) {
 	if err != nil || !slices.Contains(ids, id) {
 		t.Fatal("не наступил срок опроса")
 	}
-	filter := store.InboxFilter{SubscriptionID: id, State: "new", Sort: "seen", Page: 1}
+	filter := store.InboxFilter{SubscriptionID: sub, State: "new", Sort: "seen", Page: 1}
 	first, err := l.Inbox(ctx, filter)
 	if err != nil || len(first.Items) != 20 || !first.More {
 		t.Fatal("первая страница находок", err)
@@ -160,11 +161,11 @@ func TestFeedLoad(t *testing.T) {
 	}
 	digest := feeds.Digest(store.ArticleIdentity(a))
 	explain("сроки", "SELECT feed_id FROM public.feeds", len(ids), due)
-	explain("обратный поиск", "WITH origins AS (", 1, d.ID, digest)
-	explain("фильтр происхождений", "SELECT d.discovery_id,d.url", 21, id, 21, "")
-	explain("фильтр по отметке и подписке", "SELECT d.discovery_id,d.url", 1, id, 21, "dislike")
+	explain("обратный поиск", "WITH origins AS (", 1, d.ID, digest, []int64{})
+	explain("фильтр происхождений", "SELECT d.discovery_id,d.url", 21, sub, 21, "")
+	explain("фильтр по отметке и подписке", "SELECT d.discovery_id,d.url", 1, sub, 21, "dislike")
 	explain("дедупликация находки", "SELECT discovery_id,identity,url,article_id FROM public.discoveries", 1, digest, nil)
-	explain("повтор наблюдения", "INSERT INTO public.feed_seen AS s VALUES", 1, id, digest, due)
+	explain("повтор наблюдения", "WITH seen AS (", 1, id, digest, due, []int64{})
 	explain("повтор ключа", "WITH added_keys AS (", 1, id, digest, []string{feeds.Digest("link:" + digest)})
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal("не удалось откатить проверку планов")
@@ -245,10 +246,11 @@ func testFeedRemovalLoad(t *testing.T, ctx context.Context, l *Library, id int64
 	const small, perFeed = 50, 30
 	var ids []int64
 	err := l.conn.QueryRow(ctx, `WITH added AS (
-		INSERT INTO feeds(name, host, url_digest, state)
-		SELECT 'Малая', 'small.example', encode(sha256(convert_to('https://small.example/'||n,'UTF8')),'hex'), 'retired'
-		FROM generate_series(1,$1::int) n RETURNING feed_id)
-		SELECT array_agg(feed_id ORDER BY feed_id) FROM added`, small).Scan(&ids)
+		INSERT INTO feeds(host,url_digest)
+		SELECT 'small.example',encode(sha256(convert_to('https://small.example/'||n,'UTF8')),'hex')
+		FROM generate_series(1,$1::int) n RETURNING feed_id),
+		retired AS (INSERT INTO subscriptions(feed_id,name,state) SELECT feed_id,'Малая','retired' FROM added RETURNING feed_id)
+		SELECT array_agg(feed_id ORDER BY feed_id) FROM retired`, small).Scan(&ids)
 	if err != nil || len(ids) != small {
 		t.Fatal("малые подписки", err)
 	}
@@ -262,11 +264,14 @@ func testFeedRemovalLoad(t *testing.T, ctx context.Context, l *Library, id int64
 		FROM discovery_origins JOIN discoveries d USING(discovery_id) WHERE feed_id=$1 AND reaction IS NULL
 		ORDER BY discovery_id LIMIT $2)
 		INSERT INTO feed_seen SELECT ($3::bigint[])[1+(n-1)%cardinality($3)],identity_digest,first_seen_at,last_seen_at FROM shared`, id, small*perFeed, ids)
-	exec(`INSERT INTO discovery_origins SELECT discovery_id,feed_id,s.first_seen_at,s.last_seen_at
-		FROM feed_seen s JOIN discoveries USING(identity_digest) WHERE feed_id=ANY($1)`, ids)
+	exec(`INSERT INTO subscription_seen SELECT subscription_id,feed_id,identity_digest
+		FROM feed_seen JOIN public.direct_feeds USING(feed_id) WHERE feed_id=ANY($1)`, ids)
+	exec(`INSERT INTO discovery_origins(discovery_id,subscription_id,feed_id,first_seen_at,last_seen_at)
+		SELECT discovery_id,subscription_id,feed_id,s.first_seen_at,s.last_seen_at
+		FROM feed_seen s JOIN subscription_seen USING(feed_id,identity_digest) JOIN discoveries USING(identity_digest) WHERE feed_id=ANY($1)`, ids)
 	exec(`INSERT INTO feed_keys SELECT feed_id, encode(sha256(convert_to('guid:'||n||identity_digest,'UTF8')),'hex'), identity_digest
 		FROM feed_seen CROSS JOIN LATERAL generate_series(1,CASE WHEN feed_id=$1 THEN 1 ELSE 2 END) n WHERE feed_id=$1 OR feed_id=ANY($2)`, id, ids)
-	exec(`ANALYZE public.feeds, public.feed_seen, public.feed_keys, public.discoveries, public.discovery_origins`)
+	exec(`ANALYZE public.feeds, public.subscriptions, public.subscription_seen, public.feed_seen, public.feed_keys, public.discoveries, public.discovery_origins`)
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -305,12 +310,14 @@ func testFeedRemovalLoad(t *testing.T, ctx context.Context, l *Library, id int64
 	}
 	explain := feedLoadExplain(t, ctx, tx)
 	const del = "WITH affected AS (DELETE FROM public."
-	explain("связи", del+"discovery_origins", total, id)
+	explain("связи", del+"discovery_origins", total, plan.subscriptionID)
 	explain("удаление находок", "DELETE FROM public.discoveries", int(p.Removed), plan.remove)
 	explain("последняя связь", "UPDATE public.discoveries SET origin_removed=true", 1, plan.detach)
+	explain("наблюдения подписки", del+"subscription_seen", total, plan.subscriptionID)
+	explain("подписка", del+"subscriptions", 1, plan.subscriptionID)
 	explain("ключи", del+"feed_keys", 2*total, id)
 	explain("наблюдения", del+"feed_seen", total, id)
-	explain("подписка", del+"feeds", 1, id)
+	explain("лента", del+"feeds", 1, id)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

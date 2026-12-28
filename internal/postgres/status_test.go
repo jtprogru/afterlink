@@ -26,6 +26,7 @@ func testStatus(t *testing.T, ctx context.Context, l *Library) {
 		t.Fatal("подписка без названия", err)
 	}
 	defer exec(`DELETE FROM public.feeds WHERE feed_id=$1`, id)
+	defer exec(`DELETE FROM public.subscriptions WHERE source_id IS NULL AND feed_id=$1`, id)
 	if err := l.ControlFeed(ctx, id, 1, "enable", fixtureTime); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,11 @@ func testStatus(t *testing.T, ctx context.Context, l *Library) {
 	if err != nil || len(list) != 9 {
 		t.Fatal("список всех подписок", len(list), err)
 	}
-	want := store.DirectFeed{ID: id, Revision: 2, Host: "rss.medium.com", State: "priming", IntervalMinutes: 15,
+	var sub int64
+	if err := l.conn.QueryRow(ctx, `SELECT subscription_id FROM subscriptions WHERE feed_id=$1 AND source_id IS NULL`, id).Scan(&sub); err != nil {
+		t.Fatal(err)
+	}
+	want := store.DirectFeed{ID: id, SubscriptionID: sub, Revision: 2, Host: "rss.medium.com", State: "priming", IntervalMinutes: 15,
 		EnabledAt: fixtureTime, NextPollAt: fixtureTime, LimitedUntil: until, LeaseUntil: lease.Until}
 	if list[len(list)-1] != want {
 		t.Fatal("подпись, общий лимит, аренда или неизвестные сроки")

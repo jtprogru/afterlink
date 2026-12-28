@@ -34,6 +34,7 @@ smoke: build ## Проверить отдельный процесс без ин
 	AFTERLINK_BIN="$(BIN)" go test -tags=smoke -count=1 ./tests/smoke
 
 e2e: build ## Проверить интерфейс в Chromium
+	go test -c -tags=e2e -o dist/embedded-demo ./tests/e2e
 	AFTERLINK_BIN="$(BIN)" npm --prefix tests/e2e test
 
 .PHONY: ui-setup ui-check ui-build ui-contract ui-demo-build ui-demo ui-e2e
@@ -81,7 +82,7 @@ endif
 override export DOCKER_HOST := $(LOCAL_DOCKER)
 unexport DOCKER_CONTEXT
 endif
-ifneq ($(filter docker-upgrade-init docker-pg19-init,$(MAKECMDGOALS)),)
+ifneq ($(filter docker-upgrade-init,$(MAKECMDGOALS)),)
 ifneq ($(words $(MAKECMDGOALS)),1)
 $(error Запускайте подготовку новых томов отдельно от других целей)
 endif
@@ -261,24 +262,20 @@ docker-worker-stop: ## Остановить только отдельный об
 docker-pg-smoke: ## Проверить образы Compose и обработку на одноразовых PostgreSQL и RustFS
 	COMPOSE_FILE=compose.yaml ./tests/storage/slice.sh --compose
 
-docker-backup-rehearse: build-backup build-migrate ## Восстановить доверенный BACKUP_DIR в одноразовую пару и проверить результат
+docker-backup-rehearse: build-backup build-migrate ## Восстановить доверенную копию схемы 12 из BACKUP_DIR в одноразовую пару и проверить результат
 	./tests/storage/slice.sh --recover
 
 .PHONY: docker-upgrade-rehearse docker-backup-verify-legacy docker-backup-upgrade docker-upgrade-init docker-offline-check
-docker-upgrade-rehearse: build-backup ## Репетиция перехода 10 → 11 из BACKUP_DIR на одноразовой паре
+docker-upgrade-rehearse: build-backup ## Репетиция перехода 10/11 → 12 из BACKUP_DIR на одноразовой паре
 	./tests/storage/slice.sh --upgrade
 
-docker-backup-verify-legacy: build-backup ## Проверить комплект схемы 10 без подключения к службам
+docker-backup-verify-legacy: build-backup ## Проверить комплект схемы 10 или 11 без подключения к службам
 	@dist/afterlink-backup verify-legacy --dir "$${BACKUP_DIR:?Укажите BACKUP_DIR}"
 
-.PHONY: docker-pg19-init
-docker-pg19-init: docker-backup-verify ## Подготовить отдельную пару PostgreSQL 19 и RustFS для копии с 18 (BACKUP_DIR, OFFLINE=1)
-	./tests/storage/setup.sh --pg19 $(COMPOSE)
-
-docker-upgrade-init: docker-backup-verify-legacy ## Подготовить новые тома и настройки после остановки схемы 10 (OFFLINE=1)
+docker-upgrade-init: docker-backup-verify-legacy ## Подготовить новые тома и настройки для схемы 12 (BACKUP_DIR схемы 10 или 11, OFFLINE=1)
 	./tests/storage/setup.sh --upgrade $(COMPOSE)
 
-docker-backup-upgrade: build-backup ## Перенести проверенную копию 10 в пустую пару схемы 11 (BACKUP_DIR, OFFLINE=1)
+docker-backup-upgrade: build-backup ## Перенести проверенную копию 10 или 11 в пустую пару схемы 12 (BACKUP_DIR, OFFLINE=1)
 	@bash ops/storage.sh upgrade
 
 docker-offline-check: ## Сверить архив и индекс при остановленных клиентах на собранном образе (OFFLINE=1)
@@ -328,8 +325,9 @@ docker-storage-init: ## Создать новый постоянный стен�
 	./tests/storage/setup.sh $(COMPOSE)
 
 docker-storage-up: ## Запустить только подготовленные PostgreSQL и RustFS
-	@test -s "$$HOME/.config/afterlink/stand-04/volumes-pg19" || \
-	{ echo 'Нет настроек PostgreSQL 19. Для перехода с 18 нужна холодная копия: см. docs/docker.md.' >&2; exit 1; }
+	@dir="$$HOME/.config/afterlink/stand-04"; \
+	test -s "$$dir/volumes-v12" && test ! -e "$$dir/volumes-pg19" && test ! -e "$$dir/volumes-v11" || \
+	{ echo 'Нужны отдельные тома схемы 12. Для перехода с 10 или 11 нужна холодная копия: см. docs/docker.md.' >&2; exit 1; }
 	$(COMPOSE) up -d --wait --wait-timeout 60 --pull never pg s3
 
 .PHONY: docker-storage-inventory
@@ -393,11 +391,11 @@ docker-audit-init: ## Создать отдельную учётную запи�
 
 .PHONY: docker-backup-create docker-backup-verify docker-backup-restore
 docker-backup-create: build-backup ## Создать холодную копию (новый BACKUP_DIR, OFFLINE=1)
-docker-backup-restore: build-backup ## Восстановить BACKUP_DIR в пустую пару (OFFLINE=1)
+docker-backup-restore: build-backup ## Восстановить копию схемы 12 из BACKUP_DIR в пустую пару (OFFLINE=1)
 docker-backup-create docker-backup-restore:
 	@bash ops/storage.sh $(@:docker-backup-%=%)
 
-docker-backup-verify: storage-backup-verify ## Проверить BACKUP_DIR без подключения к службам
+docker-backup-verify: storage-backup-verify ## Проверить BACKUP_DIR схемы 12 без подключения к службам
 
 .PHONY: storage-backup storage-backup-create storage-backup-verify storage-backup-restore build-backup
 build-backup: ## Собрать утилиту холодной копии без SQLite

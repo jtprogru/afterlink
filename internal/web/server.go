@@ -30,6 +30,7 @@ type Server struct {
 	intake        Intake
 	reactions     inboxReactions
 	direct        DirectFeeds
+	sections      sectionStore
 	simulated     bool
 	installed     bool
 	processing    processingStore
@@ -56,6 +57,7 @@ func New(db *store.Store, client *httpclient.Client, host string) (http.Handler,
 		return nil, err
 	}
 	s.store, s.intake, s.processing, s.client = db, db, db, client
+	s.sections = db
 	if client != nil && client.Now != nil {
 		s.now = client.Now
 	}
@@ -115,8 +117,8 @@ func (s *Server) routes() (http.Handler, error) {
 	if s.intake != nil {
 		s.intakeRoutes(mux)
 	}
-	if s.direct != nil {
-		s.directFeedRoutes(mux)
+	if s.direct != nil || s.sections != nil {
+		s.sourcesRoutes(mux)
 	}
 	if s.processing != nil {
 		mux.HandleFunc("POST /articles/{id}/jobs", s.articleJob)
@@ -126,9 +128,6 @@ func (s *Server) routes() (http.Handler, error) {
 	if d, ok := s.actions.(articleDeleter); ok && d.DeletionEnabled() {
 		s.deleter = d
 		mux.HandleFunc("POST /articles/{id}/delete", s.deleteArticle)
-	}
-	if s.store != nil {
-		s.sourcesRoutes(mux)
 	}
 	s.searchRoutes(mux)
 	return s, nil

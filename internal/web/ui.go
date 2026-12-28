@@ -188,7 +188,7 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	uiWrite(w, nil, 200, map[string]any{"version": 1, "theme": theme, "csrf": s.sign(r, ""), "capabilities": map[string]bool{
 		"add": s.intake != nil, "inbox": s.inboxReader != nil, "reactions": s.reactions != nil,
-		"directFeeds": s.direct != nil, "sources": s.store != nil, "processing": s.processing != nil,
+		"directFeeds": s.direct != nil, "sources": s.sections != nil, "processing": s.processing != nil,
 		"deleteArticle": s.deleter != nil, "deleteFeed": s.canDeleteFeed(r.Context()), "readOnly": s.readOnly(), "simulated": s.simulated,
 	}})
 }

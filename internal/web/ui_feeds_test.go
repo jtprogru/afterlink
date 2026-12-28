@@ -137,7 +137,7 @@ func TestUIFeedsDirect(t *testing.T) {
 		if id%2 == 0 {
 			state = "paused"
 		}
-		spy.rows = append(spy.rows, store.DirectFeed{ID: id, Revision: 9007199254740993, State: state, Name: "Новости", Host: "rss.example"})
+		spy.rows = append(spy.rows, store.DirectFeed{ID: id, SubscriptionID: id + 100, Revision: 9007199254740993, State: state, Name: "Новости", Host: "rss.example"})
 	}
 	spy.rows[0].State = "retired"
 	body := api("/sources?size=10&q=новости", "", 200)
@@ -145,7 +145,7 @@ func TestUIFeedsDirect(t *testing.T) {
 		t.Fatal("архив нужно исключить до разбивки на страницы")
 	}
 	body = api("/sources?state=retired&size=10&page=3", "", 200)
-	if !strings.Contains(body, `"Total":1`) || !strings.Contains(body, `"ID":"1"`) || strings.Count(body, `"Revision":`) != 1 {
+	if !strings.Contains(body, `"Total":1`) || !strings.Contains(body, `"ID":"1"`) || !strings.Contains(body, `"SubscriptionID":"101"`) || strings.Count(body, `"Revision":`) != 1 {
 		t.Fatal("неверный состав архива")
 	}
 	spy.rows[0].State = "active"

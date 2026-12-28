@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/feeds"
+	"github.com/jtprogru/afterlink/internal/httpclient"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -18,11 +19,11 @@ type directFeedSpy struct {
 	id, revision, now int64
 	interval          int
 	inserted          bool
-	err               error
+	err, listErr      error
 }
 
 func (d *directFeedSpy) Feeds(context.Context) ([]store.DirectFeed, error) {
-	return d.rows, nil
+	return d.rows, d.listErr
 }
 
 func (d *directFeedSpy) CreateFeed(_ context.Context, name, raw string, interval int, enabledAt *int64) (int64, bool, error) {
@@ -60,28 +61,27 @@ func (d *directFeedSpy) ClaimFeed(_ context.Context, id, revision int64, clock f
 
 func directFeedServer(t *testing.T, d *directFeedSpy) *Server {
 	t.Helper()
-	local, db := coreServer(t)
-	s, err := newServer(localReader{db}, coreHost)
+	s, err := newServer(&catalogReader{}, coreHost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.intake, s.direct, s.client = db, d, local.client
-	s.client.Transport = &sourceTransport{}
+	s.intake, s.direct = &intakeSpy{t: t}, d
+	s.client = &httpclient.Client{Policy: httpclient.DefaultPolicy(), Transport: &sourceTransport{}}
 	s.now = func() time.Time { return time.UnixMilli(120000) }
 	s.client.Now = s.now
 	s.mux.HandleFunc("GET /{$}", s.dashboard)
-	s.directFeedRoutes(s.mux)
+	s.sourcesRoutes(s.mux)
 	return s
 }
 
 func TestDirectFeedsPage(t *testing.T) {
 	d := &directFeedSpy{rows: []store.DirectFeed{
-		{ID: 7, Revision: 3, Name: "Мир <RSS>", Host: "news.example", State: "active", Format: "RSS", IntervalMinutes: 45,
+		{ID: 7, SubscriptionID: 27, Revision: 3, Name: "Мир <RSS>", Host: "news.example", State: "active", Format: "RSS", IntervalMinutes: 45,
 			LastAttemptAt: 110000, LastSuccessAt: 80000, NextPollAt: 150000, BaselineAt: 70000, Summary: "Записей: 0", LimitedUntil: 180000},
-		{ID: 8, Revision: 4, Name: "Мир <RSS>", State: "paused", LimitedUntil: 120000},
-		{ID: 9, Revision: 5, Host: "atom.example", State: "priming", Error: "HTTP 403", ErrorCount: 2, BlockedReason: "HTTP 403", RetryAt: 240000},
-		{ID: 10, Revision: 6, Name: "История", State: "retired", BlockedReason: "HTTP 401"},
-		{ID: 11, Revision: 2, State: "priming", Error: "HTTP 406", URLMask: true},
+		{ID: 8, SubscriptionID: 28, Revision: 4, Name: "Мир <RSS>", State: "paused", LimitedUntil: 120000},
+		{ID: 9, SubscriptionID: 29, Revision: 5, Host: "atom.example", State: "priming", Error: "HTTP 403", ErrorCount: 2, BlockedReason: "HTTP 403", RetryAt: 240000},
+		{ID: 10, SubscriptionID: 30, Revision: 6, Name: "История", State: "retired", BlockedReason: "HTTP 401"},
+		{ID: 11, SubscriptionID: 31, Revision: 2, State: "priming", Error: "HTTP 406", URLMask: true},
 	}}
 	s := directFeedServer(t, d)
 	get := func(path string) string { return coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String() }
@@ -90,7 +90,7 @@ func TestDirectFeedsPage(t *testing.T) {
 		"Подписки", "Мир &lt;RSS&gt; · №7", "Мир &lt;RSS&gt; · №8", "atom.example · №9", "Записей: 0", "HTTP 403", "HTTP 429",
 		"00:01:50 UTC", "00:01:20 UTC", "00:02:30 UTC", "00:01:10 UTC", "00:04:00 UTC",
 		"/feeds/7/poll", "/feeds/7/import", "Добавить и проверить", "Добавить на паузе", "/feeds/7/pause", "/feeds/8/enable", "/feeds/9/unblock", `href="/sources?state=retired"`, "/feeds/7/replace", "/feeds/11/replace", "Вместо ленты указан адрес раздела", "HTTP 406",
-		"/inbox?subscription_id=7&amp;state=all", `name="confirm" value="1" required`, `name="revision" value="3"`,
+		"/inbox?subscription_id=27&amp;state=all", `name="confirm" value="1" required`, `name="revision" value="3"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("нет %q", want)
@@ -102,7 +102,7 @@ func TestDirectFeedsPage(t *testing.T) {
 		}
 	}
 	body = get("/sources?state=retired&q=история")
-	for _, want := range []string{"Архив подписок", "История · №10", "В архиве", "/feeds/10/restore", "/feeds/10/edit", "/inbox?subscription_id=10&amp;state=all", `name="state" value="retired"`} {
+	for _, want := range []string{"Архив подписок", "История · №10", "В архиве", "/feeds/10/restore", "/feeds/10/edit", "/inbox?subscription_id=30&amp;state=all", `name="state" value="retired"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("в архиве нет %q", want)
 		}

@@ -19,7 +19,7 @@ import (
 
 type feedPlan struct {
 	count, merged, conflicts, discoveries, origins int64
-	feeds, seen, keys, finds, links                [][]any
+	feeds, subscriptions, seen, keys, finds, links [][]any
 }
 
 // Даже диагностические сообщения драйверов могут содержать адрес или ключ издателя.
@@ -75,8 +75,9 @@ func (p *feedPlan) readSubscriptions(ctx context.Context, db *sql.DB, bases map[
 		if state == "retired" {
 			address = nil
 		}
-		p.feeds = append(p.feeds, []any{id, name, u.Host, feeds.Digest(raw), address, state, interval, format, revision,
-			last, success, next, retry, attempts, failures, code, blocked, etag, modified, summary, enabled, baseline})
+		p.feeds = append(p.feeds, []any{id, u.Host, feeds.Digest(raw), address, interval, format, revision,
+			last, success, next, retry, attempts, failures, code, blocked, etag, modified, summary})
+		p.subscriptions = append(p.subscriptions, []any{id, id, nil, name, state, revision, enabled, baseline})
 		return nil
 	})
 }
@@ -184,7 +185,7 @@ func (p *feedPlan) readDiscoveries(ctx context.Context, db *sql.DB, bases map[in
 			p.finds = append(p.finds, []any{id, identity, digest, raw, title, author, published, first, last, decision, articleID})
 			prevID = id
 		}
-		p.links = append(p.links, []any{id, feed, from, to})
+		p.links = append(p.links, []any{id, feed, feed, from, to})
 		return nil
 	})
 }
@@ -194,16 +195,22 @@ func (p feedPlan) insert(ctx context.Context, tx pgx.Tx) error {
 		name, columns string
 		rows          [][]any
 	}{
-		{"feeds", "feed_id name host url_digest url state interval_minutes format revision last_attempt_at last_success_at next_poll_at retry_at attempts error_count error_code blocked_reason etag last_modified summary enabled_at baseline_at", p.feeds},
+		{"feeds", "feed_id host url_digest url interval_minutes format revision last_attempt_at last_success_at next_poll_at retry_at attempts error_count error_code blocked_reason etag last_modified summary", p.feeds},
+		{"subscriptions", "subscription_id feed_id source_id name state revision enabled_at baseline_at", p.subscriptions},
 		{"feed_seen", "feed_id identity_digest", p.seen},
 		{"feed_keys", "feed_id item_key_digest identity_digest", p.keys},
 		{"discoveries", "discovery_id identity identity_digest url title author published_at first_seen_at last_seen_at decision article_id", p.finds},
-		{"discovery_origins", "discovery_id feed_id first_seen_at last_seen_at", p.links},
+		{"discovery_origins", "discovery_id subscription_id feed_id first_seen_at last_seen_at", p.links},
 	} {
 		n, err := tx.CopyFrom(ctx, pgx.Identifier{"public", table.name}, strings.Fields(table.columns), pgx.CopyFromRows(table.rows))
 		if err != nil || n != int64(len(table.rows)) {
 			return errors.New("не удалось перенести подписки, наблюдения и находки")
 		}
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO public.subscription_seen(subscription_id,feed_id,identity_digest)
+		SELECT feed_id,feed_id,identity_digest FROM public.feed_seen`)
+	if err != nil || tag.RowsAffected() != int64(len(p.seen)) {
+		return errors.New("не удалось перенести наблюдения подписок")
 	}
 	return nil
 }
