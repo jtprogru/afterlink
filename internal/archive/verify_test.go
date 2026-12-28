@@ -1,3 +1,5 @@
+//go:build slice && !pgapp
+
 package archive
 
 import (

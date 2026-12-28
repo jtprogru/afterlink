@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -12,11 +13,28 @@ import (
 
 type stream struct {
 	io.Reader
-	closed bool
+	key               string
+	opens, closes     int
+	openErr, closeErr error
+	onOpen            func()
 }
 
-func (s *stream) Open(context.Context, string) (io.ReadCloser, error) { return s, nil }
-func (s *stream) Close() error                                        { s.closed = true; return nil }
+func (s *stream) Open(_ context.Context, key string) (io.ReadCloser, error) {
+	s.opens++
+	s.key = key
+	if s.onOpen != nil {
+		s.onOpen()
+	}
+	if s.openErr != nil {
+		return nil, s.openErr
+	}
+	return s, nil
+}
+
+func (s *stream) Close() error {
+	s.closes++
+	return s.closeErr
+}
 
 type broken struct{}
 
@@ -39,8 +57,8 @@ func TestReadBlobVerified(t *testing.T) {
 			}
 			s := &stream{Reader: r}
 			got, err := ReadBlobVerified(t.Context(), s, a)
-			if !errors.Is(err, tc.want) || !s.closed || (err != nil && got != nil) || (err == nil && string(got) != "abc") {
-				t.Fatal(string(got), err, s.closed)
+			if !errors.Is(err, tc.want) || s.key != a.Key || s.opens != 1 || s.closes != 1 || (err != nil && got != nil) || (err == nil && string(got) != "abc") {
+				t.Fatal(string(got), err, s)
 			}
 		})
 	}
@@ -50,7 +68,36 @@ func TestReadBlobVerified(t *testing.T) {
 	}
 	a.Size = 32<<20 + 1
 	s := &stream{Reader: r}
-	if _, err := ReadBlobVerified(t.Context(), s, a); !errors.Is(err, store.ErrInvalid) || s.closed || r.Len() != 96 {
+	if _, err := ReadBlobVerified(t.Context(), s, a); !errors.Is(err, store.ErrInvalid) || s.opens != 0 || s.closes != 0 || r.Len() != 96 {
+		t.Fatal(err, s)
+	}
+}
+
+func TestBlobReadFailures(t *testing.T) {
+	a, err := Describe(testID, "html", "auto", []byte("<p>A</p>"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name              string
+		open, close, want error
+		closes            int
+	}{
+		{"missing", fs.ErrNotExist, nil, fs.ErrNotExist, 0},
+		{"close", nil, io.ErrClosedPipe, io.ErrClosedPipe, 1},
+		{"cancelled", nil, nil, context.Canceled, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := &stream{Reader: strings.NewReader("<p>A</p>"), openErr: tc.open, closeErr: tc.close}
+			if tc.want == context.Canceled {
+				s.onOpen = cancel
+			}
+			data, err := ReadBlobVerified(ctx, s, a)
+			if !errors.Is(err, tc.want) || data != nil || s.key != a.Key || s.opens != 1 || s.closes != tc.closes {
+				t.Fatal(data, err, s)
+			}
+		})
 	}
 }

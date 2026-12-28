@@ -105,9 +105,13 @@ func testInventory(t *testing.T, ctx context.Context, l *Library) {
 		t.Fatal(err)
 	}
 	seen := make(map[string]bool)
+	var imageKey string
 	verified, err := l.WalkArchive(ctx, func(a store.Artifact, data []byte) error {
 		if int64(len(data)) != a.Size || seen[a.Key] {
 			t.Fatal("размер или дубль")
+		}
+		if a.ArticleID == published.ArticleID() && a.Kind == "img" {
+			imageKey = a.Key
 		}
 		seen[a.Key] = true
 		return nil
@@ -115,7 +119,21 @@ func testInventory(t *testing.T, ctx context.Context, l *Library) {
 	if err != nil || len(seen) <= registered || verified.Objects != len(seen) || verified.Unreferenced != 0 || verified.NotUploaded != 108 || !seen[r.html.Key] || seen[r.md.Key] {
 		t.Fatal("архив с незавершенными заданиями", verified, registered, err)
 	}
+	card, err := l.Card(ctx, published.ArticleID())
+	if err != nil || len(card.History) != 3 || imageKey == "" {
+		t.Fatal("нужны две пары, контрольная точка и иллюстрация", err)
+	}
 	partial := *l
+	for _, key := range []string{card.History[1].MD.Key, card.History[2].HTML.Key, imageKey} {
+		partial.objects = alteredListing{l.objects, key}
+		if v, err := partial.WalkArchive(ctx, nil); !errors.Is(err, store.ErrNotFound) || v != (ArchiveStats{}) {
+			t.Fatal("не замечена потеря объекта", key, v, err)
+		}
+	}
+	partial.objects = damagedReader{l.objects, card.Current.MD.Key, store.ErrInvalid}
+	if v, err := partial.WalkArchive(ctx, nil); !errors.Is(err, store.ErrInvalid) || v != (ArchiveStats{}) {
+		t.Fatal("не замечена подмена текущего Markdown", v, err)
+	}
 	partial.objects = alteredListing{l.objects, ""}
 	if v, err := partial.WalkArchive(ctx, nil); err != nil || v.Unreferenced != 1 || v.UnreferencedBytes != 42 {
 		t.Fatal("неучтённый объект", v, err)
