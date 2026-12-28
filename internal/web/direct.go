@@ -1,5 +1,3 @@
-//go:build pgapp || slice || e2e
-
 package web
 
 import (

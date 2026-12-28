@@ -4,16 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/jtprogru/afterlink/internal/feeds"
 	"github.com/jtprogru/afterlink/internal/search"
+	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
-	"github.com/jtprogru/afterlink/internal/worker"
 )
 
 func actionResult(t *testing.T, s *Server, r *http.Request, status int) *RequestObservation {
@@ -35,7 +33,7 @@ func actionPost(t *testing.T, s *Server, cookie *http.Cookie, csrf string) func(
 }
 
 func TestActionArticles(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := intakeServer(t)
 	cookie, csrf, _ := coreSession(t, s)
 	post := actionPost(t, s, cookie, csrf)
 	check := func(o *RequestObservation, outcome string, added, existing, rejected int) {
@@ -45,12 +43,24 @@ func TestActionArticles(t *testing.T) {
 		}
 	}
 	const first = "https://habr.com/ru/articles/42/"
+	a, err := source.Resolve(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := source.Resolve("https://habr.com/ru/articles/43/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.expect([]source.Address{a}, true)
 	check(post("/articles", "url="+first, 303), "added", 1, 0, 0)
+	db.expect([]source.Address{a}, false)
 	check(post("/articles", "url="+first, 303), "existing", 0, 1, 0)
 	check(post("/articles", "url=private-marker", 422), "rejected", 0, 0, 1)
-	check(actionResult(t, s, articleRequest("text/uri-list", first+"\nprivate-marker\nhttps://habr.com/ru/articles/43/"), 200), "partial", 1, 1, 1)
+	db.expect([]source.Address{a, b}, false, true)
+	check(actionResult(t, s, articleRequest("text/uri-list", first+"\nprivate-marker\n"+b.URL), 200), "partial", 1, 1, 1)
 	check(actionResult(t, s, articleRequest("text/uri-list", "bad\nbad"), 422), "rejected", 0, 0, 2)
-	closeTestResource(t, db)
+	db.err = store.ErrDatabase
+	db.expect([]source.Address{a}, false)
 	o := actionResult(t, s, articleRequest("text/uri-list", first), 500)
 	if o.Added != nil || o.Existing != nil || o.Rejected != nil {
 		t.Fatal("итог записи при ошибке", o)
@@ -58,9 +68,9 @@ func TestActionArticles(t *testing.T) {
 }
 
 func TestActionBatch(t *testing.T) {
-	s, db := coreServer(t)
-	id := processingAdd(t, db, 42)
-	processingAdd(t, db, 43)
+	s, db := processingServer(t)
+	id := processingArticle(1).ArticleID
+	db.page.Preview = store.BatchPreview{Count: 2, Requests: 2, Fingerprint: processingDigest}
 	cookie, csrf, _ := coreSession(t, s)
 	post := actionPost(t, s, cookie, csrf)
 	body := processingGet(t, s, cookie, "/processing", "", 200).Body.String()
@@ -69,24 +79,29 @@ func TestActionBatch(t *testing.T) {
 		t.Fatal("нет расчёта")
 	}
 	fields := "mode=waiting&limit=2&expected=" + expected[1]
+	db.expect(processingWrite{start: 2}, 1, nil)
 	if o := post("/processing/batches", fields, 303); o.BatchID != 1 || o.Size == nil || *o.Size != 2 || o.Outcome != "queued" {
 		t.Error(o)
 	}
+	db.limit = 2
+	db.page.Preview = store.BatchPreview{}
+	db.expect(processingWrite{start: 2}, 0, store.ErrConflict)
 	if o := post("/processing/batches", fields, 409); o.BatchID != 0 || o.Size != nil || o.Outcome == "queued" {
 		t.Error("неподтверждённая партия", o)
 	}
+	db.expect(processingWrite{batch: 1, action: "pause"}, 0, nil)
 	if o := post("/processing/batches/1/pause", "", 303); o.BatchID != 1 || o.Outcome != "paused" {
 		t.Error(o)
 	}
-	if _, err := db.Writer.Exec(`UPDATE jobs SET state='failed'; UPDATE batches SET state='done'`); err != nil {
-		t.Fatal(err)
-	}
+	db.expect(processingWrite{retry: processingRetries{id: 1}}, 2, nil)
 	if o := post("/processing/batches", "mode=retry&retry="+string(id)+":1", 303); o.BatchID != 2 || o.Size == nil || *o.Size != 1 || o.Outcome != "queued" {
 		t.Error(o)
 	}
+	db.expect(processingWrite{enable: store.Schedule{Period: 60, Zone: "UTC", Cap: 10}}, 0, nil)
 	if o := post("/processing/schedule", "period=60&zone=UTC&cap=10", 303); o.Outcome != "enabled" || o.Size != nil {
 		t.Error(o)
 	}
+	db.expect(processingWrite{disable: 1}, 0, nil)
 	if o := post("/processing/schedule/disable", "schedule_id=1", 303); o.Outcome != "disabled" || o.BatchID != 0 {
 		t.Error(o)
 	}
@@ -158,7 +173,8 @@ func TestActionFirstPoll(t *testing.T) {
 }
 
 func TestActionSourceAndInbox(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := sectionServer(t)
+	db.changes = []subscriptionChange{{revision: 1, action: "enable"}}
 	cookie, csrf, _ := coreSession(t, s)
 	post := actionPost(t, s, cookie, csrf)
 	if o := post("/sources", "name=Example&home_url=https://habr.com/&host=habr.com&path_prefix=/ru/&feed_url=https://feed.example/rss", 303); o.Outcome != "created" || o.FeedID != 0 {
@@ -167,13 +183,11 @@ func TestActionSourceAndInbox(t *testing.T) {
 	if o := post("/subscriptions/1/enable", "revision=1", 303); o.FeedID != 0 || o.Outcome != "enabled" {
 		t.Error("номер подписки не является номером ленты", o)
 	}
-	if o := post("/feeds/1/interval", "revision=2&interval_minutes=40", 303); o.FeedID != 1 || o.Outcome != "updated" {
+	if o := post("/feeds/1/interval", "revision=3&interval_minutes=40", 303); o.FeedID != 1 || o.Outcome != "updated" || db.interval != 40 {
 		t.Error(o)
 	}
-	if _, err := db.Writer.Exec(`INSERT INTO discoveries(identity,url,first_seen_at,last_seen_at) VALUES('url:https://notes.example/entry','https://notes.example/entry',1,1);
-		INSERT INTO feed_keys VALUES(1,'guid:post','post'); INSERT INTO discovery_origins VALUES(1,1,1,'guid:post',1,1)`); err != nil {
-		t.Fatal(err)
-	}
+	db.page.Items = []store.Discovery{{ID: 1, URL: "https://notes.example/entry", Decision: "new"}}
+	db.decisions = []discoveryDecision{{id: 1, expected: "new", action: "save"}}
 	if o := actionResult(t, s, coreRequest("GET", uiPrefix+"/inbox", nil), 200); o.Results == nil || *o.Results != 1 {
 		t.Error(o)
 	}
@@ -183,44 +197,37 @@ func TestActionSourceAndInbox(t *testing.T) {
 }
 
 func TestActionSearch(t *testing.T) {
-	s, db, id, path := cardFixture(t)
+	s, m, id := searchServer(t)
 	get := func(path string, status int) *RequestObservation {
 		t.Helper()
 		return actionResult(t, s, coreRequest("GET", path, nil), status)
 	}
 	const query = "/search?q=marker"
-	if o := get(query, 200); o.Results != nil || o.Reason != "index_missing" {
-		t.Error("нет индекса, а не пустой результат", o)
+	for path, status := range map[string]int{query: 503, uiPrefix + query: 200} {
+		m.expectFind(path, search.Results{}, search.ErrMissing)
+		if o := get(path, status); o.Results != nil || o.Reason != "index_missing" {
+			t.Error("нет индекса, а не пустой результат", o)
+		}
 	}
-	cookie, csrf, _ := coreSession(t, s)
-	raw := `<article data-article-id="42"><h1>Пример</h1><div id="post-content-body"><p>marker</p></div></article>`
-	coreResponse(t, s, cardUpload(t, path, cookie, csrf, raw, ""), 303)
-	if _, err := worker.New(db, s.client).Once(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := search.Rebuild(t.Context(), db); err != nil {
-		t.Fatal(err)
-	}
+	e := search.Evidence{ID: id, SnapshotID: 7, Text: "marker"}
+	m.expectFind(query, search.Results{Hits: []search.Hit{{ID: id, SnapshotID: e.SnapshotID, BlockNo: 1}}}, nil)
 	if o := get(uiPrefix+query, 200); o.Results == nil || *o.Results != 1 {
 		t.Error(o)
 	}
+	m.expectFind("/search?q=nothing", search.Results{}, nil)
 	if o := get("/search?q=nothing", 200); o.Results == nil || *o.Results != 0 {
 		t.Error(o)
 	}
-	sn, err := store.GetSnapshot(t.Context(), db.DB, id, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fragment := fmt.Sprintf("/search/%s/%d/blocks/1?version=", id, sn.ID)
-	if o := get(fragment+search.MapVersion, 200); o.SnapshotID != sn.ID {
+	fragment := fmt.Sprintf("/search/%s/%d/blocks/1?version=", id, e.SnapshotID)
+	m.expectFragment(e, 1, search.MapVersion, nil)
+	if o := get(fragment+search.MapVersion, 200); o.SnapshotID != e.SnapshotID {
 		t.Error(o)
 	}
+	m.expectFragment(e, 1, "old", search.ErrChanged)
 	if o := get(uiPrefix+fragment+"old", 409); o.SnapshotID != 0 || o.Reason != "snapshot_changed" {
 		t.Error(o)
 	}
-	if err := os.WriteFile(filepath.Join(db.Dir, sn.MD.Key), []byte("broken"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	m.expectFragment(e, 1, search.MapVersion, search.ErrFile)
 	if o := get(fragment+search.MapVersion, 409); o.SnapshotID != 0 || o.Reason != "artifact_damaged" {
 		t.Error(o)
 	}

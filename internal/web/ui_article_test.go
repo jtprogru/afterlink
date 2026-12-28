@@ -6,17 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/article"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
-	"github.com/jtprogru/afterlink/internal/worker"
 )
 
 const articleAPI = "/api/ui/v1"
@@ -112,8 +108,7 @@ func TestUIArticleHistory(t *testing.T) {
 }
 
 func TestUIArticleUploadAndReader(t *testing.T) {
-	s, db, id, path := cardFixture(t)
-	ctx := t.Context()
+	s, db, path := cardServer(t, cardURL)
 	session := articleSession(t, s)
 	var obs RequestObservation
 	call := func(r *http.Request, status int) *httptest.ResponseRecorder {
@@ -129,10 +124,14 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 			t.Fatal("причина отказа HTML", obs.Reason, code)
 		}
 		var resp struct {
-			Error struct{ Code, Message string }
+			Target string
+			Error  struct{ Code, Message string }
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.Code != code || (status != 200 && resp.Error.Message == "") || strings.Contains(w.Body.String(), "PRIVATE") {
 			t.Fatalf("%s: %s (%v)", code, w.Body.String(), err)
+		}
+		if status == 200 && resp.Target != path+"?snapshot_id=2" {
+			t.Fatal("нет перехода к опубликованной редакции", resp.Target)
 		}
 	}
 	get := func(suffix string, status int) *httptest.ResponseRecorder {
@@ -143,7 +142,7 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 		t.Helper()
 		call(coreRequest("POST", articleAPI+path+"/jobs", strings.NewReader(fields)), status)
 	}
-	if body := get("", 200).Body.String(); !strings.Contains(body, "Статья №1") {
+	if body := get("", 200).Body.String(); !strings.Contains(body, "Статья №1") || !strings.Contains(body, `"UploadImmediate":true`) {
 		t.Error(body)
 	}
 	get("/read?extra=1", 422)
@@ -151,43 +150,21 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 	post("mode=process", 422)
 	post("mode=retry&snapshot_id=0", 422)
 	raw := strings.Replace(cardHTML, "Первый текст", `Первый текст<a href="#foot">1</a><span id="foot">Сноска</span><img src="https://outside.invalid/" onerror="hidden()"><iframe src="https://outside.invalid/"></iframe>`, 1)
+	db.expect(cardWrite{mode: "browser", html: raw}, 2, nil)
 	upload(path, raw, "0", 200, "")
-	if obs.JobID == 0 || obs.Mode != "browser" || obs.Outcome != "queued" || obs.SnapshotID != 0 {
-		t.Fatal("загрузка HTML в SQLite", obs.JobID, obs.Mode, obs.Outcome, obs.SnapshotID)
+	if obs.JobID != 0 || obs.Mode != "browser" || obs.Outcome != "published" || obs.SnapshotID != 2 {
+		t.Fatal("немедленная публикация HTML", obs.JobID, obs.Mode, obs.Outcome, obs.SnapshotID)
 	}
-	uploadID := obs.JobID
+	pair := db.savedPair("Первая", raw, "# Первая")
+	htmlOnly := pair
+	htmlOnly.ID, htmlOnly.MD = 1, store.Artifact{}
+	db.versions[1] = htmlOnly
+	db.card.History = []store.Snapshot{pair, htmlOnly}
+	db.withImage = pair.HTML
+	db.expect(cardWrite{mode: "process"}, 0, store.ErrConflict)
 	post("mode=process&snapshot_id=0", 409)
 	if obs.JobID != 0 || obs.Mode != "process" || obs.Outcome == "queued" || obs.Reason == "snapshot_changed" {
 		t.Fatal("конфликт при постановке", obs.JobID, obs.Mode, obs.Outcome, obs.Reason)
-	}
-	job, err := db.Claim(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if job.ID != uploadID {
-		t.Fatal("номер задания загрузки", uploadID, job.ID)
-	}
-	h, err := store.ArtifactByID(ctx, db.DB, id, job.HTMLID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta := source.Metadata{Title: "Первая"}
-	if err = db.Checkpoint(ctx, &job, h, meta, nil); err != nil {
-		t.Fatal(err)
-	}
-	img, err := archive.Put(ctx, db.Dir, id, "img", "", []byte("\x89PNG\r\n\x1a\nfixture"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = db.BindImage(ctx, job, article.ImageHash(cardImage), img, "image/png", nil); err != nil {
-		t.Fatal(err)
-	}
-	md, err := archive.Put(ctx, db.Dir, id, "md", "", []byte("# Первая"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Publish(ctx, job, md, meta, "", nil); err != nil {
-		t.Fatal(err)
 	}
 	for _, test := range []struct{ raw, code string }{
 		{"\xffPRIVATE", "html_utf8"},
@@ -208,18 +185,20 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, _, err := db.AddArticle(ctx, addr, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	upload("/articles/"+string(other), `<link rel="canonical" href="`+addr.URL+`"><article class="paywall">PRIVATE</article>`, "0", 422, "html_restricted")
-	for _, mode := range []string{"process", "refresh", "images", "rebuild", "retry&failed_job_id=1"} {
+	first := db.card
+	db.card = store.ArticleCard{ID: addr.ArticleID(), Address: addr}
+	upload("/articles/"+string(db.card.ID), `<link rel="canonical" href="`+addr.URL+`"><article class="paywall">PRIVATE</article>`, "0", 422, "html_restricted")
+	db.card = first
+	for _, mode := range []string{"process", "refresh", "images"} {
+		db.expect(cardWrite{mode: mode}, 0, store.ErrConflict)
 		post("mode="+mode+"&snapshot_id=0", 409)
 	}
-	var count int
-	if err = db.DB.QueryRow(`SELECT count(*) FROM jobs`).Scan(&count); err != nil || count != 1 {
-		t.Fatal(count, err)
-	}
+	db.expect(cardWrite{mode: "retry", failed: 1}, 0, store.ErrConflict)
+	post("mode=retry&failed_job_id=1&snapshot_id=0", 409)
+	db.expect(cardWrite{mode: "rebuild"}, 0, store.ErrInvalid)
+	post("mode=rebuild&snapshot_id=0", 422)
+	db.expect(cardWrite{mode: "rebuild", snapshot: 1}, 0, store.ErrConflict)
+	post("mode=rebuild&snapshot_id=1", 409)
 	get("/read?snapshot_id=1", 409)
 	if obs.Reason != "snapshot_changed" || obs.Outcome == "served" {
 		t.Fatal("смена редакции", obs.Reason, obs.Outcome)
@@ -251,11 +230,12 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 				t.Fatal(want, v.Data.Content)
 			}
 		}
-		for _, bad := range []string{"outside.invalid", "hidden()", "iframe", "<script", "onerror", cardImage, h.Key} {
+		for _, bad := range []string{"outside.invalid", "hidden()", "iframe", "<script", "onerror", cardImage, pair.HTML.Key} {
 			if strings.Contains(v.Data.Content, bad) {
 				t.Fatal(bad, v.Data.Content)
 			}
 		}
+		db.imageVersion = obs.SnapshotID
 		if w := call(coreRequest("GET", asset, nil), 200); w.Header().Get("Content-Type") != "image/png" {
 			t.Fatal(w.Header())
 		}
@@ -272,53 +252,45 @@ func TestUIArticleUploadAndReader(t *testing.T) {
 			t.Fatal(w.Header())
 		}
 	}
+	db.expect(cardWrite{mode: "refresh", snapshot: 2}, 3, nil)
 	post("mode=refresh&snapshot_id=2", 200)
-	j, err := db.Claim(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = db.RecordCheck(ctx, j, "HTTP 403", true, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Fail(ctx, j, "HTTP 403", true, nil); err != nil {
-		t.Fatal(err)
-	}
+	db.card.CheckError = "HTTP 403"
+	db.card.Latest = store.CardJob{ID: 3, Operation: "refresh", State: "failed", SourceFailure: true, Error: "HTTP 403"}
 	if body := get("", 200).Body.String(); !strings.Contains(body, "HTTP 403") || !strings.Contains(body, `"SourceOnly":true`) {
 		t.Fatal(body)
 	}
 	get("/read?snapshot_id=2", 200)
-	for _, mode := range []string{"images", "rebuild"} {
+	for i, mode := range []string{"images", "rebuild"} {
+		job := int64(4 + 2*i)
+		db.expect(cardWrite{mode: mode, snapshot: 2}, job, nil)
 		post("mode="+mode+"&snapshot_id=2", 200)
-		active, err := db.Claim(ctx, nil)
-		if err != nil || active.Operation != mode || active.HTMLID != h.ID {
-			t.Fatalf("%s: %v %v", mode, active, err)
+		if obs.JobID != job || obs.Mode != mode || obs.Outcome != "queued" {
+			t.Fatal("постановка задания", obs.JobID, obs.Mode, obs.Outcome)
 		}
-		if err = db.Fail(ctx, active, "Ошибка обработки", false, nil); err != nil {
-			t.Fatal(err)
+		db.card.Latest = store.CardJob{ID: job, Operation: mode, State: "failed", HTMLID: pair.HTML.ID, Error: "Ошибка обработки"}
+		db.card.RetryID = job
+		if body := get("", 200).Body.String(); !strings.Contains(body, `"CanRetry":true`) || !strings.Contains(body, `"RetryID":"`+uiID(job)+`"`) {
+			t.Fatal(body)
 		}
+		db.expect(cardWrite{mode: "retry", snapshot: 2, failed: 1}, 0, store.ErrConflict)
 		post("mode=retry&snapshot_id=2&failed_job_id=1", 409)
-		post("mode=retry&snapshot_id=2&failed_job_id="+uiID(active.ID), 200)
-		retry, err := db.Claim(ctx, nil)
-		if err != nil || retry.Operation != mode || retry.HTMLID != h.ID {
-			t.Fatalf("повтор %s: %v %v", mode, retry, err)
-		}
-		if err = db.Fail(ctx, retry, "Ошибка повтора", false, nil); err != nil {
-			t.Fatal(err)
+		db.expect(cardWrite{mode: "retry", snapshot: 2, failed: job}, job+1, nil)
+		post("mode=retry&snapshot_id=2&failed_job_id="+uiID(job), 200)
+		if obs.JobID != job+1 || obs.Mode != "retry" || obs.Outcome != "queued" {
+			t.Fatal("повтор задания", obs.JobID, obs.Mode, obs.Outcome)
 		}
 	}
-	if err = os.Remove(filepath.Join(db.Dir, h.Key)); err != nil {
-		t.Fatal(err)
-	}
+	delete(db.files, pair.HTML)
 	get("/read", 409)
 	get("/files/html", 409)
 	if obs.Reason != "artifact_damaged" || obs.SnapshotID != 2 || obs.Outcome == "served" {
 		t.Fatal("повреждение файла", obs.Reason, obs.SnapshotID, obs.Outcome)
 	}
-	if body := get("", 200).Body.String(); !strings.Contains(body, `"BadHTML":true`) {
+	if body := get("", 200).Body.String(); !strings.Contains(body, `"BadHTML":true`) || !strings.Contains(body, `"Status":"check"`) {
 		t.Fatal(body)
 	}
-	if c, err := db.Card(ctx, id); err != nil || c.Status != "saved" || c.Current.ID != 2 {
-		t.Fatal("GET изменил запись", c.Status, err)
+	if db.card.Status != "saved" || db.card.Current.ID != 2 {
+		t.Fatal("GET изменил запись", db.card.Status, db.card.Current.ID)
 	}
 }
 
@@ -380,25 +352,15 @@ func TestUIArticleDelete(t *testing.T) {
 }
 
 func TestUIArticleLongHistory(t *testing.T) {
-	s, db, id, path := cardFixture(t)
-	ctx := t.Context()
-	raw := `<article data-article-id="42"><h1>Пример</h1><div id="post-content-body">Первая версия</div></article>`
-	h, err := archive.Put(ctx, db.Dir, id, "html", "manual", []byte(raw))
-	if err != nil {
-		t.Fatal(err)
+	s, db, path := cardServer(t, cardURL)
+	v := db.savedPair("Пример", cardHTML, "# Пример")
+	db.card.History = make([]store.Snapshot, 5000)
+	for i := range db.card.History {
+		v.ID = int64(5000 - i)
+		db.card.History[i] = v
 	}
-	if err = db.EnqueueBrowser(ctx, h, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = worker.New(db, s.client).Once(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Writer.Exec(`WITH RECURSIVE seq(n) AS (SELECT 3 UNION ALL SELECT n+1 FROM seq WHERE n<5000)
- INSERT INTO snapshots(id,article_id,html_id,md_id,created_at,job_id,metadata)
- SELECT n,article_id,html_id,md_id,created_at,job_id,metadata FROM snapshots,seq WHERE id=2;
- UPDATE articles SET current_snapshot_id=5000`); err != nil {
-		t.Fatal(err)
-	}
+	db.card.History[4999].MD = store.Artifact{}
+	db.card.Current = db.card.History[0]
 	call := articleSession(t, s)
 	start := time.Now()
 	w := call(coreRequest("GET", articleAPI+path+"?snapshot=1", nil), 200)
@@ -410,29 +372,19 @@ func TestUIArticleLongHistory(t *testing.T) {
 			Paging  uiPage
 		}
 	}
-	if err = json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
 		t.Fatal(err)
 	}
 	d := p.Data
-	if d.Paging.Total == nil || *d.Paging.Total != 5000 || d.Paging.Page != 200 || d.Current.ID != "5000" || len(d.History) != 25 || d.History[24].ID != "1" {
+	if d.Paging.Total == nil || *d.Paging.Total != 5000 || d.Paging.Page != 200 || d.Current.ID != "5000" || len(d.History) != 25 || d.History[24].ID != "1" || d.History[24].HasMD {
 		t.Fatal("неверная страница истории")
 	}
 }
 
 func TestGenericBrowserHTMLAndCard(t *testing.T) {
-	s, db := coreServer(t)
-	ctx := t.Context()
+	s, db, path := cardServer(t, "https://notes.example/posts/storage")
 	tr := &sourceTransport{}
 	s.client.Transport = tr
-	a, err := source.Resolve("https://notes.example/posts/storage")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _, err := db.AddArticle(ctx, a, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := "/articles/" + string(id)
 	call := articleSession(t, s)
 	cookie, token, _ := coreSession(t, s)
 	const head = `<link rel="canonical" href="/posts/storage">`
@@ -467,28 +419,18 @@ func TestGenericBrowserHTMLAndCard(t *testing.T) {
 			t.Errorf("форма не объясняет отказ %s", tc.code)
 		}
 	}
-	var n int
-	if err := db.DB.QueryRow(`SELECT (SELECT count(*) FROM jobs)+(SELECT count(*) FROM artifacts)`).Scan(&n); err != nil || n != 0 {
-		t.Fatal("запись до проверки HTML", n, err)
-	}
 	raw := head + `<article><h1>Проверка</h1><div itemprop="articleBody">` + strings.Repeat(`<p>`+strings.Repeat("Абзац статьи. ", 10)+`</p>`, 2) + `<p>Конец статьи</p><img src="https://habrastorage.org/test.png"><script>PRIVATE</script></div></article>`
+	db.expect(cardWrite{mode: "browser", html: raw}, 2, nil)
 	coreResponse(t, s, cardUpload(t, path, cookie, token, raw, ""), 303)
-	if _, err := worker.New(db, s.client).Once(ctx); err != nil {
-		t.Fatal(err)
+	meta, md := cardDocument(t, db.card.Address, raw)
+	db.savedPair(meta.Title, raw, md)
+	if body := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String(); !strings.Contains(body, "Из браузера") || !strings.Contains(body, "Нет данных о проверке") {
+		t.Fatal("неверное происхождение копии")
 	}
-	card, err := db.Card(ctx, id)
-	if err != nil || !card.ManualPair || card.CheckedAt != nil {
-		t.Fatal("неверное происхождение копии", err)
-	}
-	coreResponse(t, s, cardPost(path, cookie, token, "refresh", ""), 303)
-	j, err := db.Claim(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db.expect(cardWrite{mode: "refresh", snapshot: 2}, 3, nil)
+	coreResponse(t, s, cardPost(path, cookie, token, "refresh", "", "2"), 303)
 	reason := source.ErrMismatchedID.Error()
-	if err := db.FailDownload(ctx, j, reason, false, false, nil); err != nil {
-		t.Fatal(err)
-	}
+	db.card.Latest = store.CardJob{ID: 3, Operation: "refresh", State: "failed", Error: reason}
 	for _, prefix := range []string{"", articleAPI} {
 		get := func(suffix string) string {
 			r := coreRequest("GET", prefix+path+suffix, nil)
@@ -497,7 +439,7 @@ func TestGenericBrowserHTMLAndCard(t *testing.T) {
 			}
 			return call(r, 200).Body.String()
 		}
-		if body := get(""); !strings.Contains(body, reason) || !strings.Contains(body, a.URL) {
+		if body := get(""); !strings.Contains(body, reason) || !strings.Contains(body, db.card.Address.URL) {
 			t.Error("в карточке нет причины или оригинала", prefix)
 		}
 		if body := get("/read"); !strings.Contains(body, "Конец статьи") || strings.Contains(body, "PRIVATE") || strings.Contains(body, "habrastorage.org") {

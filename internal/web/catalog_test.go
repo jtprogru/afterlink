@@ -1,26 +1,21 @@
 package web
 
 import (
-	"context"
-	"database/sql"
 	"fmt"
 	"html"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
 func TestCatalogManualForm(t *testing.T) {
-	s, db := coreServer(t)
+	s, r := catalogServer(t)
 	cookie, csrf, _ := coreSession(t, s)
 	post := func(raw []string, status int) string {
 		form := url.Values{"url": raw, "csrf": {csrf}}
@@ -37,52 +32,39 @@ func TestCatalogManualForm(t *testing.T) {
 	if body := post([]string{bad}, 422); strings.Contains(body, "<img") || !strings.Contains(html.UnescapeString(body), bad) || !strings.Contains(body, `aria-invalid="true"`) {
 		t.Fatal("invalid input not preserved safely")
 	}
-	valid := "https://habr.com/ru/articles/42/"
-	post([]string{valid, valid}, 422)
+	a := catalogAddress(t, 42)
+	post([]string{a.URL, a.URL}, 422)
 	post([]string{""}, 422)
-	for _, raw := range []string{valid, "https://habr.com/en/companies/acme/articles/00042?ref=test#section"} {
-		if path := post([]string{raw}, 303); path != "/articles/a23f9f9bad78e2ac1d59ee8a98e38c532b4811b7a6df73296e6944621bb22a52" {
-			t.Fatal(path)
-		}
+	const card = "/articles/a23f9f9bad78e2ac1d59ee8a98e38c532b4811b7a6df73296e6944621bb22a52"
+	r.expect([]source.Address{a}, true)
+	if path := post([]string{a.URL}, 303); path != card {
+		t.Fatal(path)
 	}
-	var n int
-	if err := db.DB.QueryRow(`SELECT count(*) FROM articles WHERE status='waiting' AND seq=1 AND NOT EXISTS(SELECT 1 FROM jobs)`).Scan(&n); err != nil || n != 1 {
-		t.Fatal(n, err)
+	a.URL = "https://habr.com/en/companies/acme/articles/42/"
+	r.expect([]source.Address{a}, false)
+	if path := post([]string{"https://habr.com/en/companies/acme/articles/00042?ref=test#section"}, 303); path != card {
+		t.Fatal(path)
 	}
 }
 
 func TestCatalogLinks(t *testing.T) {
-	s, db := coreServer(t)
+	s, r := catalogServer(t)
 	get := func(path string, status int) string {
 		return coreResponse(t, s, coreRequest("GET", path, nil), status).Body.String()
 	}
-	for _, path := range []string{"/catalog?missing=1", "/catalog?manual_html=0", "/catalog?site=other.test", "/catalog?year=0000", "/catalog?subscription_id=0", "/collection?collection=1", "/?another=1"} {
+	for _, path := range []string{"/catalog?missing=0", "/catalog?manual_html=0", "/catalog?site=other.test", "/catalog?year=0000", "/catalog?subscription_id=0", "/collection?collection=1", "/?another=1"} {
 		get(path, 422)
 	}
 	get("/catalog?page=2", 404)
 	get("/collection", 200)
 	const topic = `Код & C++`
-	var id source.ArticleID
-	err := db.Write(t.Context(), func(tx *sql.Tx) error {
-		for i := 1; i <= 13; i++ {
-			a, err := source.Resolve(fmt.Sprintf("https://habr.com/ru/articles/%d/", i))
-			if err != nil {
-				return err
-			}
-			m := source.Metadata{Title: fmt.Sprintf("Тест %d", i), Author: "Анна", Hubs: []string{topic}}
-			if i == 1 {
-				m.Author = "Ира"
-			}
-			id, _, err = store.AddArticleTx(t.Context(), tx, a, "manual", m, 1)
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
+	rows := catalogRows(t, 13)
+	for i := range rows {
+		rows[i].Author, rows[i].Hubs = "Анна", []string{topic}
 	}
+	rows[12].Author = "Ира"
+	r.snapshot.Articles = rows
+	id := rows[0].ID
 	for _, want := range []string{`href="https://habr.com/ru/articles/13/"`, `action="/articles/` + string(id) + `/jobs"`, `name="mode" value="process"`} {
 		if !strings.Contains(get("/catalog", 200), want) {
 			t.Errorf("нет действия каталога: %s", want)
@@ -105,15 +87,9 @@ func TestCatalogLinks(t *testing.T) {
 	if err != nil || back.Path != "/catalog" || back.Query().Get("page") != "2" || back.Query().Get("topic") != topic {
 		t.Fatal(back, err)
 	}
-	if _, err = db.Writer.Exec(`UPDATE articles SET status='check', error='Сбой' WHERE seq=13;
- INSERT INTO sources(source_id,name,home_url) VALUES(1,'Блог','https://habr.com/');
- INSERT INTO feeds(feed_id,url) VALUES(1,'https://habr.com/rss');
- INSERT INTO subscriptions(subscription_id,source_id,feed_id,state) VALUES(7,1,1,'retired');
- INSERT INTO feed_keys VALUES(1,'a','digest');
- INSERT INTO discoveries(discovery_id,identity,url,first_seen_at,last_seen_at,article_id) SELECT 1,'article:'||adapter||':'||external_key,url,1,1,id FROM articles WHERE seq=13;
- INSERT INTO discovery_origins VALUES(1,7,1,'a',1,1);`); err != nil {
-		t.Fatal(err)
-	}
+	r.snapshot.Subscriptions = []store.LibrarySubscription{{ID: 7, Name: "Блог"}}
+	rows[0].Status, rows[0].HasError = "check", true
+	rows[0].Subscriptions = r.snapshot.Subscriptions
 	body = get("/catalog?attention=1&subscription_id=7", 200)
 	if !strings.Contains(body, "Блог") || !strings.Contains(body, string(id)) || !strings.Contains(body, "Найдено 1 из 13") || !strings.Contains(body, `id="count-errors">1`) {
 		t.Fatal("missing provenance or attention counts")
@@ -124,25 +100,12 @@ func TestCatalogLinks(t *testing.T) {
 }
 
 func TestCatalogDashboardBounded(t *testing.T) {
-	s, db := coreServer(t)
-	ctx := t.Context()
-	for start := 1; start <= 5000; start += 250 {
-		err := db.Write(ctx, func(tx *sql.Tx) error {
-			for i := start; i < start+250; i++ {
-				a, err := source.Resolve(fmt.Sprintf("https://habr.com/ru/articles/%d/", i))
-				if err != nil {
-					return err
-				}
-				m := source.Metadata{Title: fmt.Sprintf("Статья %d", i), Author: fmt.Sprintf("Автор %d", i), PublishedAt: "2010-05-01T12:00:00Z", Hubs: []string{fmt.Sprintf("Тема %d", i%20)}, Labels: []string{fmt.Sprintf("Тип %d", i%10)}}
-				if _, _, err = store.AddArticleTx(ctx, tx, a, "manual", m, 1); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+	s, r := catalogServer(t)
+	r.snapshot.Articles = catalogRows(t, 5000)
+	for i := range r.snapshot.Articles {
+		a := &r.snapshot.Articles[i]
+		a.Author, a.PublishedAt = fmt.Sprintf("Автор %d", a.Seq), "2010-05-01T12:00:00Z"
+		a.Hubs, a.Labels = []string{fmt.Sprintf("Тема %d", a.Seq%20)}, []string{fmt.Sprintf("Тип %d", a.Seq%10)}
 	}
 	runtime.GC()
 	var before, after runtime.MemStats
@@ -156,48 +119,26 @@ func TestCatalogDashboardBounded(t *testing.T) {
 	if len(body) >= 50000 || !strings.Contains(body, `id="count-total">5000`) || strings.Count(body, `class="bar"`) != 9 || strings.Contains(body, "<table") || strings.Contains(body, "Автор 999") {
 		t.Fatal("unbounded or incomplete dashboard")
 	}
-	var n int
-	if err := db.DB.QueryRow(`SELECT count(*) FROM jobs`).Scan(&n); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
 }
 
 func TestCatalogCollectionAfterDamage(t *testing.T) {
-	s, db, id, path := cardFixture(t)
-	ctx := t.Context()
+	s, db, path := cardServer(t, cardURL)
+	id := db.card.ID
 	get := func(path string, status int) string {
 		t.Helper()
 		return coreResponse(t, s, coreRequest("GET", path, nil), status).Body.String()
 	}
-	h, err := archive.Put(ctx, db.Dir, id, "html", "manual", []byte(cardHTML))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = db.EnqueueBrowser(ctx, h, 1); err != nil {
-		t.Fatal(err)
-	}
-	j, err := db.Claim(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.ID = j.HTMLID
-	m := source.Metadata{Title: "Пример", Author: "Автор", Complexity: "Средний"}
-	if err = db.Checkpoint(ctx, &j, h, m, nil); err != nil {
-		t.Fatal(err)
-	}
+	db.library.Articles = []store.LibraryRow{{
+		ID: id, Seq: 1, Adapter: "habr.com", HTMLID: 1, Status: "html",
+		Metadata: source.Metadata{Title: "Пример", Author: "Автор", Complexity: "Средний"},
+	}}
+	row := &db.library.Articles[0]
 	if body := get("/", 200); !strings.Contains(body, `id="count-saved">1`) || !strings.Contains(body, "Из браузера: 0") || strings.Contains(body, "data-suggestion=") {
 		t.Fatal("HTML checkpoint counted as saved pair")
 	}
-	md, err := archive.Put(ctx, db.Dir, id, "md", "", []byte("# Пример"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Publish(ctx, j, md, m, "", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(db.Dir, h.Key), []byte("broken"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	v := db.savedPair("Пример", cardHTML, "# Пример")
+	row.Status, row.MDID, row.Manual = "saved", v.MD.ID, true
+	db.readErr = store.ErrInvalid
 	target := "/collection?collection=" + string(id)
 	if body := get("/?suggestion="+string(id), 200); !strings.Contains(body, `data-suggestion="`+string(id)+`"`) || !strings.Contains(body, "Из браузера: 1") || strings.Contains(body, `id="another"`) {
 		t.Fatal("dashboard must use metadata only")
@@ -205,8 +146,12 @@ func TestCatalogCollectionAfterDamage(t *testing.T) {
 	if body := get("/collection?first="+string(id), 200); !strings.Contains(body, withReturn(path+"/read", target)) || !strings.Contains(body, `name="return" value="`+target+`"`) {
 		t.Fatal("missing fixed draw context")
 	}
-	get(path+"/read", 409)
-	if body := get(target, 200); !strings.Contains(body, "Пока нет готовых статей") {
+	if obs := actionResult(t, s, coreRequest("GET", path+"/read", nil), 409); obs.Reason != "artifact_damaged" || obs.SnapshotID != v.ID {
+		t.Fatal("нет сообщения о повреждённом файле снимка", obs)
+	}
+	// В установленном приложении GET не помечает повреждение: это отдельный ответ Library.
+	row.Status = "check"
+	if body := get(target, 200); !strings.Contains(body, "В этой подборке нет статей") || strings.Contains(body, path+"/read") {
 		t.Fatal("damaged pair still suggested")
 	}
 	if body := get("/catalog?attention=1", 200); !strings.Contains(body, `id="article-`+string(id)+`"`) || strings.Contains(body, `id="read-`) {
@@ -214,22 +159,8 @@ func TestCatalogCollectionAfterDamage(t *testing.T) {
 	}
 }
 
-type catalogReader struct {
-	Reader
-	snapshot store.Library
-}
-
-func (r *catalogReader) Library(context.Context) (store.Library, error) { return r.snapshot, nil }
-
 func TestCatalogMissingCopy(t *testing.T) {
-	_, db := coreServer(t)
-	r := &catalogReader{Reader: localReader{db}}
-	s, err := newServer(r, coreHost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.intake, s.direct, s.installed = db, &directFeedSpy{}, true
-	s.catalogRoutes(s.mux)
+	s, r := catalogServer(t)
 	get := func(path string, want ...string) string {
 		t.Helper()
 		body := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()

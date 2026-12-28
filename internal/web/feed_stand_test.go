@@ -26,6 +26,10 @@ type appLibrary struct {
 	action string
 }
 
+func (*appLibrary) Processing(context.Context, int64, int64) (store.Processing, error) {
+	return store.Processing{}, nil
+}
+
 func (a *appLibrary) RequiresArticleSeq() bool { return false }
 func (a *appLibrary) QueueArticle(_ context.Context, _ source.ArticleID, mode string, _, _ int64, _ ...int64) (int64, error) {
 	a.action = mode
@@ -44,12 +48,12 @@ func (a *appLibrary) SaveBrowserHTML(_ context.Context, _ source.ArticleID, expe
 }
 
 func TestNewInstalled(t *testing.T) {
-	_, db, id, path := cardFixture(t)
+	db, id, path := sampleReader(t)
 	feeds := &directFeedSpy{rows: []store.DirectFeed{{ID: 9, Host: "news.example", State: "paused", IntervalMinutes: 30}}}
 	lib := &appLibrary{standLibrary: standLibrary{
-		feedReader:  feedReader{localReader{db}, id, []store.LibrarySubscription{{ID: 9, Name: "news.example"}}},
-		DirectFeeds: feeds, Intake: db,
-	}, processingStore: db}
+		feedReader:  feedReader{db, id, []store.LibrarySubscription{{ID: 9, Name: "news.example"}}},
+		DirectFeeds: feeds, Intake: &intakeSpy{t: t},
+	}}
 	if _, err := NewInstalled(lib, &httpclient.Client{Transport: http.DefaultTransport}, coreHost, false); err == nil {
 		t.Fatal("установка не должна принимать подменный транспорт")
 	}
@@ -104,12 +108,12 @@ func TestNewInstalled(t *testing.T) {
 }
 
 func TestFeedStand(t *testing.T) {
-	_, db, id, path := cardFixture(t)
-	r := standLibrary{feedReader: feedReader{localReader{db}, id, []store.LibrarySubscription{{ID: 9, Name: "Новости"}}}, Intake: db}
+	db, id, path := sampleReader(t)
+	r := standLibrary{feedReader: feedReader{db, id, []store.LibrarySubscription{{ID: 9, Name: "Новости"}}}, Intake: &intakeSpy{t: t}}
 	if _, err := NewFeedStand(r, &httpclient.Client{}, coreHost); err == nil {
 		t.Fatal("нужен явный транспорт")
 	}
-	lib := &appLibrary{standLibrary: r, processingStore: db}
+	lib := &appLibrary{standLibrary: r}
 	app, err := NewDirect(lib, &httpclient.Client{Policy: httpclient.DefaultPolicy()}, coreHost, false)
 	if err != nil {
 		t.Fatal(err)

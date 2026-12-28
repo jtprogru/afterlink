@@ -49,7 +49,7 @@ ui-build: ## Собрать статику Nginx в frontend/dist
 
 ui-contract: ## Проверить браузерный API и защиту обоих контрактов
 	go test -count=1 -run '^(TestUI|TestArticlesAPI|TestAddArticlesAPI)' ./internal/web
-	go test -count=1 -tags=uiapi -run '^TestUIOnly' ./internal/web
+	go test -count=1 -tags=uiapi -run '^(TestUI|TestArticlesAPI|TestAddArticlesAPI)' ./internal/web
 	go test -tags=pgapp,uiapi ./cmd/afterlink
 	@test -z "$$(go list -tags=pgapp,uiapi -f '{{join .EmbedFiles " "}}' ./internal/web)"
 

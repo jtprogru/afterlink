@@ -1,7 +1,6 @@
 package web
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,9 +14,7 @@ import (
 )
 
 func TestUICatalog(t *testing.T) {
-	s, db := coreServer(t)
-	r := &catalogReader{Reader: localReader{db}}
-	s.reader = r
+	s, r := catalogServer(t)
 	preview, err := NewReadOnly(r, coreHost)
 	if err != nil {
 		t.Fatal(err)
@@ -61,10 +58,10 @@ func TestUICatalog(t *testing.T) {
 		}
 		return body.Data
 	}
-	for _, path := range []string{"catalog?page=0", "catalog?size=20", "catalog?size=10&size=50", "catalog?missing=1", "collection?collection=bad"} {
+	for _, path := range []string{"catalog?page=0", "catalog?size=20", "catalog?size=10&size=50", "catalog?missing=0", "collection?collection=bad"} {
 		coreResponse(t, s, coreRequest("GET", "/api/ui/v1/"+path, nil), 422)
 	}
-	if d := get(s, "dashboard", "dashboard"); d.Recent == nil || d.Older == nil || d.Suggestion != nil || d.Missing != nil {
+	if d := get(s, "dashboard", "dashboard"); d.Recent == nil || d.Older == nil || d.Suggestion != nil || d.Missing == nil || *d.Missing != 0 {
 		t.Fatal("пустой обзор", d)
 	}
 	if d := get(s, "collection", "collection"); d.Items == nil || len(d.Items) != 0 {
@@ -135,8 +132,10 @@ func TestUICatalog(t *testing.T) {
 			t.Fatal("размер страницы", size, d.Paging)
 		}
 	}
-	if d = get(preview, "catalog?missing=1", "catalog"); d.Missing == nil || *d.Missing != 1 || len(d.Items) != 1 || d.Items[0].CanProcess {
-		t.Fatal("недоступны без копии", d)
+	for _, server := range []http.Handler{s, preview} {
+		if d = get(server, "catalog?missing=1", "catalog"); d.Missing == nil || *d.Missing != 1 || len(d.Items) != 1 || d.Items[0].CanProcess {
+			t.Fatal("недоступны без копии", d)
+		}
 	}
 	if d = get(preview, "catalog?unavailable=1&manual_html=1&subscription_id=9007199254740993", "catalog"); len(d.Items) != 1 || !d.Items[0].Readable {
 		t.Fatal("совместные фильтры", d)
@@ -173,24 +172,8 @@ func TestUICatalog(t *testing.T) {
 }
 
 func TestUICatalogLongPage(t *testing.T) {
-	s, db := coreServer(t)
-	ctx := t.Context()
-	for first := 1; first <= 5000; first += 500 {
-		if err := db.Write(ctx, func(tx *sql.Tx) error {
-			for i := first; i < first+500; i++ {
-				a, err := source.Resolve(fmt.Sprintf("https://habr.com/ru/articles/%d/", i))
-				if err != nil {
-					return err
-				}
-				if _, _, err = store.AddArticleTx(ctx, tx, a, "manual", source.Metadata{Title: fmt.Sprintf("Статья %d", i)}, 1); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	s, r := catalogServer(t)
+	r.snapshot.Articles = catalogRows(t, 5000)
 	const path = "/catalog?size=25&page=200"
 	start := time.Now()
 	w := coreResponse(t, s, coreRequest("GET", uiPrefix+path, nil), 200)
@@ -221,7 +204,7 @@ func TestUICatalogLongPage(t *testing.T) {
 }
 
 func TestUICatalogAddAndProcess(t *testing.T) {
-	s, _ := coreServer(t)
+	s, r := catalogServer(t)
 	call := articleSession(t, s)
 	post := func(path, body string, status int) string {
 		t.Helper()
@@ -230,21 +213,32 @@ func TestUICatalogAddAndProcess(t *testing.T) {
 	if bad := post("/articles", "url=https://private.invalid/", 422); !strings.Contains(bad, "invalid_article_url") || strings.Contains(bad, "private.invalid") {
 		t.Fatal("небезопасный ответ на ошибку ввода", bad)
 	}
+	a := catalogAddress(t, 17)
+	r.expect([]source.Address{a}, true)
 	var saved struct{ Target string }
-	if err := json.Unmarshal([]byte(post("/articles", "url=https://habr.com/ru/articles/17/", 200)), &saved); err != nil {
+	if err := json.Unmarshal([]byte(post("/articles", "url="+a.URL, 200)), &saved); err != nil {
 		t.Fatal(err)
 	}
+	if r.want != nil || saved.Target != "/articles/"+string(a.ArticleID()) {
+		t.Fatal("статья не добавлена или неверная ссылка на карточку", saved.Target)
+	}
+	r.snapshot.Articles = []store.LibraryRow{{ID: a.ArticleID(), Seq: 1, Adapter: a.Adapter, URL: a.URL, Status: "waiting"}}
 	check := func(canProcess bool) {
 		t.Helper()
 		w := call(coreRequest("GET", "/api/ui/v1/catalog", nil), 200)
 		var d struct {
 			Data struct{ Items []uiCatalogItem }
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || len(d.Data.Items) != 1 || d.Data.Items[0].CanProcess != canProcess || d.Data.Items[0].Readable {
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || len(d.Data.Items) != 1 || d.Data.Items[0].ID != string(a.ArticleID()) || d.Data.Items[0].CanProcess != canProcess || d.Data.Items[0].Readable {
 			t.Fatalf("действия после добавления или обработки: %s (%v)", w.Body.String(), err)
 		}
 	}
 	check(true)
+	r.process = a.ArticleID()
 	post(saved.Target+"/jobs", "mode=process&snapshot_id=0", 200)
+	if r.process != "" {
+		t.Fatal("обработка не запрошена")
+	}
+	r.snapshot.Articles[0].Active = "queued"
 	check(false)
 }

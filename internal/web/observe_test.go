@@ -17,7 +17,7 @@ import (
 )
 
 func TestObservedRoutes(t *testing.T) {
-	s, _ := coreServer(t)
+	s := mockServer(t, &emptyApp{})
 	var out bytes.Buffer
 	ctx := logging.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&out, nil)))
 	h := ObserveHTTP(s)
@@ -52,7 +52,7 @@ func TestObservedRoutes(t *testing.T) {
 }
 
 func TestObserveBoundary(t *testing.T) {
-	s, _ := coreServer(t)
+	s := mockServer(t, &emptyApp{})
 	var out bytes.Buffer
 	ctx := logging.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&out, nil)))
 	h := ObserveHTTP(s)
@@ -159,7 +159,7 @@ func TestObserveBrokenClient(t *testing.T) {
 }
 
 func TestObservePartial(t *testing.T) {
-	s, _ := coreServer(t)
+	s := mockServer(t, &emptyApp{})
 	s.mux.HandleFunc("GET /broken", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(202)
 		_, _ = w.Write([]byte("secret"))

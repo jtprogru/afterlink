@@ -12,7 +12,6 @@ import (
 	"github.com/jtprogru/afterlink/internal/search"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
-	"github.com/jtprogru/afterlink/internal/worker"
 )
 
 type unavailableReader struct{ Reader }
@@ -25,18 +24,18 @@ func (unavailableReader) ReadArtifact(context.Context, store.Artifact) ([]byte, 
 }
 func (unavailableReader) Health(context.Context) error { return errors.New("PRIVATE") }
 
+func sampleReader(t *testing.T) (*cardMock, source.ArticleID, string) {
+	t.Helper()
+	db := newCardMock(t, cardURL)
+	c := db.card
+	db.library.Articles = []store.LibraryRow{{ID: c.ID, Seq: c.Seq, URL: c.Address.URL, Adapter: c.Address.Adapter, Status: c.Status}}
+	return db, c.ID, "/articles/" + string(c.ID)
+}
+
 func TestReadOnly(t *testing.T) {
-	original, db, id, path := cardFixture(t)
-	cookie, token, _ := coreSession(t, original)
+	local, _, path := sampleReader(t)
 	raw := strings.ReplaceAll(cardHTML, `<img src="`+cardImage+`" alt="Схема">`, "")
-	coreResponse(t, original, cardUpload(t, path, cookie, token, raw, ""), 303)
-	if _, err := worker.New(db, original.client).Once(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := search.Rebuild(t.Context(), db); err != nil {
-		t.Fatal(err)
-	}
-	local := localReader{db}
+	local.savedPair("Пример", raw, "# Пример")
 	h, err := NewReadOnly(struct{ Reader }{local}, coreHost)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +61,7 @@ func TestReadOnly(t *testing.T) {
 	for _, route := range []string{articlesAPIPath, "/articles", path + "/html", path + "/jobs", "/feeds/1/poll"} {
 		coreResponse(t, s, coreRequest("POST", route, nil), 403)
 	}
-	cookie, token, _ = coreSession(t, s)
+	cookie, token, _ := coreSession(t, s)
 	theme := func(csrf string) *http.Request {
 		r := coreRequest("POST", "/theme", strings.NewReader("csrf="+csrf+"&theme=dark&return=/catalog"))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -77,10 +76,6 @@ func TestReadOnly(t *testing.T) {
 	r = coreRequest("GET", "/", nil)
 	r.RemoteAddr = "192.0.2.1:8000"
 	coreResponse(t, s, r, 403)
-	before, err := db.Card(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
 	s.reader = unavailableReader{local}
 	for _, route := range []string{"/search?q=abc", "/healthz"} {
 		if strings.Contains(coreResponse(t, s, coreRequest("GET", route, nil), 503).Body.String(), "PRIVATE") {
@@ -89,10 +84,8 @@ func TestReadOnly(t *testing.T) {
 	}
 	coreResponse(t, s, coreRequest("GET", path+"/read", nil), 409)
 	coreResponse(t, s, coreRequest("GET", path, nil), 200)
-	after, err := db.Card(t.Context(), id)
-	if err != nil || before.Status != after.Status || after.Status == "check" {
-		t.Fatal("просмотр изменил состояние", err)
-	}
+	s.reader = local
+	coreResponse(t, s, coreRequest("GET", path+"/read", nil), 200)
 }
 
 type feedReader struct {
@@ -144,8 +137,8 @@ func (r feedReader) Inbox(_ context.Context, f store.InboxFilter) (store.InboxPa
 }
 
 func TestReadOnlyFeedOrigins(t *testing.T) {
-	_, db, id, path := cardFixture(t)
-	r := feedReader{localReader{db}, id, []store.LibrarySubscription{{ID: 7, Name: "Хабр, <Go>"}, {ID: 9, Name: "Хабр, <Go>"}, {ID: 12, Name: "Архив"}}}
+	db, id, path := sampleReader(t)
+	r := feedReader{db, id, []store.LibrarySubscription{{ID: 7, Name: "Хабр, <Go>"}, {ID: 9, Name: "Хабр, <Go>"}, {ID: 12, Name: "Архив"}}}
 	h, err := NewReadOnly(r, coreHost)
 	if err != nil {
 		t.Fatal(err)

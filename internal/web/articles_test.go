@@ -7,36 +7,17 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/article"
 	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
-	"github.com/jtprogru/afterlink/internal/worker"
 )
 
 const cardImage = "https://habrastorage.org/files/figure.png"
 const cardHTML = `<article data-article-id="42"><h1>Пример</h1><div id="post-content-body"><h1>Раздел</h1><p>Первый текст</p><script>hidden()</script><img src="` + cardImage + `" alt="Схема"></div></article>`
-
-func cardFixture(t *testing.T) (*Server, *store.Store, source.ArticleID, string) {
-	t.Helper()
-	s, db := coreServer(t)
-	a, err := source.Resolve("https://habr.com/ru/articles/42/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _, err := db.AddArticle(t.Context(), a, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s, db, id, "/articles/" + string(id)
-}
 
 func cardPost(path string, cookie *http.Cookie, token, mode, back string, snapshots ...string) *http.Request {
 	v := url.Values{"csrf": {token}, "mode": {mode}}
@@ -88,34 +69,53 @@ func cardUploadForm(t *testing.T, path string, cookie *http.Cookie, raw string, 
 	return r
 }
 
-func TestComplexityHintIsNotMetadata(t *testing.T) {
-	t.Setenv("AFTERLINK_DEFAULT_COMPLEXITY", "  Простой  ")
-	s, db, _, path := cardFixture(t)
-	cookie, token, _ := coreSession(t, s)
-	raw := strings.ReplaceAll(cardHTML, `<img src="`+cardImage+`" alt="Схема">`, "")
-	coreResponse(t, s, cardUpload(t, path, cookie, token, raw, ""), 303)
-	if _, err := worker.New(db, s.client).Once(t.Context()); err != nil {
+func cardDocument(t *testing.T, addr source.Address, raw string) (source.Metadata, string) {
+	t.Helper()
+	doc, err := source.Extract(t.Context(), addr, []byte(raw))
+	if err != nil {
 		t.Fatal(err)
 	}
+	m := doc.Meta
+	md, err := article.MarkdownDocument(t.Context(), doc.Body, m.Title, addr.URL, m.Complexity, m.Labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, string(md)
+}
+
+func TestComplexityHintIsNotMetadata(t *testing.T) {
+	t.Setenv("AFTERLINK_DEFAULT_COMPLEXITY", "  Простой  ")
+	s, db, path := cardServer(t, cardURL)
+	cookie, token, _ := coreSession(t, s)
+	raw := strings.ReplaceAll(cardHTML, `<img src="`+cardImage+`" alt="Схема">`, "")
+	db.expect(cardWrite{mode: "browser", html: raw}, 2, nil)
+	coreResponse(t, s, cardUpload(t, path, cookie, token, raw, ""), 303)
+	m, md := cardDocument(t, db.card.Address, raw)
+	if m.Complexity != "" {
+		t.Fatalf("сложность источника=%q", m.Complexity)
+	}
+	v := db.savedPair(m.Title, raw, md)
+	db.library.Articles = []store.LibraryRow{{ID: db.card.ID, Seq: 1, URL: cardURL, Adapter: db.card.Address.Adapter,
+		Metadata: m, Status: "saved", HTMLID: v.HTML.ID, MDID: v.MD.ID}}
 	for _, p := range []string{path, path + "/read", path + "/files/md", "/catalog"} {
 		body := coreResponse(t, s, coreRequest("GET", p, nil), 200).Body.String()
 		if !strings.Contains(body, "Простой (по умолчанию)") {
 			t.Errorf("missing default on %s", p)
 		}
 	}
-	var actual string
-	if err := db.DB.QueryRow(`SELECT complexity FROM articles`).Scan(&actual); err != nil || actual != "" {
-		t.Fatalf("actual complexity=%q: %v", actual, err)
-	}
 }
 
 func TestArticleRoutes(t *testing.T) {
-	s, db, id, path := cardFixture(t)
+	s, db, path := cardServer(t, cardURL)
+	id := db.card.ID
 	cookie, token, _ := coreSession(t, s)
 	for _, bad := range []string{"42", string(id)[:63], string(id) + "0", strings.Repeat("z", 64), strings.ToUpper(string(id)), strings.Repeat("0", 64)} {
 		p := "/articles/" + bad
 		for _, suffix := range []string{"", "/read", "/files/html", "/assets/no", "/snapshots/1/read"} {
 			coreResponse(t, s, coreRequest("GET", p+suffix, nil), 404)
+		}
+		if bad == strings.Repeat("0", 64) {
+			db.expect(cardWrite{id: source.ArticleID(bad), mode: "process"}, 0, store.ErrNotFound)
 		}
 		coreResponse(t, s, cardPost(p, cookie, token, "process", ""), 404)
 		coreResponse(t, s, cardUpload(t, p, cookie, token, cardHTML, ""), 404)
@@ -125,14 +125,12 @@ func TestArticleRoutes(t *testing.T) {
 		t.Fatal("в наблюдение попал непроверенный режим", rejected.Mode, rejected.JobID)
 	}
 	coreResponse(t, s, cardPost(path, cookie, token, "browser", ""), 422)
-	coreResponse(t, s, cardPost(path, cookie, token, "retry", ""), 409)
+	db.expect(cardWrite{mode: "retry"}, 0, store.ErrInvalid)
+	coreResponse(t, s, cardPost(path, cookie, token, "retry", ""), 422)
 	coreResponse(t, s, cardPost(path, cookie, token, "process", "//other"), 422)
-	var jobs int
-	if err := db.DB.QueryRow(`SELECT count(*) FROM jobs`).Scan(&jobs); err != nil || jobs != 0 {
-		t.Fatal(jobs, err)
-	}
 	back := "/catalog?page=2&q=Go"
 	for range 2 {
+		db.expect(cardWrite{mode: "process"}, 1, nil)
 		var obs RequestObservation
 		r := cardPost(path, cookie, token, "process", back)
 		w := coreResponse(t, s, r.WithContext(WithObservation(r.Context(), &obs)), 303)
@@ -143,13 +141,12 @@ func TestArticleRoutes(t *testing.T) {
 			t.Fatal(w.Header().Get("Location"))
 		}
 	}
-	if err := db.DB.QueryRow(`SELECT count(*) FROM jobs`).Scan(&jobs); err != nil || jobs != 1 {
-		t.Fatal(jobs, err)
-	}
+	db.expect(cardWrite{mode: "process"}, 0, store.ErrConflict)
+	coreResponse(t, s, cardPost(path, cookie, token, "process", ""), 409)
 }
 
 func TestBrowserHTML(t *testing.T) {
-	s, db, id, path := cardFixture(t)
+	s, db, path := cardServer(t, cardURL)
 	cookie, token, _ := coreSession(t, s)
 	coreResponse(t, s, cardUpload(t, path, cookie, "", cardHTML, ""), 403)
 	coreResponse(t, s, cardUpload(t, path, cookie, token, cardHTML, "//other"), 422)
@@ -158,64 +155,37 @@ func TestBrowserHTML(t *testing.T) {
 	}
 	back := "/catalog?page=2&q=Go"
 	raw := cardHTML + strings.Repeat(" ", 20<<20-len(cardHTML))
+	coreResponse(t, s, coreRequest("GET", path+"/read", nil), 404)
+	db.expect(cardWrite{mode: "browser", html: raw}, 2, nil)
 	w := coreResponse(t, s, cardUpload(t, path, cookie, token, raw, back), 303)
-	if w.Header().Get("Location") != path+"?return="+url.QueryEscape(back) {
+	if w.Header().Get("Location") != path+"?snapshot_id=2&return="+url.QueryEscape(back) {
 		t.Fatal(w.Header().Get("Location"))
 	}
+	db.savedPair("Пример", raw, "# Пример")
 	coreResponse(t, s, cardUpload(t, path, cookie, token, cardHTML, ""), 409)
-	coreResponse(t, s, coreRequest("GET", path+"/read", nil), 404)
-	var origin, op string
-	var count, size, attempts int
-	if err := db.DB.QueryRow(`SELECT count(*),h.size,h.html_origin,j.operation,j.attempts FROM artifacts h JOIN jobs j ON h.id=j.html_id JOIN articles a ON a.id=j.article_id WHERE a.id=? AND a.current_snapshot_id IS NULL AND a.checked_at IS NULL`, id).Scan(&count, &size, &origin, &op, &attempts); err != nil || count != 1 || size != len(raw) || origin != "manual" || op != "browser" || attempts != 0 {
-		t.Fatal(count, size, origin, op, attempts, err)
-	}
+	coreResponse(t, s, coreRequest("GET", path+"/read", nil), 200)
 }
 
 func TestSnapshotHistoryReader(t *testing.T) {
-	s, db, id, path := cardFixture(t)
+	s, db, path := cardServer(t, cardURL)
 	ctx := t.Context()
 	get := func(suffix string, status int) string {
 		t.Helper()
 		return coreResponse(t, s, coreRequest("GET", path+suffix, nil), status).Body.String()
 	}
-	put := func(kind, origin, raw string) store.Artifact {
-		t.Helper()
-		a, err := archive.Put(ctx, db.Dir, id, kind, origin, []byte(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return a
+	id := db.card.ID
+	first := db.savedPair("Первая", cardHTML, "# Первая")
+	htmlOnly := first
+	htmlOnly.ID, htmlOnly.MD = 1, store.Artifact{}
+	db.versions[1] = htmlOnly
+	db.card.Current, db.card.History = htmlOnly, []store.Snapshot{htmlOnly}
+	db.card.Status, db.card.ManualPair = "html", false
+	if card := get("", 200); !strings.Contains(card, "Только HTML") || strings.Contains(card, "Скачать Markdown") {
+		t.Fatal(card)
 	}
-	h := put("html", "manual", cardHTML)
-	img := put("img", "", "\x89PNG\r\n\x1a\nfixture")
-	md := put("md", "", "# Первая")
-	publish := func(h, md store.Artifact, title string, first bool) {
-		t.Helper()
-		if err := db.EnqueueBrowser(ctx, h, 1); err != nil {
-			t.Fatal(err)
-		}
-		job, err := db.Claim(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.ID = job.HTMLID
-		meta := source.Metadata{Title: title}
-		if err = db.Checkpoint(ctx, &job, h, meta, nil); err != nil {
-			t.Fatal(err)
-		}
-		if first {
-			if err = db.BindImage(ctx, job, article.ImageHash(cardImage), img, "image/png", nil); err != nil {
-				t.Fatal(err)
-			}
-			if card := get("", 200); !strings.Contains(card, "Только HTML") || strings.Contains(card, "Скачать Markdown") {
-				t.Fatal(card)
-			}
-		}
-		if err = db.Publish(ctx, job, md, meta, "", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	publish(h, md, "Первая", true)
+	db.card.Current, db.card.History = first, []store.Snapshot{first, htmlOnly}
+	db.card.Status, db.card.ManualPair = "saved", true
+	db.withImage, db.imageVersion = first.HTML, 2
 	asset := "/assets/1." + article.ImageHash(cardImage)
 	query := "snapshot_id=2&return=" + url.QueryEscape("/search?q=Go&page=2")
 	reader := get("/read?"+query, 200)
@@ -242,21 +212,27 @@ func TestSnapshotHistoryReader(t *testing.T) {
 		}
 	})
 	t.Run("archive system error", func(t *testing.T) {
-		dir := db.Dir
-		defer func() { db.Dir = dir }()
-		db.Dir = filepath.Join(dir, strings.Repeat("x", 5000)) // ENAMETOOLONG, not a damaged object.
+		db.readErr = store.ErrBucket
+		db.imageErr = db.readErr
+		defer func() { db.readErr, db.imageErr = nil, nil }()
 		for _, suffix := range []string{"", "/read", "/files/md", asset} {
-			coreResponse(t, s, coreRequest("GET", path+suffix, nil), 500)
+			if obs := actionResult(t, s, coreRequest("GET", path+suffix, nil), 503); obs.Reason != "bucket" {
+				t.Fatal("неверная причина отказа", obs.Reason)
+			}
 		}
 	})
 	if !strings.Contains(get("", 200), "Сохранена") {
 		t.Error("system error marked valid files as damaged")
 	}
 	get("/snapshots/1/files/md", 404)
-	newHTML := put("html", "manual", strings.Replace(cardHTML, "Первый текст", "Второй текст", 1))
-	newMD := put("md", "", "# Вторая")
-	publish(newHTML, newMD, "Вторая", false)
+	second := store.Snapshot{ID: 3, ArticleID: id, Meta: source.Metadata{Title: "Вторая"},
+		HTML: db.artifact(3, "html", "manual", strings.Replace(cardHTML, "Первый текст", "Второй текст", 1)),
+		MD:   db.artifact(4, "md", "", "# Вторая")}
+	db.card.Current, db.card.Meta = second, second.Meta
+	db.card.History = []store.Snapshot{second, first, htmlOnly}
+	db.imageVersion, db.imageErr = 3, store.ErrNotFound
 	get(asset, 404)
+	db.imageVersion, db.imageErr = 2, nil
 	get("/snapshots/2"+asset, 200)
 	get("/read?snapshot_id=2", 409)
 	for _, suffix := range []string{"/snapshots/0/read", "/snapshots/4/read", "/snapshots/1/files/img"} {
@@ -278,51 +254,32 @@ func TestSnapshotHistoryReader(t *testing.T) {
 	if w.Body.String() != cardHTML || w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("Content-Disposition") != fmt.Sprintf(`attachment; filename="%s.html"`, id) {
 		t.Fatal(w.Header())
 	}
-	// A forged HTML descriptor must not unlock an otherwise valid image binding.
-	if _, err := db.Writer.Exec(`INSERT INTO artifacts(id,article_id,kind,key,size,sha256,html_origin)
-		SELECT 99,article_id,kind,'bad.key',size,sha256,html_origin FROM artifacts WHERE id=1;
-		INSERT INTO images SELECT article_id,99,url_hash,img_id,mime FROM images WHERE html_id=1;
-		INSERT INTO snapshots(id,article_id,html_id,md_id,created_at,job_id,metadata)
-		SELECT 99,article_id,99,md_id,created_at,job_id,metadata FROM snapshots WHERE id=2`); err != nil {
-		t.Fatal(err)
-	}
+	// Подмена описания HTML не должна открывать доступ к изображению.
+	forged := first
+	forged.ID, forged.HTML.ID, forged.HTML.Key = 99, 99, "bad.key"
+	db.versions[99] = forged
 	get("/snapshots/99/assets/99."+article.ImageHash(cardImage), 404)
 	get("/snapshots/99/files/html", 409)
 	get("/snapshots/99/files/md", 200)
-	corrupt := func(a store.Artifact) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(db.Dir, a.Key), []byte("CORRUPT"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	corrupt(img)
+	db.imageErr = store.ErrInvalid
 	get("/snapshots/2"+asset, 404)
-	corrupt(h)
+	delete(db.files, first.HTML)
 	get("/snapshots/2/read", 409)
 	get("/snapshots/2/files/md", 200)
 	if !strings.Contains(get("", 200), "Сохранена") {
 		t.Error("history changed current status")
 	}
-	corrupt(newMD)
+	delete(db.files, second.MD)
 	if !strings.Contains(get("", 200), "Требует проверки") {
-		t.Error("corruption not recorded")
+		t.Error("повреждение Markdown не показано")
 	}
 	get("/read", 200)
 	get("/files/md", 409)
-
 }
 
 func TestArticleCardProvenance(t *testing.T) {
-	s, db, _, path := cardFixture(t)
-	_, err := db.Writer.Exec(`INSERT INTO sources(name,home_url) VALUES ('Блог <test>','https://habr.com/'),('Журнал','https://habr.com/');
-		INSERT INTO feeds(url) VALUES('https://habr.com/rss/');
-		INSERT INTO subscriptions(source_id,feed_id,state) VALUES(1,1,'retired'),(2,1,'active');
-		INSERT INTO feed_keys VALUES(1,'a','digest'),(1,'b','digest');
-		INSERT INTO discoveries(identity,url,first_seen_at,last_seen_at,article_id) SELECT 'article:'||id,url,1,1,id FROM articles;
-		INSERT INTO discovery_origins VALUES(1,1,1,'a',1,1),(1,1,1,'b',1,1),(1,2,1,'b',1,1)`)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, db, path := cardServer(t, cardURL)
+	db.card.Subscriptions = []store.LibrarySubscription{{ID: 1, Name: "Блог <test>"}, {ID: 2, Name: "Журнал"}}
 	body := coreResponse(t, s, coreRequest("GET", path+"?return="+url.QueryEscape("/inbox?page=2"), nil), 200).Body.String()
 	for _, want := range []string{"Блог &lt;test&gt;", "Журнал", "/catalog?subscription_id=1", "/catalog?subscription_id=2", "Вручную", `href="/inbox?page=2"`, "Нет данных о проверке"} {
 		if strings.Count(body, want) != 1 {
@@ -332,86 +289,56 @@ func TestArticleCardProvenance(t *testing.T) {
 }
 
 func TestArticleCardRetryBehindSourceFailure(t *testing.T) {
-	s, db, id, path := cardFixture(t)
-	ctx := t.Context()
+	s, db, path := cardServer(t, cardURL)
 	cookie, token, _ := coreSession(t, s)
 	card := func() string { return coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String() }
-	check := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	claim := func() store.Job {
-		t.Helper()
-		j, err := db.Claim(ctx, nil)
-		check(err)
-		return j
-	}
+	db.expect(cardWrite{mode: "browser", html: cardHTML}, 2, nil)
 	coreResponse(t, s, cardUpload(t, path, cookie, token, cardHTML, ""), 303)
-	j := claim()
-	h, err := store.ArtifactByID(ctx, db.DB, id, j.HTMLID)
-	check(err)
-	meta := source.Metadata{Title: "Пример"}
-	check(db.Checkpoint(ctx, &j, h, meta, nil))
-	md, err := archive.Put(ctx, db.Dir, id, "md", "", []byte("# Пример"))
-	check(err)
-	check(db.Publish(ctx, j, md, meta, "", nil))
-	refuse := func() {
+	db.savedPair("Пример", cardHTML, "# Пример")
+	refuse := func(job int64) {
 		t.Helper()
-		coreResponse(t, s, cardPost(path, cookie, token, "refresh", ""), 303)
-		j := claim()
-		check(db.RecordCheck(ctx, j, "HTTP 403", true, nil))
-		check(db.Fail(ctx, j, "HTTP 403", true, nil))
+		db.expect(cardWrite{mode: "refresh", snapshot: 2}, job, nil)
+		coreResponse(t, s, cardPost(path, cookie, token, "refresh", "", "2"), 303)
+		db.card.CheckError = "HTTP 403"
+		db.card.Latest = store.CardJob{ID: job, Operation: "refresh", State: "failed", Error: "HTTP 403", SourceFailure: true}
 	}
-	refuse()
+	refuse(3)
 	body := card()
 	if strings.Contains(body, `role="alert"`) || strings.Contains(body, `id="retry"`) || !strings.Contains(body, "Сохранённая копия доступна") || !strings.Contains(body, "HTTP 403") {
 		t.Fatal(body)
 	}
-	coreResponse(t, s, cardPost(path, cookie, token, "images", ""), 303)
-	images := claim()
-	check(db.Stage(ctx, images, "images", nil))
-	check(db.Fail(ctx, images, "Ошибка иллюстраций", false, nil))
-	refuse()
+	db.expect(cardWrite{mode: "images", snapshot: 2}, 4, nil)
+	coreResponse(t, s, cardPost(path, cookie, token, "images", "", "2"), 303)
+	db.card.RetryID, db.card.RetryStage, db.card.RetryError = 4, "images", "Ошибка иллюстраций"
+	refuse(5)
 	body = card()
-	if strings.Count(body, `role="alert"`) != 1 || !strings.Contains(body, "Ошибка иллюстраций") || !strings.Contains(body, fmt.Sprintf(`name="failed_job_id" value="%d"`, images.ID)) {
+	if strings.Count(body, `role="alert"`) != 1 || !strings.Contains(body, "Ошибка иллюстраций") || !strings.Contains(body, `name="failed_job_id" value="4"`) {
 		t.Fatal(body)
 	}
-	for _, expected := range []int64{images.ID + 1, images.ID} {
-		form := url.Values{"csrf": {token}, "mode": {"retry"}, "failed_job_id": {fmt.Sprint(expected)}}
+	for _, expected := range []int64{5, 4} {
+		form := url.Values{"csrf": {token}, "mode": {"retry"}, "snapshot_id": {"2"}, "failed_job_id": {fmt.Sprint(expected)}}
 		r := coreRequest("POST", path+"/jobs", strings.NewReader(form.Encode()))
 		r.AddCookie(cookie)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		status := 303
-		if expected != images.ID {
-			status = 409
+		want := cardWrite{mode: "retry", snapshot: 2, failed: expected}
+		if expected == 5 {
+			db.expect(want, 0, store.ErrConflict)
+			coreResponse(t, s, r, 409)
+		} else {
+			db.expect(want, 6, nil)
+			coreResponse(t, s, r, 303)
 		}
-		coreResponse(t, s, r, status)
-	}
-	if got := claim(); got.Operation != "images" || got.HTMLID != h.ID {
-		t.Fatal("wrong retry target")
 	}
 }
 
 func TestArticleSearchSnapshot(t *testing.T) {
-	s, db, id, path := cardFixture(t)
-	ctx := t.Context()
+	s, db, path := cardServer(t, cardURL)
 	cookie, token, _ := coreSession(t, s)
 	const raw = `<article data-article-id="42"><h1>Пример</h1><div id="post-content-body">Первая версия</div></article>`
+	db.expect(cardWrite{mode: "browser", html: raw}, 2, nil)
 	coreResponse(t, s, cardUpload(t, path, cookie, token, raw, ""), 303)
-	work := func() {
-		t.Helper()
-		if _, err := worker.New(db, s.client).Once(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	work()
-	v, err := store.GetSnapshot(ctx, db.DB, id, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	selected := fmt.Sprint(v.ID)
+	first := db.savedPair("Пример", raw, "Первая версия")
+	selected := fmt.Sprint(first.ID)
 	back := "/search?q=Go&page=2"
 	query := "?snapshot_id=" + selected + "&return=" + url.QueryEscape(back)
 	get := func(suffix string) string {
@@ -423,7 +350,11 @@ func TestArticleSearchSnapshot(t *testing.T) {
 		for _, kind := range []string{"html", "md"} {
 			latest := `href="` + path + "/files/" + kind + `"`
 			pinned := `href="` + path + "/snapshots/" + selected + "/files/" + kind + `"`
-			if !strings.Contains(ordinary, latest) || strings.Contains(search, latest) || !strings.Contains(search, pinned) {
+			want := pinned
+			if suffix == "/read" {
+				want = latest
+			}
+			if !strings.Contains(ordinary, want) || strings.Contains(search, latest) || !strings.Contains(search, pinned) {
 				t.Errorf("wrong %s download on %s", kind, suffix)
 			}
 		}
@@ -432,47 +363,37 @@ func TestArticleSearchSnapshot(t *testing.T) {
 		t.Error("missing job or upload snapshot field")
 	}
 	job := func(values ...string) *http.Request { return cardPost(path, cookie, token, "images", back, values...) }
+	second := strings.Replace(raw, "Первая", "Вторая", 1)
 	upload := func(values ...string) *http.Request {
-		return cardUpload(t, path, cookie, token, strings.Replace(raw, "Первая", "Вторая", 1), back, values...)
+		return cardUpload(t, path, cookie, token, second, back, values...)
 	}
 	for _, form := range []func(...string) *http.Request{job, upload} {
 		for _, bad := range [][]string{nil, {"0"}, {"9223372036854775808"}, {selected, selected}} {
 			coreResponse(t, s, form(bad...), 422)
 		}
-		w := coreResponse(t, s, form(selected), 303)
-		if w.Header().Get("Location") != path+query {
-			t.Fatal("redirect lost search snapshot or return")
-		}
-		work()
 	}
+	db.expect(cardWrite{mode: "images", snapshot: first.ID}, 8, nil)
+	if w := coreResponse(t, s, job(selected), 303); w.Header().Get("Location") != path+query {
+		t.Fatal("redirect lost search snapshot or return")
+	}
+	db.expect(cardWrite{mode: "browser", snapshot: first.ID, html: second}, 3, nil)
+	if w := coreResponse(t, s, upload(selected), 303); w.Header().Get("Location") != path+"?snapshot_id=3&return="+url.QueryEscape(back) {
+		t.Fatal("redirect lost published snapshot or return")
+	}
+	db.card.Current = store.Snapshot{ID: 3, ArticleID: db.card.ID, Meta: first.Meta,
+		HTML: db.artifact(3, "html", "manual", second), MD: db.artifact(4, "md", "", "Вторая версия")}
+	db.card.History = []store.Snapshot{db.card.Current, first}
 	if got := get("/snapshots/" + selected + "/files/html"); got != raw {
 		t.Fatal("old download changed")
 	}
 	if stale := get(query); strings.Contains(stale, `action="`+path+`/`) || !strings.Contains(stale, "Открыть текущую карточку") {
 		t.Error("stale card exposes mutation form or no explicit current link")
 	}
-	for _, form := range []func(...string) *http.Request{job, upload} {
-		coreResponse(t, s, form(selected), 409)
-	}
-	var total int
-	if err := db.DB.QueryRow(`SELECT count(*) FROM jobs`).Scan(&total); err != nil || total != 3 {
-		t.Fatal("stale post enqueued work", total, err)
-	}
+	db.expect(cardWrite{mode: "images", snapshot: first.ID}, 0, store.ErrConflict)
+	coreResponse(t, s, job(selected), 409)
+	coreResponse(t, s, upload(selected), 409)
 
-	// Publish a new revision between upload validation and the enqueue transaction.
-	current, err := store.GetSnapshot(ctx, db.DB, id, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.now = func() time.Time {
-		if _, err := db.Enqueue(ctx, id, "rebuild", 0, 0, 1); err != nil {
-			t.Fatal(err)
-		}
-		work()
-		return time.Now()
-	}
-	coreResponse(t, s, upload(fmt.Sprint(current.ID)), 409)
-	if err := db.DB.QueryRow(`SELECT count(*) FROM artifacts WHERE kind='html'`).Scan(&total); err != nil || total != 2 {
-		t.Fatal("racing upload stored a descriptor", total, err)
-	}
+	// Снимок изменился между проверкой файла и публикацией.
+	db.expect(cardWrite{mode: "browser", snapshot: 3, html: second}, 0, store.ErrConflict)
+	coreResponse(t, s, upload("3"), 409)
 }

@@ -6,7 +6,7 @@ import "testing"
 
 func TestUIOnly(t *testing.T) {
 	t.Setenv("AFTERLINK_UI_PORT", "18000")
-	s, _ := coreServer(t)
+	s := mockServer(t, &emptyApp{})
 	if s.pages != nil {
 		t.Fatal("embedded templates")
 	}

@@ -1,7 +1,7 @@
 package web
 
 import (
-	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -31,42 +30,28 @@ func processingPost(t *testing.T, s *Server, cookie *http.Cookie, csrf, path str
 	coreResponse(t, s, r, status)
 }
 
-func processingAdd(t *testing.T, db *store.Store, key int) source.ArticleID {
-	t.Helper()
-	a, err := source.Resolve(fmt.Sprintf("https://habr.com/ru/articles/%d/", key))
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, _, err := db.AddArticle(t.Context(), a, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
 func TestWorkerHint(t *testing.T) {
-	s, db := coreServer(t)
-	check := func(path string) {
-		t.Helper()
+	s, db := processingServer(t)
+	addr := catalogAddress(t, 42)
+	db.card = store.ArticleCard{ID: addr.ArticleID(), Address: addr, Seq: 1, Busy: true, Latest: store.CardJob{ID: 1, Operation: "process", State: "queued"}}
+	if page := coreResponse(t, s, coreRequest("GET", "/", nil), 200).Body.String(); !strings.Contains(page, `href="/processing"`) {
+		t.Error("на главной нет перехода к обработке")
+	}
+	for _, path := range []string{"/processing", "/articles/" + string(db.card.ID)} {
 		page := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
-		if !strings.Contains(page, "<code>worker</code>") {
+		if !strings.Contains(page, "<code>make docker-worker-up</code>") || !strings.Contains(page, "<code>make docker-work-once</code>") {
 			t.Errorf("%s: нет подсказки про отдельный обработчик", path)
 		}
 	}
-	check("/")
-	check("/processing")
-	check("/articles/" + string(processingAdd(t, db, 42)))
 }
 
 func TestProcessingSignedBatch(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := processingServer(t)
 	cookie, csrf, _ := coreSession(t, s)
 	other, otherCSRF, _ := coreSession(t, s)
 	s.client.Policy.MinDelay = 8 * time.Second
 	s.client.Policy.MaxDelay = 10 * time.Second
-	for i := 1; i <= 3; i++ {
-		processingAdd(t, db, i)
-	}
+	db.page.Preview = store.BatchPreview{Count: 3, Requests: 3, Fingerprint: processingDigest}
 	for _, q := range []string{"limit=0", "limit=%2B1", "limit=１", "limit=9223372036854775808", "limit=2&limit=2", "period=525601&zone=UTC&cap=1", "period=1&zone=Local&cap=1", "period=1&zone=../UTC&cap=1", "period=1&zone=UTC&cap=-1"} {
 		processingGet(t, s, cookie, "/processing?"+q, "", 422)
 	}
@@ -79,32 +64,51 @@ func TestProcessingSignedBatch(t *testing.T) {
 		t.Fatal("missing signature")
 	}
 	v := url.Values{"mode": {"waiting"}, "limit": {"3"}}
+	db.limit = 3
 	processingPost(t, s, cookie, csrf, "batches", v, 409)
 	v.Set("expected", expected[1])
 	processingPost(t, s, other, otherCSRF, "batches", v, 409)
+	db.limit = 2
 	v.Set("limit", "2")
 	processingPost(t, s, cookie, csrf, "batches", v, 409)
 	v.Set("limit", "3")
-	processingAdd(t, db, 4)
+	// Четвёртое поступление не меняет подписанные параметры первых трёх.
+	db.limit = 0
+	db.page.Preview = store.BatchPreview{Count: 4, Requests: 4, Fingerprint: strings.Repeat("a", 64)}
+	if current := processingGet(t, s, cookie, "/processing", "", 200).Body.String(); !strings.Contains(current, "В партию войдут: 4") || strings.Contains(current, expected[1]) {
+		t.Fatal("расчёт не изменился при новом поступлении")
+	}
+	db.expect(processingWrite{start: 3}, 1, nil)
 	processingPost(t, s, cookie, csrf, "batches", v, 303)
+	db.limit = 3
+	db.page.Preview = store.BatchPreview{Count: 1, Requests: 1, Fingerprint: strings.Repeat("b", 64)}
+	db.expect(processingWrite{start: 3}, 0, store.ErrConflict)
 	processingPost(t, s, cookie, csrf, "batches", v, 409)
 	for _, action := range []string{"pause", "resume", "stop"} {
+		db.expect(processingWrite{batch: 1, action: action}, 0, nil)
 		processingPost(t, s, cookie, csrf, "batches/1/"+action, url.Values{}, 303)
 	}
-	page, err := db.Processing(t.Context(), 0, 1)
-	if err != nil || len(page.History) != 1 || page.History[0].Cancelled != 3 {
-		t.Fatal(page, err)
+	db.limit = 0
+	b := store.Batch{ID: 1, Kind: "manual", State: "stopped", Cancelled: 3}
+	for i := int64(1); i <= 3; i++ {
+		b.Jobs = append(b.Jobs, store.BatchJob{ID: i, BatchArticle: processingArticle(i), State: "cancelled", Operation: "process"})
+	}
+	db.page.History = []store.Batch{b}
+	db.page.Counts = map[string]int{"cancelled": 3}
+	page := processingGet(t, s, cookie, "/processing", "", 200).Body.String()
+	if strings.Count(page, `id="job-`) != 3 || !strings.Contains(page, `id="batch-1"`) || !strings.Contains(page, "Отменено: 3</span>") {
+		t.Fatal("не показан итог остановленной партии")
 	}
 }
 
 func TestProcessingActivityETagAndRetry(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := processingServer(t)
 	cookie, csrf, _ := coreSession(t, s)
-	now := int64(100000)
-	s.now = func() time.Time { return time.UnixMilli(now) }
-	id := processingAdd(t, db, 24)
-	if _, err := db.Enqueue(t.Context(), id, "process", 0, 0, 1); err != nil {
-		t.Fatal(err)
+	a := processingArticle(1)
+	id := a.ArticleID
+	db.page = store.Processing{
+		Counts:  map[string]int{"queued": 1},
+		History: []store.Batch{{ID: 1, Kind: "single", State: "active", Jobs: []store.BatchJob{{ID: 1, BatchArticle: a, State: "queued", Operation: "process"}}}},
 	}
 	w := processingGet(t, s, cookie, "/processing", "", 200)
 	if !strings.Contains(w.Body.String(), "Ограничений HTTP нет") {
@@ -114,10 +118,16 @@ func TestProcessingActivityETagAndRetry(t *testing.T) {
 	if tag == "" || !strings.Contains(w.Body.String(), "Статья №1") || processingGet(t, s, cookie, "/processing", tag, 304).Body.Len() != 0 {
 		t.Fatal("ETag")
 	}
-	if _, err := db.Writer.Exec(`UPDATE jobs SET state='retry_wait',next_at=160000,error='HTTP 503';INSERT INTO http_limits VALUES ('x.example',104000,'spacing'),('y.example',143000,'rate_limit');INSERT INTO worker_status VALUES(1,70000)`); err != nil {
-		t.Fatal(err)
+	db.now = 103900
+	job := &db.page.History[0].Jobs[0]
+	job.State, job.NextAt, job.Error = "retry_wait", 160000, "HTTP 503"
+	db.page.Counts = map[string]int{"retry_wait": 1}
+	db.page.NextRetry, db.page.Heartbeat = &job.NextAt, new(int64(70000))
+	db.page.Limits = []store.ProcessingLimit{
+		{Key: "x.example", Reason: "spacing", Until: 104000, Remaining: 1},
+		{Key: "y.example", Reason: "rate_limit", Until: 143000, Remaining: 40},
 	}
-	now = 103900
+	db.page.RateLimited = []string{"y.example"}
 	w = processingGet(t, s, cookie, "/processing", tag, 200)
 	tag = w.Header().Get("ETag")
 	for _, text := range []string{"ещё 1 с", "интервал между запросами", "HTTP 429: сайт ограничил запросы", "00:01:44 UTC", "00:02:23 UTC", "00:02:40 UTC", "HTTP 503"} {
@@ -126,19 +136,24 @@ func TestProcessingActivityETagAndRetry(t *testing.T) {
 		}
 	}
 	processingGet(t, s, cookie, "/processing", tag, 304)
-	now = 104000
+	db.now = 104000
+	db.page.Limits = db.page.Limits[1:]
+	db.page.Limits[0].Remaining = 39
 	w = processingGet(t, s, cookie, "/processing", tag, 200)
 	if strings.Contains(w.Body.String(), "x.example") || !strings.Contains(w.Body.String(), "y.example") {
 		t.Fatal("spacing expiry")
 	}
-	if _, err := db.Writer.Exec(`UPDATE jobs SET state='failed';UPDATE batches SET state='done';UPDATE articles SET title='<HTML>';INSERT INTO http_limits VALUES ('z.example',200000,'spacing')`); err != nil {
-		t.Fatal(err)
-	}
+	job.State, job.Title = "failed", "<HTML>"
+	db.page.History[0].State, db.page.History[0].Failed = "done", 1
+	db.page.Counts, db.page.NextRetry = map[string]int{"failed": 1}, nil
+	a.FailedJobID, a.Title = 1, job.Title
+	db.page.Preview = store.BatchPreview{Failed: 1, Retries: []store.BatchArticle{a}}
 	w = processingGet(t, s, cookie, "/processing", "", 200)
-	if strings.Contains(w.Body.String(), "z.example") || !strings.Contains(w.Body.String(), "y.example") || !strings.Contains(w.Body.String(), "&lt;HTML&gt;") {
+	if strings.Contains(w.Body.String(), "интервал между запросами") || !strings.Contains(w.Body.String(), "y.example") || !strings.Contains(w.Body.String(), "&lt;HTML&gt;") {
 		t.Fatal("empty queue")
 	}
-	now = 143000
+	db.now = 143000
+	db.page.Limits, db.page.RateLimited = nil, nil
 	w = processingGet(t, s, cookie, "/processing", w.Header().Get("ETag"), 200)
 	if strings.Contains(w.Body.String(), "y.example") || strings.Contains(w.Body.String(), "Ограничений HTTP нет") {
 		t.Fatal("429 expiry")
@@ -146,32 +161,37 @@ func TestProcessingActivityETagAndRetry(t *testing.T) {
 	v := url.Values{"mode": {"retry"}}
 	processingPost(t, s, cookie, csrf, "batches", v, 422)
 	v.Add("retry", string(id)+":2")
+	db.expect(processingWrite{retry: processingRetries{id: 2}}, 0, store.ErrConflict)
 	processingPost(t, s, cookie, csrf, "batches", v, 409)
 	v.Set("retry", string(id)+":1")
 	v.Add("retry", string(id)+":1")
 	processingPost(t, s, cookie, csrf, "batches", v, 422)
 	v.Set("retry", string(id)+":1")
+	db.expect(processingWrite{retry: processingRetries{id: 1}}, 2, nil)
 	processingPost(t, s, cookie, csrf, "batches", v, 303)
 }
 
 func TestProcessingSchedule(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := processingServer(t)
 	cookie, csrf, _ := coreSession(t, s)
-	s.now = func() time.Time { return time.UnixMilli(100000) }
+	plan := store.Schedule{Period: 1, Zone: "Europe/Moscow", Cap: math.MaxInt64}
 	v := url.Values{"period": {"1"}, "zone": {"Europe/Moscow"}, "cap": {"9223372036854775807"}}
 	w := processingGet(t, s, cookie, "/processing?"+v.Encode(), "", 200)
-	if !strings.Contains(w.Body.String(), "Сейчас попадут: 0") {
+	if !strings.Contains(w.Body.String(), "Сейчас попадут: 0") || !strings.Contains(w.Body.String(), "01.01.1970 03:02:40") {
 		t.Fatal("no preview")
 	}
-	if reason, err := db.Tick(t.Context(), 160000); err != nil || reason != "disabled" {
-		t.Fatal(reason, err)
-	}
+	db.expect(processingWrite{enable: plan}, 0, nil)
 	processingPost(t, s, cookie, csrf, "schedule", v, 303)
+	db.expect(processingWrite{enable: plan}, 0, store.ErrConflict)
 	processingPost(t, s, cookie, csrf, "schedule", v, 409)
-	processingAdd(t, db, 23)
-	if reason, err := db.Tick(t.Context(), 160000); err != nil || reason != "scheduled" {
-		t.Fatal(reason, err)
-	}
+	db.now = 160000
+	active := plan
+	active.ID, active.NextAt = 1, 220000
+	db.page.Schedule = &active
+	job := store.BatchJob{ID: 1, BatchArticle: processingArticle(1), Operation: "process", State: "queued"}
+	db.page.Counts = map[string]int{"queued": 1}
+	db.page.History = []store.Batch{{ID: 1, Kind: "timer", State: "active", Jobs: []store.BatchJob{job}}}
+	db.page.Runs = []store.TimerRun{{ScheduledAt: 160000, RunAt: 160000, Reason: "scheduled", FirstSeq: 1, LastSeq: 1, Batch: &db.page.History[0]}}
 	disableForm := func() url.Values {
 		t.Helper()
 		page := processingGet(t, s, cookie, "/processing", "", 200)
@@ -185,28 +205,30 @@ func TestProcessingSchedule(t *testing.T) {
 		processingPost(t, s, cookie, csrf, "schedule/disable", invalid, 422)
 	}
 	old := disableForm()
+	db.expect(processingWrite{disable: 1}, 0, nil)
 	processingPost(t, s, cookie, csrf, "schedule/disable", old, 303)
+	db.page.Schedule = nil
 	w = processingGet(t, s, cookie, "/processing", "", 200)
 	for _, text := range []string{"Расписание выключено", "Поступления: 1–1", `href="#batch-1"`, `id="job-1"`} {
 		if !strings.Contains(w.Body.String(), text) {
 			t.Error(text)
 		}
 	}
+	db.expect(processingWrite{enable: plan}, 0, nil)
 	processingPost(t, s, cookie, csrf, "schedule", v, 303)
+	active.ID = 2
+	db.page.Schedule = &active
 	current := disableForm()
+	db.expect(processingWrite{disable: 1}, 0, store.ErrConflict)
 	processingPost(t, s, cookie, csrf, "schedule/disable", old, 409)
+	db.expect(processingWrite{disable: 2}, 0, nil)
 	processingPost(t, s, cookie, csrf, "schedule/disable", current, 303)
 }
 
 func TestProcessingLongHistory(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := processingServer(t)
 	cookie, _, _ := coreSession(t, s)
-	processingAdd(t, db, 1)
-	if _, err := db.Writer.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
- INSERT INTO batches(id,kind,state,created_at) SELECT n,'single','done',0 FROM seq;
- INSERT INTO jobs(article_id,batch_id,operation,state,updated_at) SELECT a.id,b.id,'process','succeeded',1000 FROM articles a,batches b`); err != nil {
-		t.Fatal(err)
-	}
+	db.page = singleJobHistory(1000)
 	start := time.Now()
 	w := processingGet(t, s, cookie, "/processing", "", 200)
 	t.Logf("1000 single jobs: %d bytes in %s", w.Body.Len(), time.Since(start))

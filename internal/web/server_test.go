@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -16,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/jtprogru/afterlink/internal/httpclient"
+	"github.com/jtprogru/afterlink/internal/search"
+	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -28,26 +31,28 @@ func closeTestResource(t *testing.T, c io.Closer) {
 	}
 }
 
-func coreServer(t *testing.T) (*Server, *store.Store) {
+type emptyApp struct {
+	AppStore
+	healthErr error
+}
+
+func (a *emptyApp) Health(context.Context) error                 { return a.healthErr }
+func (*emptyApp) Library(context.Context) (store.Library, error) { return store.Library{}, nil }
+func (*emptyApp) Find(context.Context, url.Values) (search.Results, error) {
+	return search.Results{}, nil
+}
+func (*emptyApp) RequiresArticleSeq() bool { return false }
+func (*emptyApp) ArticleTarget(context.Context, source.ArticleID) (source.Address, int64, bool, error) {
+	return source.Address{}, 0, false, store.ErrNotFound
+}
+
+func mockServer(t *testing.T, db AppStore) *Server {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	h, err := NewInstalled(db, &httpclient.Client{Policy: httpclient.DefaultPolicy()}, coreHost, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir = filepath.Join(dir, "library")
-	if err = store.Init(t.Context(), dir); err != nil {
-		t.Fatal(err)
-	}
-	db, err := store.Open(t.Context(), dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closeTestResource(t, db) })
-	h, err := New(db, &httpclient.Client{Store: db, Policy: httpclient.DefaultPolicy()}, coreHost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return h.(*Server), db
+	return h.(*Server)
 }
 
 func coreRequest(method, path string, body io.Reader) *http.Request {
@@ -91,7 +96,8 @@ func coreSession(t *testing.T, s http.Handler) (*http.Cookie, string, string) {
 }
 
 func TestCoreBoundaryAndResources(t *testing.T) {
-	s, db := coreServer(t)
+	db := &emptyApp{}
+	s := mockServer(t, db)
 	for _, path := range []string{"/imports", "/imports/a", "/static/", "/static/assets/fonts/", "/static/base.html", "/not-found", "/articles/42/read"} {
 		w := coreResponse(t, s, coreRequest("GET", path, nil), 404)
 		if strings.HasSuffix(path, "/read") && (!strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'none'; connect-src 'none'") || w.Header().Get("X-DNS-Prefetch-Control") != "off") {
@@ -123,12 +129,13 @@ func TestCoreBoundaryAndResources(t *testing.T) {
 	if w := coreResponse(t, s, coreRequest("GET", "/healthz", nil), 200); strings.TrimSpace(w.Body.String()) != `{"status":"ok"}` {
 		t.Error("unexpected health response")
 	}
-	closeTestResource(t, db)
+	db.healthErr = store.ErrDatabase
 	coreResponse(t, s, coreRequest("GET", "/healthz", nil), 503)
 }
 
 func TestLocalFormsSessionThemeAndReturn(t *testing.T) {
-	s, db := coreServer(t)
+	db := &emptyApp{}
+	s := mockServer(t, db)
 	cookie, token, etag := coreSession(t, s)
 	other, _, otherTag := coreSession(t, s)
 	if etag == otherTag {
@@ -204,11 +211,7 @@ func TestLocalFormsSessionThemeAndReturn(t *testing.T) {
 	r.Body = io.NopCloser(strings.NewReader(strings.Repeat("a", 1<<20+1)))
 	r.ContentLength = -1
 	coreResponse(t, s, r, 413)
-	next, err := New(db, s.client, coreHost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coreResponse(t, next.(*Server), post("/"), 403)
+	coreResponse(t, mockServer(t, db), post("/"), 403)
 	target := "/articles/" + strings.Repeat("a", 64) + "/read?return=" + url.QueryEscape("/catalog?page=2&q=%D0%BF")
 	r = post(target)
 	r.Header.Set("Origin", "http://"+coreHost)
@@ -219,7 +222,7 @@ func TestLocalFormsSessionThemeAndReturn(t *testing.T) {
 }
 
 func TestCoreUploadBoundedAndClean(t *testing.T) {
-	s, _ := coreServer(t)
+	s := mockServer(t, &emptyApp{})
 	cookie, token, _ := coreSession(t, s)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -259,7 +262,7 @@ func TestCoreUploadBoundedAndClean(t *testing.T) {
 }
 
 func TestCorePrivateErrors(t *testing.T) {
-	s, _ := coreServer(t)
+	s := mockServer(t, &emptyApp{})
 	const marker = "PRIVATE_SYNTHETIC_93"
 	s.mux.HandleFunc("GET /panic", func(http.ResponseWriter, *http.Request) { panic(marker) })
 	s.mux.HandleFunc("GET /error", func(w http.ResponseWriter, r *http.Request) { s.fail(w, r, errors.New(marker)) })
@@ -272,9 +275,9 @@ func TestCorePrivateErrors(t *testing.T) {
 	defer func() { os.Stdout, os.Stderr = stdout, stderr; log.SetOutput(logger) }()
 	os.Stdout, os.Stderr = output, output
 	log.SetOutput(output)
-	for _, path := range []string{"/panic", "/error"} {
+	for path, status := range map[string]int{"/panic": 500, "/error": 503} {
 		r := coreRequest("GET", path+"?q="+marker, nil)
-		if w := coreResponse(t, s, r, 500); strings.Contains(w.Body.String(), marker) {
+		if w := coreResponse(t, s, r, status); strings.Contains(w.Body.String(), marker) {
 			t.Error("diagnostic leaked to browser")
 		}
 	}

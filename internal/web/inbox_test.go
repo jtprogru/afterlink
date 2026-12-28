@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
 type reactionSpy struct {
-	localReader
+	Reader
+	intakeSpy
 	items              []store.Discovery
 	enabled            bool
 	filter             store.InboxFilter
@@ -37,8 +39,8 @@ func (s *reactionSpy) SetReaction(_ context.Context, id int64, expected, reactio
 
 func reactionFixture(t *testing.T, enabled, readOnly bool) (*Server, *reactionSpy) {
 	t.Helper()
-	_, db, id, _ := cardFixture(t)
-	spy := &reactionSpy{localReader: localReader{db}, enabled: enabled, items: []store.Discovery{
+	reader, id, _ := sampleReader(t)
+	spy := &reactionSpy{Reader: reader, intakeSpy: intakeSpy{t: t}, enabled: enabled, items: []store.Discovery{
 		{ID: 1, ArticleID: id, Reaction: "like"},
 		{ID: 2, Decision: "new", Supported: true, URL: "https://habr.com/ru/articles/43/"},
 		{ID: 3, Decision: "skipped", Reaction: "dislike", URL: "https://news.example/3"},
@@ -59,45 +61,46 @@ func reactionFixture(t *testing.T, enabled, readOnly bool) (*Server, *reactionSp
 const reactionInbox = "/inbox?state=all&subscription_id=9&page=2"
 
 func TestUIInboxSaveHints(t *testing.T) {
-	s, db := coreServer(t)
-	const raw = "https://notes.example/posts/storage"
-	_, err := db.Writer.Exec(`INSERT INTO sources(name,home_url) VALUES('Лента','https://feed.example/');
-		INSERT INTO feeds(url) VALUES('https://feed.example/rss');
-		INSERT INTO subscriptions(subscription_id,source_id,feed_id,state) VALUES(1,1,1,'active');
-		INSERT INTO feed_keys VALUES(1,'guid:post','post'),(1,'guid:hub','hub');
-		INSERT INTO discoveries(identity,url,title,first_seen_at,last_seen_at) VALUES('url:'||?1,?1,'Статья',1,1),('url:https://habr.com/ru/hubs/','https://habr.com/ru/hubs/','Хабы',1,1);
-		INSERT INTO discovery_origins VALUES(1,1,1,'guid:post',1,1),(2,1,1,'guid:hub',1,1)`, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, m := sectionServer(t)
+	article := store.Discovery{ID: 1, URL: "https://notes.example/posts/storage", Title: "Статья", Decision: "new", Supported: true}
+	hubs := store.Discovery{ID: 2, URL: "https://habr.com/ru/hubs/", Title: "Хабы", Decision: "new"}
 	api := feedAPI(t, s)
 	const warning = "Получится ли извлечь текст, узнаем при обработке. При включённом расписании ссылку может подобрать следующая партия."
-	check := func(query, hint string, supported, local bool) {
+	check := func(row store.Discovery, hint string) {
 		t.Helper()
-		path := "/inbox?state=all&q=" + url.QueryEscape(query)
+		m.page.Items = []store.Discovery{row}
+		path := "/inbox?state=all&q=" + url.QueryEscape(row.Title)
 		var reply struct{ Data struct{ Items []uiFinding } }
 		if err := json.Unmarshal([]byte(api(path, "", 200)), &reply); err != nil || len(reply.Data.Items) != 1 {
 			t.Fatal(err, reply)
 		}
 		item := reply.Data.Items[0]
-		if item.Supported != supported || item.Local != local || !strings.Contains(item.Hint, hint) {
+		if m.filter.Query != row.Title || !m.filter.WithOrigins || item.Supported != row.Supported || item.Local != row.Local || item.ArticleID != string(row.ArticleID) || !strings.Contains(item.Hint, hint) {
 			t.Fatal(item)
+		}
+		if apiOnly {
+			coreResponse(t, s, coreRequest("GET", path, nil), 404)
+			return
 		}
 		body := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
 		hasSave := strings.Contains(body, `action="/inbox/`+item.ID+`/save"`)
-		if item.Site == "" || !strings.Contains(body, item.Site+"</span> · "+item.Hint) || hasSave != (supported && item.ArticleID == "") {
+		if m.filter.Query != row.Title || m.filter.WithOrigins || item.Site == "" || !strings.Contains(body, item.Site+"</span> · "+item.Hint) || hasSave != (row.Supported && row.ArticleID == "") {
 			t.Fatal("встроенный интерфейс и API расходятся", item)
 		}
 	}
-	check("Статья", warning, true, false)
-	check("Хабы", "не поддерживается", false, false)
+	check(article, warning)
+	check(hubs, "не поддерживается")
+	m.decisions = []discoveryDecision{{2, "new", "save", store.ErrInvalid}, {1, "new", "save", nil}}
 	api("/inbox/2/save", "decision=new", 422)
 	api("/inbox/1/save", "decision=new", 200)
-	check("Статья", "Локальной копии нет", true, false)
-	if _, err := db.Writer.Exec(`UPDATE articles SET status='html'`); err != nil {
+	address, err := source.Resolve(article.URL)
+	if err != nil {
 		t.Fatal(err)
 	}
-	check("Статья", "Есть локальная копия", true, true)
+	article.ArticleID = address.ArticleID()
+	check(article, "Локальной копии нет")
+	article.Local = true
+	check(article, "Есть локальная копия")
 }
 
 func TestInboxReactionControls(t *testing.T) {
@@ -192,9 +195,9 @@ func TestInboxReactionPost(t *testing.T) {
 }
 
 func TestInboxReactionPermissions(t *testing.T) {
-	sqlite, _ := coreServer(t)
+	plain, _ := sectionServer(t)
 	disabled, _ := reactionFixture(t, false, false)
-	for s, path := range map[*Server]string{sqlite: "/inbox?state=all", disabled: reactionInbox} {
+	for s, path := range map[*Server]string{plain: "/inbox?state=all", disabled: reactionInbox} {
 		cookie, csrf, _ := coreSession(t, s)
 		body := processingGet(t, s, cookie, path, "", 200).Body.String()
 		if strings.Contains(body, `name="reaction"`) || strings.Contains(body, `Отметка:`) {

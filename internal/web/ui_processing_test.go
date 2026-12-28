@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"math"
 	"net/url"
 	"strings"
 	"testing"
@@ -29,8 +30,32 @@ func TestUISingleJobResult(t *testing.T) {
 	}
 }
 
+func processingPages() store.Processing {
+	p := store.Processing{
+		Counts:  map[string]int{"failed": 11, "cancelled": 10},
+		Preview: store.BatchPreview{Count: 1, Requests: 1, Fingerprint: processingDigest, Failed: 11},
+	}
+	failed := store.Batch{ID: 1, Kind: "timer", State: "done", Failed: 11, CreatedAt: 100}
+	for i := int64(1); i <= 11; i++ {
+		a := processingArticle(i)
+		failed.Jobs = append(failed.Jobs, store.BatchJob{ID: i, BatchArticle: a, Operation: "process", State: "failed", UpdatedAt: 200, Error: "HTTP 503"})
+		a.FailedJobID = i
+		p.Preview.Retries = append(p.Preview.Retries, a)
+	}
+	for i := int64(11); i >= 2; i-- {
+		job := store.BatchJob{ID: i + 10, BatchArticle: processingArticle(i), Operation: "process", State: "cancelled", UpdatedAt: 200}
+		p.History = append(p.History, store.Batch{ID: i, Kind: "timer", State: "done", Cancelled: 1, CreatedAt: 100, Jobs: []store.BatchJob{job}})
+	}
+	p.History = append(p.History, failed)
+	for i := range p.History {
+		b := &p.History[i]
+		p.Runs = append(p.Runs, store.TimerRun{ScheduledAt: b.ID, RunAt: 100, Reason: "scheduled", FirstSeq: b.ID, LastSeq: b.ID, Batch: b})
+	}
+	return p
+}
+
 func TestUIProcessingPages(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := processingServer(t)
 	w := coreResponse(t, s, coreRequest("GET", "/api/ui/v1/bootstrap", nil), 200)
 	cookie := w.Result().Cookies()[0]
 	var session struct{ CSRF string }
@@ -53,16 +78,7 @@ func TestUIProcessingPages(t *testing.T) {
 	if p := get(""); p.History == nil || p.Jobs == nil || p.Retries == nil || p.Runs == nil || p.Limits == nil || p.Running == nil {
 		t.Fatal("пустые списки должны быть массивами")
 	}
-	for i := 1; i <= 12; i++ {
-		processingAdd(t, db, i)
-	}
-	if _, err := db.Writer.Exec(`INSERT INTO schedules VALUES (1,1,'UTC',10,0,0,1000,0);
-INSERT INTO batches(id,kind,state,created_at) SELECT seq,'timer','done',100 FROM articles WHERE seq<=11;
-INSERT INTO jobs(id,article_id,batch_id,operation,state,updated_at,error) SELECT seq,id,1,'process','failed',200,'HTTP 503' FROM articles WHERE seq<=11;
-INSERT INTO jobs(article_id,batch_id,operation,state,updated_at) SELECT id,seq,'process','cancelled',200 FROM articles WHERE seq BETWEEN 2 AND 11;
-INSERT INTO timer_runs SELECT 1,id,100,'scheduled',id,id,id FROM batches`); err != nil {
-		t.Fatal(err)
-	}
+	db.page = processingPages()
 	p := get("?size=10")
 	if len(p.History) != 10 || p.History[0].ID != "11" || len(p.Jobs) != 0 || !p.Paging.HasNext || len(p.Runs) != 10 || len(p.Retries) != 10 || p.Counts["failed"] != 11 || p.Preview.Count != 1 {
 		t.Fatal(p)
@@ -106,39 +122,75 @@ INSERT INTO timer_runs SELECT 1,id,100,'scheduled',id,id,id FROM batches`); err 
 	v := url.Values{"mode": {"retry"}, "retry": {p.Retries[0].ArticleID + ":1", last.Retries[0].ArticleID + ":11"}, "extra": {"1"}}
 	post("batches", v, 422)
 	delete(v, "extra")
+	first, lastArticle := processingArticle(1), processingArticle(11)
+	retry := processingWrite{retry: processingRetries{first.ArticleID: 1, lastArticle.ArticleID: 11}}
+	db.expect(retry, 12, nil)
 	post("batches", v, 200)
+	db.expect(retry, 0, store.ErrConflict)
 	post("batches", v, 409)
+	retried := store.Batch{ID: 12, Kind: "retry", State: "active", Jobs: []store.BatchJob{
+		{ID: 22, BatchArticle: first, Operation: "process", State: "queued"},
+		{ID: 23, BatchArticle: lastArticle, Operation: "process", State: "queued"},
+	}}
+	db.page.History = append([]store.Batch{retried}, db.page.History...)
+	db.page.Counts["queued"] = 2
 	if b := get("?batch=12"); len(b.Jobs) != 2 || b.Jobs[0].ArticleID != p.Retries[0].ArticleID || b.Jobs[1].ArticleID != last.Retries[0].ArticleID {
 		t.Fatal(b)
 	}
 	v = url.Values{"mode": {"waiting"}, "limit": {"2"}, "expected": {p.Preview.Expected}}
+	db.limit = 2
 	post("batches", v, 409)
 	v.Set("limit", "1")
+	db.expect(processingWrite{start: 1}, 13, nil)
 	post("batches", v, 200)
+	db.limit = 1
+	db.page.Preview = store.BatchPreview{}
+	db.expect(processingWrite{start: 1}, 0, store.ErrConflict)
 	post("batches", v, 409)
-	post("batches/13/pause", nil, 200)
-	post("batches/13/pause", nil, 409)
-	post("batches/13/resume", nil, 200)
-	post("batches/13/stop", nil, 200)
-	post("batches/13/resume", nil, 409)
+	db.limit = 0
+	for _, tc := range []struct {
+		action string
+		err    error
+		status int
+	}{
+		{"pause", nil, 200}, {"pause", store.ErrConflict, 409}, {"resume", nil, 200},
+		{"stop", nil, 200}, {"resume", store.ErrConflict, 409},
+	} {
+		db.expect(processingWrite{batch: 13, action: tc.action}, 0, tc.err)
+		post("batches/13/"+tc.action, nil, tc.status)
+	}
+	stopped := store.Batch{ID: 13, Kind: "manual", State: "stopped", Cancelled: 1, Jobs: []store.BatchJob{
+		{ID: 24, BatchArticle: processingArticle(12), Operation: "process", State: "cancelled"},
+	}}
+	db.page.History = append([]store.Batch{stopped}, db.page.History...)
+	db.page.Counts["cancelled"] = 11
 	if b := get("?batch=13"); len(b.Jobs) != 1 || b.Jobs[0].State != "cancelled" || b.History[0].CanControl {
 		t.Fatal(b)
 	}
 	v = url.Values{"period": {"10"}, "cap": {"9223372036854775807"}, "zone": {"Europe/Berlin"}}
-	if p := get("?" + v.Encode()); !p.Checked || p.Plan.NextAt == nil || p.Plan.Cap != v.Get("cap") || p.Schedule != nil {
+	if p := get("?" + v.Encode()); !p.Checked || p.Plan.NextAt == nil || *p.Plan.NextAt != 700000 || p.Plan.Cap != v.Get("cap") || p.Schedule != nil {
 		t.Fatal(p.Plan)
 	}
+	plan := store.Schedule{Period: 10, Zone: "Europe/Berlin", Cap: math.MaxInt64}
+	db.expect(processingWrite{enable: plan}, 0, nil)
 	post("schedule", v, 200)
+	db.expect(processingWrite{enable: plan}, 0, store.ErrConflict)
 	post("schedule", v, 409)
+	db.expect(processingWrite{disable: 1}, 0, store.ErrConflict)
 	post("schedule/disable", url.Values{"schedule_id": {"1"}}, 409)
+	plan.ID, plan.NextAt = 2, 700000
+	db.page.Schedule = &plan
 	active := get("").Schedule
 	if active == nil || active.ID != "2" || active.Zone != v.Get("zone") || active.Cap != v.Get("cap") {
 		t.Fatal(active)
 	}
+	db.expect(processingWrite{disable: 2}, 0, nil)
 	post("schedule/disable", url.Values{"schedule_id": {active.ID}}, 200)
-	if _, err := db.Writer.Exec(`UPDATE jobs SET state='cancelled' WHERE id=1`); err != nil {
-		t.Fatal(err)
-	}
+	db.page.Schedule = nil
+	batch := &db.page.History[len(db.page.History)-1]
+	batch.Jobs[0].State, batch.Cancelled, batch.Failed = "cancelled", 1, 10
+	db.page.Counts["cancelled"], db.page.Counts["failed"] = 12, 10
+	db.page.Runs[len(db.page.Runs)-1].Batch = batch
 	mixed := get("?status=failed&size=10&job=11")
 	if len(mixed.Jobs) != 10 || mixed.Jobs[0].ID != "2" || mixed.JobPaging.Page != 1 || mixed.History[0].Total != 11 || mixed.History[0].Cancelled != 1 {
 		t.Fatal(mixed)
@@ -152,14 +204,9 @@ INSERT INTO timer_runs SELECT 1,id,100,'scheduled',id,id,id FROM batches`); err 
 }
 
 func TestUIProcessingLongHistory(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := processingServer(t)
 	cookie := coreResponse(t, s, coreRequest("GET", "/api/ui/v1/bootstrap", nil), 200).Result().Cookies()[0]
-	processingAdd(t, db, 1)
-	if _, err := db.Writer.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<5000)
- INSERT INTO batches(id,kind,state,created_at) SELECT n,'single','done',100 FROM seq;
- INSERT INTO jobs(article_id,batch_id,operation,state,updated_at) SELECT a.id,b.id,'process','succeeded',1000 FROM articles a,batches b`); err != nil {
-		t.Fatal(err)
-	}
+	db.page = singleJobHistory(5000)
 	const path = "/api/ui/v1/processing?batch=1"
 	start := time.Now()
 	w := processingGet(t, s, cookie, path, "", 200)

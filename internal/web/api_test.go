@@ -18,12 +18,18 @@ func articleRequest(kind, body string) *http.Request {
 	return r
 }
 
+type discoveryDecision struct {
+	id               int64
+	expected, action string
+	err              error
+}
+
 type intakeSpy struct {
-	t     *testing.T
-	want  []source.Address
-	reply []store.ArticleAddition
-	err   error
-	save  bool
+	t         *testing.T
+	want      []source.Address
+	reply     []store.ArticleAddition
+	err       error
+	decisions []discoveryDecision
 }
 
 func (m *intakeSpy) expect(addresses []source.Address, inserted ...bool) {
@@ -48,11 +54,13 @@ func (m *intakeSpy) AddArticles(_ context.Context, got []source.Address, _ int64
 }
 
 func (m *intakeSpy) DecideDiscovery(_ context.Context, id int64, expected, action string, _ int64) error {
-	if !m.save || id != 1 || expected != "new" || action != "save" {
+	m.t.Helper()
+	if len(m.decisions) == 0 || id != m.decisions[0].id || expected != m.decisions[0].expected || action != m.decisions[0].action {
 		m.t.Fatal("неожиданная запись находки", id, expected, action)
 	}
-	m.save = false
-	return nil
+	err := m.decisions[0].err
+	m.decisions = m.decisions[1:]
+	return err
 }
 
 func intakeServer(t *testing.T) (*Server, *intakeSpy) {
@@ -63,7 +71,7 @@ func intakeServer(t *testing.T) (*Server, *intakeSpy) {
 	}
 	m := &intakeSpy{t: t}
 	t.Cleanup(func() {
-		if m.want != nil || m.save {
+		if m.want != nil || len(m.decisions) != 0 {
 			t.Error("пропущена запись")
 		}
 	})
@@ -179,7 +187,7 @@ func TestArticlesAPIAllowGeneric(t *testing.T) {
 				t.Fatal(got)
 			}
 			api := feedAPI(t, s)
-			m.save = true
+			m.decisions = []discoveryDecision{{1, "new", "save", nil}}
 			api("/inbox/1/save", "decision=new", 200)
 			if got := post(false, 422, generic); got.Invalid != 1 || got.Results[0].ID != "" {
 				t.Fatal(got)
@@ -258,5 +266,9 @@ func TestArticlesAPIBoundary(t *testing.T) {
 	big := articleRequest("application/json", one+strings.Repeat(" ", 1<<20))
 	big.ContentLength = -1
 	coreResponse(t, s, big, 413)
-	coreResponse(t, s, coreRequest("POST", "/articles", strings.NewReader(one)), 403)
+	status := http.StatusForbidden
+	if apiOnly {
+		status = http.StatusNotFound
+	}
+	coreResponse(t, s, coreRequest("POST", "/articles", strings.NewReader(one)), status)
 }

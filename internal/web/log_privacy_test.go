@@ -2,12 +2,15 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,7 +20,10 @@ import (
 	"time"
 
 	"github.com/jtprogru/afterlink/internal/feeds"
+	"github.com/jtprogru/afterlink/internal/httpclient"
 	"github.com/jtprogru/afterlink/internal/logging"
+	"github.com/jtprogru/afterlink/internal/search"
+	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
@@ -51,28 +57,49 @@ func TestWebLogPrivacy(t *testing.T) {
 
 type privacyEvent map[string]any
 
+type privacyStore struct{ *cardMock }
+
+func (privacyStore) AddArticles(context.Context, []source.Address, int64) ([]store.ArticleAddition, error) {
+	return nil, errors.New("privateDriver")
+}
+func (privacyStore) Find(context.Context, url.Values) (search.Results, error) {
+	return search.Results{}, search.ErrMissing
+}
+func (privacyStore) ClaimFeed(_ context.Context, id, revision int64, _ func() time.Time, _ time.Duration, _ int) (store.FeedLease, error) {
+	host := fmt.Sprintf("private%d.example", id)
+	raw := "https://" + host + "/privateFeed?lang=privateQuery"
+	return store.FeedLease{ID: id, Revision: revision, Token: "privateLease", URL: raw, URLDigest: feeds.Digest(raw), Host: host, Direct: true,
+		Scopes: []store.FeedScope{{ID: id, Host: host, PathPrefix: "/", Priming: true}}}, nil
+}
+func (p privacyStore) FeedGate(store.FeedLease) httpclient.Gate { return p }
+func (privacyStore) Reserve(context.Context, []string, func() int64, int64) (int64, error) {
+	return 0, nil
+}
+func (privacyStore) Extend(context.Context, []string, int64) error { return store.ErrInvalid }
+func (privacyStore) AcceptFeed(_ context.Context, f store.FeedLease, clock func() time.Time, issue store.FeedIssue) (store.FeedSummary, int64, error) {
+	if f.ID != 1 || len(issue.Candidates) != 1 {
+		return store.FeedSummary{}, 0, store.ErrInvalid
+	}
+	s := issue.Summary()
+	s.Scoped, s.Baseline = true, 1
+	return s, clock().Add(30 * time.Minute).UnixMilli(), nil
+}
+func (privacyStore) FailFeed(_ context.Context, f store.FeedLease, _ func() time.Time, reason string, blocked bool, _ int64, _ int) (int64, error) {
+	if f.ID != 2 || !blocked || reason != "HTTP 403" {
+		return 0, store.ErrInvalid
+	}
+	return 0, nil
+}
+
 func checkWebLogPrivacy(t *testing.T, enabled []string) {
-	s, db, id, path := cardFixture(t)
+	db, id, path := sampleReader(t)
+	s := mockServer(t, privacyStore{db})
 	cookie, csrf, _ := coreSession(t, s)
 	s.mux.HandleFunc("GET /probe/{id}", func(http.ResponseWriter, *http.Request) { panic("privatePanic\n\"<&>") })
-	if _, err := db.Writer.Exec(`CREATE TRIGGER reject_article BEFORE INSERT ON articles BEGIN SELECT RAISE(FAIL,'privateDriver'); END`); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	s.client.Now = func() time.Time { return now }
 	s.client.Transport = privacyTransport{}
 	poll := func(n int64) *http.Request {
-		host := fmt.Sprintf("private%d.example", n)
-		base := "https://" + host + "/"
-		_, err := feeds.CreateSource(t.Context(), db, store.SourceInput{
-			Name: host, HomeURL: base, Host: host, PathPrefix: "/", FeedURL: base + "privateFeed?lang=privateQuery",
-		}, now.UnixMilli())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := db.ChangeSubscription(t.Context(), n, 1, "enable", now.UnixMilli()); err != nil {
-			t.Fatal(err)
-		}
 		r := coreRequest("POST", fmt.Sprintf("/feeds/%d/poll", n), strings.NewReader("revision=2&confirm=1&csrf="+csrf))
 		r.AddCookie(cookie)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -80,7 +107,9 @@ func checkWebLogPrivacy(t *testing.T, enabled []string) {
 	}
 	search := coreRequest("GET", uiPrefix+"/search?q=privateSearch", nil)
 	search.Header.Set("If-None-Match", `"privateETag"`)
-	upload := cardUpload(t, path, cookie, csrf, strings.Replace(cardHTML, "Пример", "privateHTML", 1), "/sources?q=privateReturn")
+	rawHTML := strings.Replace(cardHTML, "Пример", "privateHTML", 1)
+	db.expect(cardWrite{mode: "browser", html: rawHTML}, 1, nil)
+	upload := cardUpload(t, path, cookie, csrf, rawHTML, "/sources?q=privateReturn")
 	add := articleRequest("text/uri-list", "https://privatearticle.example/privatePath?x=privateParam")
 	add.Header.Set("Afterlink-Allow-Generic", "1")
 	probe := coreRequest("GET", "/probe/privateObject?token=privateToken", nil)
@@ -96,7 +125,7 @@ func checkWebLogPrivacy(t *testing.T, enabled []string) {
 		}, nil},
 		{upload, 303, privacyEvent{
 			"level": "INFO", "surface": "embedded", "route": "POST /articles/{id}/html",
-			"action": "article.upload", "outcome": "queued", "job_id": 1.0, "mode": "browser",
+			"action": "article.upload", "outcome": "published", "snapshot_id": 1.0, "mode": "browser",
 		}, nil},
 		{add, 500, privacyEvent{
 			"level": "ERROR", "surface": "local_api", "route": "POST /api/v1/articles",
@@ -136,7 +165,7 @@ func checkWebLogPrivacy(t *testing.T, enabled []string) {
 		}},
 	}
 	var out bytes.Buffer
-	logger, asJSON, err := logging.New(&out, "serve", "sqlite")
+	logger, asJSON, err := logging.New(&out, "serve", "postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +216,7 @@ requests:
 			if !slices.Contains(enabled, e["level"].(string)) {
 				continue
 			}
-			e["command"], e["storage"] = "serve", "sqlite"
+			e["command"], e["storage"] = "serve", "postgres"
 			if !asJSON {
 				for key, value := range e {
 					e[key] = fmt.Sprint(value)

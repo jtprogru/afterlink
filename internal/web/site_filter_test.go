@@ -10,42 +10,49 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/search"
 	"github.com/jtprogru/afterlink/internal/source"
-	"github.com/jtprogru/afterlink/internal/worker"
+	"github.com/jtprogru/afterlink/internal/store"
 )
 
 func TestSiteFilter(t *testing.T) {
-	s, db := coreServer(t)
-	ctx := t.Context()
-	var addresses []source.Address
+	s, db := catalogServer(t)
+	r := &searchSpy{t: t}
+	t.Cleanup(r.checkCalls)
+	db.Reader = r
+	var last source.Address
 	var sites []string
 	for i := 0; i <= 100; i++ {
 		a, err := source.Resolve(fmt.Sprintf("https://notes-%03d.example/post", i))
 		if err != nil {
 			t.Fatal(err)
 		}
-		addresses = append(addresses, a)
+		last = a
+		db.snapshot.Articles = append(db.snapshot.Articles, store.LibraryRow{
+			ID: a.ArticleID(), URL: a.URL, Adapter: a.Adapter, Seq: int64(101 - i), Status: "waiting",
+		})
 		sites = append(sites, a.Adapter)
 	}
-	last := addresses[100]
-	slices.Reverse(addresses)
-	if _, err := db.AddArticles(ctx, addresses, 1); err != nil {
-		t.Fatal(err)
-	}
+	var result search.Results
+	var findErr error
 	get := func(path string, status int) string {
 		t.Helper()
+		if strings.HasPrefix(strings.TrimPrefix(path, uiPrefix), "/search?") {
+			r.expectFind(path, result, findErr)
+		}
 		return coreResponse(t, s, coreRequest("GET", path, nil), status).Body.String()
 	}
 	for _, path := range []string{"/catalog", "/search"} {
+		findErr = store.ErrInvalid
 		get(path+"?site=other.test", 422)
 		get("/api/ui/v1"+path+"?site=other.test", 422)
+		findErr = nil
 		for _, site := range []string{"", last.Adapter} {
 			want := sites[:100]
 			if site != "" {
 				want = sites
 			}
+			result = search.Results{Sites: want, Empty: true, Page: 1, Size: 25}
 			query := path + "?site=" + site
 			body := get(query, 200)
 			if !strings.Contains(body, `list="sites"`) || strings.Contains(body, `<option value="`+last.Adapter+`"`) != (site != "") {
@@ -79,23 +86,13 @@ func TestSiteFilter(t *testing.T) {
 			}
 		}
 	}
-	raw := `<link rel="canonical" href="/post"><meta property="og:type" content="article"><article><h1>Текст</h1>` + strings.Repeat(`<p>`+strings.Repeat("Проверка фрагмента. ", 8)+`</p>`, 2) + `</article>`
-	h, err := archive.Put(ctx, db.Dir, last.ArticleID(), "html", "manual", []byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.EnqueueBrowser(ctx, h, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := worker.New(db, s.client).Once(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := search.Rebuild(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	result.Empty = false
+	result.Documents = 1
+	result.Hits = []search.Hit{{ID: last.ArticleID(), Site: last.Adapter, URL: last.URL, SnapshotID: 7, BlockNo: 2, Title: "Текст"}}
 	query := "/search?q=" + url.QueryEscape("фрагмента") + "&site=" + last.Adapter
 	body := get(query, 200)
 	link := regexp.MustCompile(`href="(/search/[^" ]+/blocks/[^" ]+)"`).FindStringSubmatch(body)
+	r.expectFragment(search.Evidence{ID: last.ArticleID(), SnapshotID: 7, Text: "Проверка фрагмента."}, 2, search.MapVersion, nil)
 	if len(link) != 2 || !strings.Contains(get(html.UnescapeString(link[1]), 200), `href="`+html.EscapeString(query)+`"`) {
 		t.Fatal("потерян возврат из фрагмента на последний сайт")
 	}

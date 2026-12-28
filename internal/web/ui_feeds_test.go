@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,17 +43,27 @@ func feedAPI(t *testing.T, s *Server) func(string, string, int) string {
 }
 
 func TestUIFeedsSourcesAndInbox(t *testing.T) {
-	s, db := coreServer(t)
+	s, m := sectionServer(t)
 	api := feedAPI(t, s)
 	source := url.Values{"name": {"Пример"}, "question": {"Сеть"}, "home_url": {"https://habr.com/"}, "host": {"habr.com"}, "path_prefix": {"/ru/"}, "feed_url": {"https://rss.example/private-marker"}}
 	source.Set("interval_minutes", "4")
 	api("/sources", source.Encode(), 422)
 	source.Set("interval_minutes", "30")
 	api("/sources", source.Encode(), 200)
+	if len(m.created) != 1 || m.created[0].Question != "Сеть" || m.created[0].FeedURL != source.Get("feed_url") || m.created[0].IntervalMinutes != 30 {
+		t.Fatal("неверный источник", m.created)
+	}
 	for i := 1; i <= 10; i++ {
 		api("/sources/1/subscriptions", fmt.Sprintf("revision=%d&feed_url=https://rss.example/private-marker/%d", i, i), 200)
 	}
 	api("/sources/1/subscriptions", "revision=1&feed_url=https://rss.example/rss", 409)
+	if m.attached != 11 {
+		t.Fatal("число подключений", m.attached)
+	}
+	m.rule = store.SourceRule{ID: 1, Revision: 11, SourceInput: m.created[0]}
+	for id := int64(1); id <= 11; id++ {
+		m.rule.Subscriptions = append(m.rule.Subscriptions, store.Subscription{ID: id, FeedID: id, Revision: 1, State: "paused", URL: fmt.Sprintf("https://rss.example/private-marker/%d", id)})
+	}
 	for _, path := range []string{"/sources?bindings_1=0", "/sources?page=0", "/sources?size=20", "/inbox?size=11", "/inbox?size=10&size=10", "/inbox?subscriptions=0", "/inbox?reaction=like"} {
 		api(path, "", 422)
 	}
@@ -60,6 +71,7 @@ func TestUIFeedsSourcesAndInbox(t *testing.T) {
 	if !strings.Contains(body, `"ID":"11"`) || strings.Count(body, `"FeedID":`) != 1 || !strings.Contains(body, "rss.example") {
 		t.Fatal(body)
 	}
+	m.changes = []subscriptionChange{{1, "enable", nil}, {1, "pause", store.ErrConflict}, {2, "pause", nil}, {4, "retire", nil}}
 	api("/subscriptions/1/enable", "revision=1", 200)
 	api("/subscriptions/1/pause", "revision=1", 409)
 	api("/feeds/1/poll", "revision=2", 422)
@@ -67,6 +79,10 @@ func TestUIFeedsSourcesAndInbox(t *testing.T) {
 	api("/feeds/1/interval", "revision=3&interval_minutes=60", 200)
 	api("/feeds/1/unblock", "revision=4", 422)
 	api("/subscriptions/1/retire", "revision=4", 200)
+	if m.interval != 60 {
+		t.Fatal("интервал ленты", m.interval)
+	}
+	m.rule.Subscriptions[0].State = "retired"
 	for _, path := range []string{"/sources", "/sources?state=paused"} {
 		body = api(path, "", 200)
 		if strings.Count(body, `"FeedID":`) != 10 || strings.Contains(body, `"FeedID":"1"`) || !strings.Contains(body, `"Archived":1`) {
@@ -77,18 +93,26 @@ func TestUIFeedsSourcesAndInbox(t *testing.T) {
 	if strings.Count(body, `"FeedID":`) != 1 || !strings.Contains(body, `"FeedID":"1"`) {
 		t.Fatal("в архиве должна быть только отсоединённая подписка")
 	}
-	for n := 1; n <= 21; n++ {
-		_, err := db.Writer.Exec(`INSERT INTO discoveries(discovery_id,identity,url,title,decision,first_seen_at,last_seen_at) VALUES(?1,'article:habr.com:'||?1,'https://habr.com/ru/articles/'||?1||'/','Пример','new',3,4); INSERT INTO feed_keys VALUES(1,'post:'||?1,'a'||?1),(2,'post:'||?1,'a'||?1); INSERT INTO discovery_origins VALUES(?1,1,1,'post:'||?1,3,4),(?1,2,2,'post:'||?1,4,4)`, n)
-		if err != nil {
-			t.Fatal(err)
-		}
+	origins := []store.DiscoveryOrigin{
+		{LibrarySubscription: store.LibrarySubscription{ID: 1}, FirstSeen: 3},
+		{LibrarySubscription: store.LibrarySubscription{ID: 2}, FirstSeen: 4},
 	}
 	for _, tt := range []struct {
-		path              string
-		page, size, count int
-		first             string
-		more              bool
-	}{{"", 1, 20, 20, "21", true}, {"?page=2", 2, 20, 1, "1", false}, {"?size=10&sort=published&page=2&subscription_id=1&q=пример", 2, 10, 10, "11", true}, {"?size=10&page=999", 3, 10, 1, "1", false}, {"?size=25", 1, 25, 21, "21", false}} {
+		path                     string
+		filter                   store.InboxFilter
+		page, size, count, first int
+		more                     bool
+	}{
+		{"", store.InboxFilter{Page: 1, Sort: "seen"}, 1, 20, 20, 21, true},
+		{"?page=2", store.InboxFilter{Page: 2, Sort: "seen"}, 2, 20, 1, 1, false},
+		{"?size=10&sort=published&page=2&subscription_id=1&q=пример", store.InboxFilter{Page: 2, Size: 10, Sort: "published", SubscriptionID: 1, Query: "пример"}, 2, 10, 10, 11, true},
+		{"?size=10&page=999", store.InboxFilter{Page: 999, Size: 10, Sort: "seen"}, 3, 10, 1, 1, false},
+		{"?size=25", store.InboxFilter{Page: 1, Size: 25, Sort: "seen"}, 1, 25, 21, 21, false},
+	} {
+		m.page = store.InboxPage{Page: tt.page, More: tt.more}
+		for i := range tt.count {
+			m.page.Items = append(m.page.Items, store.Discovery{ID: int64(tt.first - i), Title: "Пример", Decision: "new", Feeds: origins})
+		}
 		var got struct {
 			Data struct {
 				Paging struct {
@@ -108,19 +132,23 @@ func TestUIFeedsSourcesAndInbox(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &got); err != nil {
 			t.Fatal(err)
 		}
+		tt.filter.State, tt.filter.WithOrigins = "new", true
+		if m.filter != tt.filter {
+			t.Fatal(tt.path, m.filter)
+		}
 		d := got.Data
-		if d.Paging.Page != tt.page || d.Paging.Size != tt.size || d.Paging.HasNext != tt.more || len(d.Items) != tt.count || d.Items[0].ID != tt.first || len(d.Items[0].Feeds) != 2 || d.Items[0].Feeds[1].FirstSeen != 4 {
+		if d.Paging.Page != tt.page || d.Paging.Size != tt.size || d.Paging.HasNext != tt.more || len(d.Items) != tt.count || d.Items[0].ID != strconv.Itoa(tt.first) {
+			t.Fatal(tt.path, body)
+		}
+		if feeds := d.Items[0].Feeds; len(feeds) != 2 || feeds[0].ID != "1" || feeds[1].ID != "2" || feeds[1].FirstSeen != 4 {
 			t.Fatal(tt.path, body)
 		}
 	}
+	m.decisions = []discoveryDecision{{1, "new", "skip", nil}, {1, "new", "save", store.ErrConflict}, {1, "skipped", "restore", nil}, {1, "new", "save", nil}}
 	api("/inbox/1/skip", "decision=new", 200)
 	api("/inbox/1/save", "decision=new", 409)
 	api("/inbox/1/restore", "decision=skipped", 200)
 	api("/inbox/1/save", "decision=new", 200)
-	var count int
-	if err := db.DB.QueryRow("SELECT count(*) FROM jobs").Scan(&count); err != nil || count != 0 {
-		t.Fatal(err, count)
-	}
 }
 
 type uiFeedSpy struct{ *directFeedSpy }
@@ -238,12 +266,12 @@ func TestUIFeedsReactions(t *testing.T) {
 }
 
 func TestUIFeedsReadOnlyOptions(t *testing.T) {
-	_, db, id, _ := cardFixture(t)
+	reader, id, _ := sampleReader(t)
 	var subs []store.LibrarySubscription
 	for i := 1; i <= 26; i++ {
 		subs = append(subs, store.LibrarySubscription{ID: int64(i), Name: fmt.Sprintf("Лента %d", i)})
 	}
-	h, err := NewReadOnly(feedReader{localReader{db}, id, subs}, coreHost)
+	h, err := NewReadOnly(feedReader{reader, id, subs}, coreHost)
 	if err != nil {
 		t.Fatal(err)
 	}

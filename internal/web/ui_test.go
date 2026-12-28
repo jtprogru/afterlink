@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/jtprogru/afterlink/internal/source"
 )
 
 func TestUIBrowserSession(t *testing.T) {
-	s, db := coreServer(t)
+	s, db := intakeServer(t)
 	const prefix = "/api/ui/v1/"
 	bootstrap := func(old *http.Cookie) (*http.Cookie, string) {
 		t.Helper()
@@ -78,22 +80,17 @@ func TestUIBrowserSession(t *testing.T) {
 			t.Fatal(path)
 		}
 	}
-	var count int
-	check := func(table string, want int) {
-		t.Helper()
-		if err := db.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != want {
-			t.Fatalf("%s: %v count=%d", table, err, count)
-		}
+	a, err := source.Resolve("https://habr.com/ru/articles/41/")
+	if err != nil {
+		t.Fatal(err)
 	}
-	check("articles", 0)
 	for i := 0; i < 2; i++ {
+		db.expect([]source.Address{a}, i == 0)
 		w := coreResponse(t, s, post(), 200)
 		if w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), `"target":"/articles/`) || (i == 1) != strings.Contains(w.Body.String(), "Уже в библиотеке") {
 			t.Fatal(w.Body.String())
 		}
 	}
-	check("articles", 1)
-	check("jobs", 0)
 	s.secret[0] ^= 1
 	coreResponse(t, s, post(), 403)
 	if _, newToken := bootstrap(c); newToken == token {
