@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -129,26 +127,12 @@ func response(status int, mime, body string) *http.Response {
 	h.Set("Content-Type", mime)
 	return &http.Response{StatusCode: status, Header: h, ContentLength: -1, Body: io.NopCloser(strings.NewReader(body))}
 }
-func testClient(t *testing.T, rt roundTrip) *Client {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir = filepath.Join(dir, "db")
-	if err := store.Init(t.Context(), dir); err != nil {
-		t.Fatal(err)
-	}
-	s, err := store.Open(t.Context(), dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closeTest(t, s) })
-	return &Client{Store: s, Policy: DefaultPolicy(), Transport: rt, Now: func() time.Time { return time.Unix(100, 0) }, Random: func(lo, hi int64) int64 { return lo }}
+func testClient(rt roundTrip) *Client {
+	return &Client{Policy: DefaultPolicy(), Transport: rt, Now: func() time.Time { return time.UnixMilli(100000) }, Random: func(lo, hi int64) int64 { return lo }}
 }
-func testRequest(kind string) Request {
+func testRequest(kind string, gate Gate) Request {
 	addr, _ := source.Resolve("https://habr.com/ru/articles/1/")
-	r := Request{Kind: kind, URL: addr.URL, Address: addr, Attempt: 1, Authorize: func(context.Context, *sql.Tx, int64) error { return nil }}
+	r := Request{Kind: kind, URL: addr.URL, Address: addr, Attempt: 1, Gate: gate}
 	switch kind {
 	case "img":
 		r.URL = "https://habrastorage.org/a.jpg"
@@ -164,21 +148,24 @@ type failingCloseBody struct{ io.Reader }
 func (failingCloseBody) Close() error { return errors.New("secret") }
 
 func TestGetBodyCloseError(t *testing.T) {
-	c := testClient(t, func(*http.Request) (*http.Response, error) {
+	g := newTestGate(t, "habr.com")
+	c := testClient(func(*http.Request) (*http.Response, error) {
 		resp := response(200, "text/html", "текст")
 		resp.Body = failingCloseBody{resp.Body}
 		return resp, nil
 	})
-	r, err := c.Get(t.Context(), testRequest("html"))
-	if err != ErrTransport || !r.Temporary || r.Body != nil {
+	r, err := c.Get(t.Context(), testRequest("html", g))
+	g.check(1, 0)
+	if err != ErrTransport || !r.Sent || !r.Temporary || r.RetryAt != 105000 || r.Body != nil {
 		t.Fatal(r, err)
 	}
 }
 
 func TestFeedTokenOnlyAtDelivery(t *testing.T) {
+	g := newTestGate(t, "news.example", "habr.com")
 	const raw = "https://news.example/marker%2Dpath/rss?hub=a&token=query%2Fmarker&hub=b"
 	calls := 0
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+	c := testClient(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.Method != "GET" || r.URL.String() != raw || r.Header.Get("Cookie")+r.Header.Get("Referer")+r.Header.Get("Authorization") != "" {
 			t.Fatal("изменился запрос к ленте")
@@ -188,7 +175,7 @@ func TestFeedTokenOnlyAtDelivery(t *testing.T) {
 		return h, nil
 	})
 	for _, bad := range []string{"https://localhost/rss?token=x", "https://news.example:443/rss?token=x", "https://news.example/%2e%2e/rss?token=x", "https://other.example/rss?token=x", raw + "&Pass%77ord=x", raw + "#x", raw + "%0a", raw + "%"} {
-		r := testRequest("feed")
+		r := testRequest("feed", g)
 		r.URL = bad
 		if resp, err := c.Get(t.Context(), r); !errors.Is(err, ErrUnsafe) || resp.Sent {
 			t.Fatal("разрешена небезопасная цель ленты")
@@ -197,23 +184,27 @@ func TestFeedTokenOnlyAtDelivery(t *testing.T) {
 	if _, err := ValidateURL(raw); !errors.Is(err, ErrUnsafe) {
 		t.Fatal("расширена общая политика URL")
 	}
-	img := testRequest("img")
+	img := testRequest("img", g)
 	img.URL += "?token=query-marker"
 	if resp, err := c.Get(t.Context(), img); !errors.Is(err, ErrUnsafe) || resp.Sent {
 		t.Fatal("токен разрешён для иллюстраций")
 	}
-	r := testRequest("feed")
+	g.check(0, 0)
+	r := testRequest("feed", g)
 	r.URL = raw
 	r.Headers = http.Header{"Authorization": {"secret"}, "Cookie": {"secret"}, "Referer": {raw}}
 	resp, err := c.Get(t.Context(), r)
+	g.check(1, 0)
 	if err != nil || resp.Status != 302 || calls != 1 || resp.Headers.Get("Location") != "" {
 		t.Fatal(resp.Status, calls, err)
 	}
 }
 
 func TestGetReservation(t *testing.T) {
+	g := newTestGate(t, "news.example", "habr.com")
 	calls := 0
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		g.check(2, 0)
 		calls++
 		if r.URL.RawQuery != "lang=ru" || r.Method != "GET" || r.Header.Get("Accept-Encoding") != "identity" ||
 			!strings.Contains(r.Header.Get("User-Agent"), "Afterlink") ||
@@ -226,43 +217,41 @@ func TestGetReservation(t *testing.T) {
 		h.Header.Set("Retry-After", "60")
 		return h, nil
 	})
-	req := testRequest("feed")
+	req := testRequest("feed", g)
 	req.Headers = http.Header{"Cookie": {"secret"}, "Referer": {"secret"}, "Authorization": {"secret"}, "If-None-Match": {`W/"v1"`}, "If-Modified-Since": {"bad"}}
 	req.Attempt = 3
-	n := 0
-	req.Authorize = func(ctx context.Context, tx *sql.Tx, now int64) error {
-		n++
-		if now != 100000 {
-			t.Fatal(now)
-		}
-		if n == 1 {
-			return store.ErrLease
-		}
-		return nil
-	}
+	g.reserveErr = store.ErrLease
 	if r, err := c.Get(t.Context(), req); !errors.Is(err, store.ErrLease) || r.Sent || calls != 0 {
 		t.Fatal(r, err)
 	}
+	g.check(1, 0)
+	g.reserveErr = nil
 	if r, err := c.Get(t.Context(), req); err != nil || !r.Sent || r.Status != 429 || !r.Temporary || r.RetryAt != 160000 || r.Body != nil {
 		t.Fatal(r, err)
 	}
-	for _, kind := range []string{"img", "html", "feed"} {
-		other := testRequest(kind)
-		other.Authorize = req.Authorize
-		if r, err := c.Get(t.Context(), other); err != nil || r.Sent || r.Status != 0 || r.Until != 160000 {
-			t.Fatal(kind, r, err)
+	g.check(2, 160000)
+	g.until = 160000
+	article := newTestGate(t, "habr.com")
+	article.until = 160000
+	for _, other := range []Request{testRequest("img", article), testRequest("html", article), testRequest("feed", g)} {
+		if r, err := c.Get(t.Context(), other); err != nil || r.Sent || r.Status != 0 || r.Until != 160000 || r.Temporary || r.RetryAt != 0 {
+			t.Fatal(other.Kind, r, err)
 		}
 	}
-	if n != 2 || calls != 1 {
-		t.Fatal(n, calls)
+	g.check(3, 160000)
+	article.check(2, 0)
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 }
 
 func TestGenericRequestBoundary(t *testing.T) {
+	g := newTestGate(t, "notes.example")
 	calls := 0
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+	c := testClient(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.URL.String() == "https://notes.example/feed" {
+			g.check(1, 0)
 			resp := response(429, "text/html", "")
 			resp.Header.Set("Retry-After", "60")
 			return resp, nil
@@ -277,7 +266,7 @@ func TestGenericRequestBoundary(t *testing.T) {
 		}
 		return r
 	}
-	req := testRequest("html")
+	req := testRequest("html", g)
 	req.URL = "https://notes.example/post?x=1&x=2"
 	var err error
 	req.Address, err = source.Resolve(req.URL)
@@ -296,17 +285,26 @@ func TestGenericRequestBoundary(t *testing.T) {
 	image.Address = forged.Address
 	get(image, ErrUnsafe)
 	image.Address = req.Address
-	feed := testRequest("feed")
+	g.check(0, 0)
+	feed := testRequest("feed", g)
 	feed.URL, feed.Groups = "https://notes.example/feed", []string{"notes.example"}
-	if r := get(feed, nil); r.Status != 429 {
+	if r := get(feed, nil); !r.Sent || r.Status != 429 || !r.Temporary || r.RetryAt != 160000 {
 		t.Fatal(r)
 	}
+	g.check(1, 160000)
+	g.until = 160000
 	if r := get(image, nil); r.Sent || r.Until != 160000 {
 		t.Fatal("картинка обошла паузу издателя", r)
 	}
 	if r := get(req, nil); r.Sent || r.Until != 160000 {
 		t.Fatal(r)
 	}
+	g.check(3, 160000)
+	if calls != 1 {
+		t.Fatal("запрос во время паузы", calls)
+	}
+	other := newTestGate(t, "not-habr.com")
+	req.Gate = other
 	req.URL = "https://not-habr.com/ru/articles/1/"
 	req.Address, err = source.Resolve(req.URL)
 	if err != nil {
@@ -315,17 +313,20 @@ func TestGenericRequestBoundary(t *testing.T) {
 	if r := get(req, nil); r.Status != 200 || calls != 2 {
 		t.Fatal(r, calls)
 	}
+	other.check(1, 0)
 }
 
 func TestFeedBoundary(t *testing.T) {
-	c := testClient(t, func(*http.Request) (*http.Response, error) { t.Fatal("unexpected GET"); return nil, nil })
+	g := newTestGate(t)
+	c := testClient(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected GET"); return nil, nil })
 	for kind, u := range map[string]string{"html": "https://habr.com/ru/articles/2/", "img": "https://evil.example/x", "feed": "https://secret@news.example/"} {
-		req := testRequest(kind)
+		req := testRequest(kind, g)
 		req.URL = u
 		if r, err := c.Get(t.Context(), req); !errors.Is(err, ErrUnsafe) || r.Sent {
 			t.Fatal(r, err)
 		}
 	}
+	g.check(0, 0)
 	now := int64(100000)
 	c.Now = func() time.Time { return time.UnixMilli(now) }
 	for _, tc := range []struct {
@@ -352,6 +353,11 @@ func TestFeedBoundary(t *testing.T) {
 		{"html", 503, "text/html", "secret", "", nil},
 	} {
 		now += 4200
+		g := newTestGate(t, "habr.com")
+		if tc.kind == "feed" {
+			g = newTestGate(t, "news.example", "habr.com")
+		}
+		g.now = now
 		c.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 			resp := response(tc.status, tc.mime, tc.body)
 			resp.Header.Set("Location", "https://localhost/private")
@@ -361,7 +367,8 @@ func TestFeedBoundary(t *testing.T) {
 			}
 			return resp, nil
 		})
-		r, err := c.Get(t.Context(), testRequest(tc.kind))
+		r, err := c.Get(t.Context(), testRequest(tc.kind, g))
+		g.check(1, 0)
 		if !errors.Is(err, tc.want) || !r.Sent || (err != nil || tc.status != 200) && r.Body != nil ||
 			err == nil && (r.Status != tc.status || r.Status == 200 && len(r.Body) != len(tc.body)) {
 			t.Fatalf("%s %d %s: %v status=%d body=%d", tc.kind, tc.status, tc.mime, err, r.Status, len(r.Body))
@@ -374,36 +381,46 @@ func TestFeedBoundary(t *testing.T) {
 
 func TestGetTransportErrors(t *testing.T) {
 	for _, tc := range []struct{ cause, want error }{{errors.New("secret"), ErrTransport}, {context.DeadlineExceeded, ErrTransport}, {x509.UnknownAuthorityError{}, ErrUnsafe}, {ErrUnsafe, ErrUnsafe}} {
-		c := testClient(t, func(*http.Request) (*http.Response, error) { return nil, tc.cause })
-		r, err := c.Get(t.Context(), testRequest("html"))
-		if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "secret") || r.Temporary != (tc.want == ErrTransport) || r.Temporary && r.RetryAt != 105000 {
+		g := newTestGate(t, "habr.com")
+		c := testClient(func(*http.Request) (*http.Response, error) { return nil, tc.cause })
+		r, err := c.Get(t.Context(), testRequest("html", g))
+		g.check(1, 0)
+		if !errors.Is(err, tc.want) || !r.Sent || strings.Contains(err.Error(), "secret") || r.Temporary != (tc.want == ErrTransport) || r.Temporary && r.RetryAt != 105000 {
 			t.Fatal(r, err)
 		}
 	}
 }
 
 func TestGetLostOwner429(t *testing.T) {
+	g := newTestGate(t, "habr.com")
+	calls := 0
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	c := testClient(t, func(*http.Request) (*http.Response, error) {
+	c := testClient(func(*http.Request) (*http.Response, error) {
+		g.check(1, 0)
+		calls++
 		cancel()
 		resp := response(429, "text/plain", "")
 		resp.Header.Set("Retry-After", "60")
 		return resp, nil
 	})
-	if _, err := c.Get(ctx, testRequest("img")); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	if r, err := c.Get(t.Context(), testRequest("html")); err != nil || r.Sent || r.Until != 160000 {
+	if r, err := c.Get(ctx, testRequest("img", g)); !errors.Is(err, context.Canceled) || !r.Sent || r.Status != 429 || !r.Temporary || r.RetryAt != 160000 {
 		t.Fatal(r, err)
 	}
+	g.check(1, 160000)
+	g.until = 160000
+	if r, err := c.Get(t.Context(), testRequest("html", g)); err != nil || r.Sent || r.Until != 160000 || calls != 1 {
+		t.Fatal(r, err, calls)
+	}
+	g.check(2, 160000)
 }
 
 func TestGetConditionalFeed(t *testing.T) {
-	req := testRequest("feed")
+	g := newTestGate(t, "news.example", "habr.com")
+	req := testRequest("feed", g)
 	const date = "Wed, 21 Oct 2015 07:28:00 GMT"
 	req.Headers = http.Header{"If-Modified-Since": {date}, "If-None-Match": {"\"bad\"\r\nAuthorization: secret"}}
-	c := testClient(t, func(r *http.Request) (*http.Response, error) {
+	c := testClient(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("If-Modified-Since") != date || r.Header.Get("If-None-Match") != "" {
 			t.Fatal(r.Header)
 		}
@@ -414,6 +431,7 @@ func TestGetConditionalFeed(t *testing.T) {
 		return resp, nil
 	})
 	r, err := c.Get(t.Context(), req)
+	g.check(1, 0)
 	if err != nil || r.Status != 304 || len(r.Headers) != 1 || r.Headers.Get("ETag") != `"new"` || r.Body != nil {
 		t.Fatal(r, err)
 	}
@@ -430,7 +448,7 @@ func (b *stalledBody) Close() error             { b.closed = true; return nil }
 func TestGetDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var body *stalledBody
-		c := testClient(t, func(r *http.Request) (*http.Response, error) {
+		c := testClient(func(r *http.Request) (*http.Response, error) {
 			body = &stalledBody{ctx: r.Context()}
 			resp := response(200, "text/html", "")
 			resp.Body = body
@@ -438,8 +456,11 @@ func TestGetDeadline(t *testing.T) {
 		})
 		c.Policy.Timeout = 12 * time.Second
 		c.Now = time.Now
+		g := newTestGate(t, "habr.com")
 		start := time.Now()
-		r, err := c.Get(t.Context(), testRequest("html"))
+		g.now = start.UnixMilli()
+		r, err := c.Get(t.Context(), testRequest("html", g))
+		g.check(1, 0)
 		if !errors.Is(err, ErrTransport) || !body.closed || time.Since(start) != 12*time.Second || r.RetryAt != start.UnixMilli()+17000 || r.Body != nil {
 			t.Fatal(r, err, time.Since(start))
 		}

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jtprogru/afterlink/internal/logging"
 	"github.com/jtprogru/afterlink/internal/store"
@@ -43,12 +42,12 @@ func TestGetOutboundRequest(t *testing.T) {
 			var buf bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			ctx := logging.WithLogger(t.Context(), logger.With("request_id", "r1"))
-			g := &testGate{t: t, err: tc.gateErr}
+			g := newTestGate(t, "habr.com")
+			g.reserveErr = tc.gateErr
 			if tc.reason == "waiting_gate" {
-				g.until = 5000
+				g.until = 105000
 			}
-			r := testRequest(tc.kind)
-			r.Authorize, r.Gate = nil, g
+			r := testRequest(tc.kind, g)
 			switch tc.kind {
 			case "feed":
 				r.URL, r.Groups = "https://habr.com/secret?token=secret", []string{"habr.com"}
@@ -57,7 +56,7 @@ func TestGetOutboundRequest(t *testing.T) {
 				r.URL, r.Groups = "https://habr.com/secret", []string{"habr.com"}
 			}
 			calls := 0
-			c := outboundClient(func(*http.Request) (*http.Response, error) {
+			c := testClient(func(*http.Request) (*http.Response, error) {
 				calls++
 				if tc.status == 0 {
 					return nil, errors.New("secret")
@@ -69,6 +68,14 @@ func TestGetOutboundRequest(t *testing.T) {
 			out, err := c.Get(ctx, r)
 			if !errors.Is(err, tc.wantErr) || out.Sent != tc.sent || out.Temporary != tc.temporary || (calls == 1) != tc.sent || calls > 1 {
 				t.Fatal(out, err, calls)
+			}
+			switch {
+			case tc.kind == "secret":
+				g.check(0, 0)
+			case tc.status == 429:
+				g.check(1, 105000)
+			default:
+				g.check(1, 0)
 			}
 			var event map[string]any
 			if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
@@ -94,28 +101,25 @@ func TestGetOutboundRequest(t *testing.T) {
 	}
 }
 
-func outboundClient(rt roundTrip) *Client {
-	return &Client{Policy: DefaultPolicy(), Transport: rt, Now: func() time.Time { return time.UnixMilli(100) }, Random: func(lo, hi int64) int64 { return lo }}
-}
-
 func TestGetOutboundExtendFailure(t *testing.T) {
 	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo} {
 		var buf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}))
 		ctx, cancel := context.WithCancel(logging.WithLogger(t.Context(), logger.With("job_id", 42)))
 		defer cancel()
-		g := &testGate{t: t}
-		r := testRequest("html")
-		r.Authorize, r.Gate = nil, g
-		c := outboundClient(func(*http.Request) (*http.Response, error) {
+		g := newTestGate(t, "habr.com")
+		g.extendErr = fmt.Errorf("secret: %w", store.ErrDatabase)
+		r := testRequest("html", g)
+		c := testClient(func(*http.Request) (*http.Response, error) {
 			cancel()
-			g.err = fmt.Errorf("secret: %w", store.ErrDatabase)
+			g.check(1, 0)
 			resp := response(429, "text/plain", "secret")
 			resp.Header.Set("Retry-After", "60")
 			return resp, nil
 		})
 		out, err := c.Get(ctx, r)
-		if err != g.err || !out.Sent || out.Status != 0 || out.Temporary || out.RetryAt != 0 || g.until != 60100 || g.reserves != 1 {
+		g.check(1, 160000)
+		if err != g.extendErr || !out.Sent || out.Status != 0 || out.Temporary || out.RetryAt != 0 {
 			t.Fatal(out, err, g)
 		}
 		var requests, failures int
