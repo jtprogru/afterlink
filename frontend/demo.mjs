@@ -27,11 +27,13 @@ export async function demo({freezeTime=false,library='corpus'}={}) {
       await stopped
     }
     await rm(cwd,{recursive:true,force:true})
+    if(api.pid && api.exitCode!==0) throw Error(`Тестовый API завершился с ошибкой: ${api.signalCode || api.exitCode}`)
   }
   try {
     const lines=createInterface({input:api.stdout})
     const [line]=await Promise.race([once(lines,'line'),once(api,'exit').then(()=>{throw Error('Не запущен API')})])
     if(!/^API http:\/\/127\.0\.0\.1:\d+$/.test(line)) throw Error('Нет адреса API')
+    lines.on('line',line=>{if(line!=='PASS') console.error(line)})
     const target={target:line.slice(4),changeOrigin:false}
     server=await preview({root:import.meta.dirname,preview:{host,port,strictPort:true,cors:false,
       headers:{'Referrer-Policy':'no-referrer','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"},

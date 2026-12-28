@@ -34,6 +34,8 @@ func TestUIStandalone(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	var handler http.Handler
 	switch os.Getenv("AFTERLINK_E2E_LIBRARY") {
+	case "intake":
+		handler = intakeHandler(t, ln.Addr().String())
 	case "subscriptions":
 		handler, err = web.NewInstalled(&subscriptionScenario{}, &httpclient.Client{}, ln.Addr().String(), false)
 		check(t, err)
