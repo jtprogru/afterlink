@@ -86,6 +86,9 @@ func testWebSearch(t *testing.T, ctx context.Context, l, second *Library) {
 	if err != nil || !strings.Contains(e.Text, "Дисковая квота") || !strings.Contains(e.Before, "Раздел") || !strings.Contains(e.After, "Контекст") || reads != 2 {
 		t.Fatal("проверка цитаты", e, reads, err)
 	}
+	if e, err := l.Fragment(ctx, id, snapshot+1, number, search.MapVersion); !errors.Is(err, store.ErrNotFound) || e.Text != "" {
+		t.Fatal("нет снимка", e, err)
+	}
 	if _, err := l.Fragment(ctx, id, snapshot, 999, search.MapVersion); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("нет блока", err)
 	}
@@ -120,6 +123,31 @@ func testWebSearch(t *testing.T, ctx context.Context, l, second *Library) {
 	if r, err := l.find(ctx, page, 12); err != nil || len(r.Hits) != 1 || r.Hits[0].ID != last || r.More || r.Changed || r.Incomplete {
 		t.Fatal("вторая страница", r, err)
 	}
+	old, err := l.Snapshot(ctx, last, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, next := publishForIndex(t, ctx, l, "98011", old.ID, "Вебпоиск CI/CD")
+	current, err := l.Snapshot(ctx, last, next)
+	if err != nil || current.MD.Key == old.MD.Key || current.MD.SHA256 != old.MD.SHA256 {
+		t.Fatal("нужны те же байты Markdown под новым ключом", err)
+	}
+	if e, err := l.Fragment(ctx, last, old.ID, 1, search.MapVersion); !errors.Is(err, search.ErrChanged) || e.Text != "" {
+		t.Fatal("старая цитата при одинаковом Markdown", e, err)
+	}
+	if r, err := l.Find(ctx, page); err != nil || !r.Changed || len(r.Hits) != 0 {
+		t.Fatal("страница до доставки нового снимка", r, err)
+	}
+	page.Del("generation")
+	if r, err := l.Find(ctx, page); err != nil || len(r.Hits) != 0 || r.Report.Changed < 1 {
+		t.Fatal("старая проекция видна до доставки события", r, err)
+	}
+	index(last)
+	updated, err := l.Find(ctx, page)
+	if err != nil || updated.Generation == first.Generation || len(updated.Hits) != 1 || updated.Hits[0].SnapshotID != next {
+		t.Fatal("в выдаче нужен новый снимок", updated, err)
+	}
+	page.Set("generation", updated.Generation)
 	page.Set("author", "Другой")
 	if r, err := l.Find(ctx, page); err != nil || !r.Changed {
 		t.Fatal("сменились фильтры", r, err)

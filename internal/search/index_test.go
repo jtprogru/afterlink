@@ -1,9 +1,12 @@
+//go:build (slice || acceptance) && !pgapp
+
 package search
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,11 +20,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func check(t *testing.T, err error) {
+func find(t *testing.T, s *store.Store, q string) Results {
 	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
+	r, err := Find(t.Context(), s, url.Values{"q": {q}})
+	check(t, err)
+	return r
 }
 
 func library(t *testing.T) *store.Store {
