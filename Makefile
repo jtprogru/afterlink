@@ -81,15 +81,11 @@ endif
 override export DOCKER_HOST := $(LOCAL_DOCKER)
 unexport DOCKER_CONTEXT
 endif
-# Имя томов переключается только вместе с каталогом реквизитов новой пары.
-ifneq ($(filter docker-upgrade-init,$(MAKECMDGOALS)),)
+ifneq ($(filter docker-upgrade-init docker-pg19-init,$(MAKECMDGOALS)),)
 ifneq ($(words $(MAKECMDGOALS)),1)
-$(error Запускайте docker-upgrade-init отдельно от других целей)
+$(error Запускайте подготовку новых томов отдельно от других целей)
 endif
 endif
-STAND_DIR := $(HOME)/.config/afterlink/stand-04
-override AFTERLINK_VOLUME_PREFIX := $(if $(wildcard $(STAND_DIR)/volumes-v11),afterlink-04-v11,afterlink-04)
-export AFTERLINK_VOLUME_PREFIX
 COMPOSE := docker compose
 APP_CLI := $(COMPOSE) exec -T afterlink afterlink
 SQLITE_COMPOSE := $(filter compose.sqlite.yaml,$(firstword $(subst :, ,$(COMPOSE_FILE))))
@@ -275,6 +271,10 @@ docker-upgrade-rehearse: build-backup ## Репетиция перехода 10 
 docker-backup-verify-legacy: build-backup ## Проверить комплект схемы 10 без подключения к службам
 	@dist/afterlink-backup verify-legacy --dir "$${BACKUP_DIR:?Укажите BACKUP_DIR}"
 
+.PHONY: docker-pg19-init
+docker-pg19-init: docker-backup-verify ## Подготовить отдельную пару PostgreSQL 19 и RustFS для копии с 18 (BACKUP_DIR, OFFLINE=1)
+	./tests/storage/setup.sh --pg19 $(COMPOSE)
+
 docker-upgrade-init: docker-backup-verify-legacy ## Подготовить новые тома и настройки после остановки схемы 10 (OFFLINE=1)
 	./tests/storage/setup.sh --upgrade $(COMPOSE)
 
@@ -328,10 +328,8 @@ docker-storage-init: ## Создать новый постоянный стен�
 	./tests/storage/setup.sh $(COMPOSE)
 
 docker-storage-up: ## Запустить только подготовленные PostgreSQL и RustFS
-	@dir="$$HOME/.config/afterlink/stand-04"; \
-	if test -s "$$dir/volumes-v11"; then test "$$AFTERLINK_VOLUME_PREFIX" = afterlink-04-v11; \
-	else test ! -e "$$dir-v10" && test "$$AFTERLINK_VOLUME_PREFIX" = afterlink-04; fi || \
-	{ echo 'Конфликт настроек и томов. Проверьте stand-04 и volumes-v11.' >&2; exit 1; }
+	@test -s "$$HOME/.config/afterlink/stand-04/volumes-pg19" || \
+	{ echo 'Нет настроек PostgreSQL 19. Для перехода с 18 нужна холодная копия: см. docs/docker.md.' >&2; exit 1; }
 	$(COMPOSE) up -d --wait --wait-timeout 60 --pull never pg s3
 
 .PHONY: docker-storage-inventory

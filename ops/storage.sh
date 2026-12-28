@@ -17,10 +17,11 @@ export AFTERLINK_INSTALLATION=compose
 case $1 in
   create|restore|upgrade)
     : "${BACKUP_DIR:?Укажите BACKUP_DIR}"
-    if [[ $1 == upgrade && ( -e $state-v10 || -e $state/volumes-v11 ) ]]; then
+    if [[ $1 != create ]]; then
+      binding=$(<"$state/volumes-pg19")
       manifest=$(shasum -a 256 < "$BACKUP_DIR/manifest.json")
-      [[ -s $state/volumes-v11 && ${manifest%% *} == "$(<"$state/volumes-v11")" ]] || {
-        echo 'Для перехода нужен тот же комплект, что и при docker-upgrade-init.' >&2; exit 1;
+      [[ $binding == fresh || $binding == "$1 ${manifest%% *}" ]] || {
+        echo 'Нужны тот же комплект и способ восстановления, что при подготовке томов.' >&2; exit 1;
       }
     fi
     exec dist/afterlink-backup "$1" --dir "$BACKUP_DIR" --offline

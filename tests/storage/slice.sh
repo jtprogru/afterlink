@@ -60,6 +60,8 @@ start_services() {
     -e RUSTFS_ACCESS_KEY -e RUSTFS_SECRET_KEY -e RUSTFS_CONSOLE_ENABLE=false "$s3_image" /data)
   unset POSTGRES_PASSWORD RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY
   wait_services
+  major=$(docker exec "$pg" psql -XqAt -U postgres -c "SELECT current_setting('server_version_num')::int / 10000")
+  [[ $major == 19 ]] || { echo "Ожидался PostgreSQL 19, получен $major" >&2; exit 1; }
 
   PGPASSWORD=$(openssl rand -hex 24)
   if ! docker exec -i "$pg" psql -Xq -U postgres -v ON_ERROR_STOP=1 2>/dev/null <<SQL

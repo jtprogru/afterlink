@@ -28,14 +28,14 @@ CREATE TEMP TABLE fts(doc tsvector);
 CREATE INDEX ON fts USING gin(doc);
 INSERT INTO fts VALUES (to_tsvector('simple','свежесть данных'));
 SELECT current_user='afterlink' AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
-  AND current_setting('server_version_num')::int/10000=18 AND current_setting('server_encoding')='UTF8'
+  AND current_setting('server_version_num')::int/10000=19 AND current_setting('server_encoding')='UTF8'
   AND EXISTS (SELECT FROM fts WHERE doc @@ plainto_tsquery('simple','свежесть'))
 FROM pg_roles WHERE rolname=current_user;
 ROLLBACK;
 SQL
 )
 [[ $pg_result == t ]] || { echo 'Проверьте версию PostgreSQL, права, UTF-8 и FTS' >&2; exit 1; }
-echo 'PostgreSQL 18: роль, UTF-8, GIN и FTS проверены'
+echo 'PostgreSQL 19: роль, UTF-8, GIN и FTS проверены'
 
 work=$(mktemp -d)
 key="stand-check/$(openssl rand -hex 16)"

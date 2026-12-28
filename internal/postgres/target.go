@@ -39,7 +39,7 @@ func checkEmpty(ctx context.Context, conn *pgx.Conn) error {
 		return tx.QueryRow(ctx, destination).Scan(&ready, &empty)
 	})
 	if err != nil || !ready {
-		return errors.New("проверьте версию PostgreSQL, кодировку и права в целевой БД")
+		return errors.New("проверьте целевую БД: нужны PostgreSQL 19, UTF-8 и права роли afterlink")
 	}
 	if !empty {
 		return errors.New("целевая БД PostgreSQL не пуста")
@@ -48,7 +48,7 @@ func checkEmpty(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // pg_depend also covers functions and types, not just public tables visible to this role.
-const destination = `SELECT current_setting('server_version_num')::int/10000=18
+const destination = `SELECT current_setting('server_version_num')::int/10000=19
 	AND current_setting('server_encoding')='UTF8' AND current_setting('transaction_read_only')='on'
 	AND current_user='afterlink' AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
 	AND has_schema_privilege('public','CREATE') AND NOT pg_is_in_recovery(),
