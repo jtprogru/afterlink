@@ -134,7 +134,8 @@ func genericCandidate(root *html.Node, path string, marked bool) (*html.Node, *h
 		if title.Parent.Data == "header" && title.Parent.Parent == n && class(n, "post-content") {
 			return false
 		}
-		return genericBody(n)
+		return genericBody(n) || marked && root.Data == "main" &&
+			class(n, "page-content") && class(n.Parent, "agora-body")
 	})
 	if body == nil {
 		// Не заменяем несколько конкурирующих контейнеров всей статьёй.

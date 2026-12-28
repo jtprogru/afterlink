@@ -28,6 +28,9 @@ func TestGenericLayouts(t *testing.T) {
 		blogLayout{"unmarked cards reversed", blogURL, card + post + short},
 		blogLayout{"main with related articles", blogURL, `<main><h1>Копии</h1><div class="entry-content">BODY</div><div class="related-articles">` + card + `</div></main>`},
 		blogLayout{"plain", "https://plain.example/P?x=2&x=1", `<article><h1>Копии</h1>BODY<footer>noise</footer></article>`},
+		blogLayout{"agora", blogURL, `<meta property="og:type" content="article"><main><div><h1><div>Копии</div></h1></div>
+			<section><div class="agora-body"><div class="page-content">BODY</div></div><div>noise</div></section>
+			<section><h2>noise</h2></section></main>`},
 		blogLayout{"markdown", blogURL, `<main><h1><a href="/posts/">noise</a></h1><h1>Копии</h1><div class="markdown">BODY</div></main>`},
 		blogLayout{"markdown body", blogURL, `<main><h1>Копии</h1><div class="markdown-body">BODY</div><footer><article>noise</article></footer></main>`},
 		blogLayout{"article content", blogURL, `<main><article><div class="post-content"><header><h1>Копии</h1></header><div class="article-content">BODY</div></div></article><article><div></div></article></main>`},
@@ -62,6 +65,9 @@ func TestGenericIllustrations(t *testing.T) {
 
 func TestGenericRefusals(t *testing.T) {
 	checkBlogRefusals(t, probeGeneric, "main", ErrUnverifiedID)
+	const markedMain = blogHead + `<meta property="og:type" content="article"><main><h1>Копии</h1>`
+	const pageContent = `<div class="page-content">` + blogText + `</div>`
+	const agora = `<div class="agora-body">` + pageContent + `</div>`
 	post := `<article><h1>Копии</h1>` + blogText + `</article>`
 	for _, tc := range []struct {
 		name, raw string
@@ -83,6 +89,10 @@ func TestGenericRefusals(t *testing.T) {
 		{"linked heading", blogHead + strings.Replace(post, blogText, `<h1><a href="/posts/storage">Ещё</a></h1>`+blogText, 1), ErrNoContent},
 		{"unrelated heading", blogHead + strings.Replace(post, blogText, `<h1><a href="/elsewhere/">Ещё</a></h1>`+blogText, 1), ErrNoContent},
 		{"ambiguous wrapper", blogHead + `<article><div class="post-content"><h1>Копии</h1>` + blogText + `<div class="article-content">` + blogText + `</div></div></article>`, ErrNoContent},
+		{"plain page content", markedMain + pageContent + `</main>`, ErrNoContent},
+		{"agora without article marker", blogHead + `<main><h1>Копии</h1>` + agora + `</main>`, ErrNoContent},
+		{"indirect agora child", markedMain + `<div class="agora-body"><div>` + pageContent + `</div></div></main>`, ErrNoContent},
+		{"two agora blocks", markedMain + agora + agora + `</main>`, ErrNoContent},
 		{"two markdown blocks", blogHead + `<main><h1>Копии</h1>` + strings.Repeat(`<div class="markdown-body">`+blogText+`</div>`, 2) + `</main>`, ErrNoContent},
 		{"body includes title", blogHead + `<article><div class="post-content"><h1>Копии</h1>` + blogText + `</div></article>`, ErrNoContent},
 		{"two mains", blogHead + strings.Repeat(`<main><h1>Копии</h1><div class="entry-content">`+blogText+`</div></main>`, 2), ErrNoContent},
