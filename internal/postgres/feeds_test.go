@@ -107,10 +107,10 @@ func testFeeds(t *testing.T, ctx context.Context, l, second *Library) {
 	if _, err := second.conn.Exec(ctx, `UPDATE public.library_meta SET schema_version=schema_version+1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(ctx, l.conn, l.objects); !errors.Is(err, ErrBinding) {
+	if _, err := Open(ctx, l.sliceConn(), l.objects); !errors.Is(err, ErrBinding) {
 		t.Fatal("открыт несовместимый формат", err)
 	}
-	if _, err := l.Session(ctx, second.conn); !errors.Is(err, ErrBinding) {
+	if _, err := l.Session(ctx, second.sliceConn()); !errors.Is(err, ErrBinding) {
 		t.Fatal("новая сессия на несовместимом формате", err)
 	}
 	const late = "https://late.example/"

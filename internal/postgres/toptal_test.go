@@ -125,7 +125,7 @@ func testToptalDownload(t *testing.T, l *Library, a source.Address, now int64) {
 	page := `<link rel="canonical" href="` + a.URL + `"><meta property="og:type" content="article"><article id="reading-progress-start"><h1>Проверка</h1><section data-testid="post-content"><div data-testid="body"><div class="blog_post_body"><p>Архивирование</p><pre><code>val x = 1</code></pre><img src="` + image + `"><img src="https://other.invalid/b.png"></div></div></section></article>`
 	png := string(chart(t, 255))
 	c := &httpclient.Client{Now: func() time.Time { return time.UnixMilli(now) }, Policy: httpclient.DefaultPolicy(), Transport: sliceTransport(func(r *http.Request) (*http.Response, error) {
-		if l.conn.PgConn().TxStatus() != 'I' {
+		if l.sliceConn().PgConn().TxStatus() != 'I' {
 			t.Fatal("GET внутри транзакции")
 		}
 		now += 60000

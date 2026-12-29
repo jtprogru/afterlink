@@ -109,7 +109,7 @@ func TestFailures(t *testing.T) {
 		get(path, 503, tc.message)
 		stop()
 		checkReader(l, 503, tc.message)
-		if got, err := Open(ctx, l.conn, l.objects); got != nil || err != tc.want {
+		if got, err := Open(ctx, l.sliceConn(), l.objects); got != nil || err != tc.want {
 			t.Fatalf("при остановке %s ожидался отказ: %v", tc.service, tc.want)
 		}
 		if _, err := fmt.Fprintln(control, "start", tc.service); err != nil {

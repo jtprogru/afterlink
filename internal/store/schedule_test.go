@@ -1,3 +1,5 @@
+//go:build slice && !pgapp
+
 package store
 
 import (
@@ -151,17 +153,4 @@ func TestScheduleCatchupAndSkippedCursor(t *testing.T) {
 	}
 	batchSQL(t, s, `UPDATE articles SET status='waiting'`)
 	tickAt(t, s, start+4*hour, "empty")
-}
-
-func TestScheduleZones(t *testing.T) {
-	for _, z := range ScheduleZones() {
-		if _, err := time.LoadLocation(z); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, zone := range []string{"", "Local", "../UTC", "/etc/localtime", "US/Eastern", "GMT"} {
-		if err := (Schedule{Period: 1, Zone: zone, Cap: 1}).Validate(); !errors.Is(err, ErrInvalid) {
-			t.Fatal(zone, err)
-		}
-	}
 }

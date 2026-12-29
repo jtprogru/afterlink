@@ -35,7 +35,7 @@ func (s *deletionSlice) testGenericPublication() {
 	var want, mime, body string
 	var requests int
 	c := &httpclient.Client{Now: s.clock, Policy: httpclient.DefaultPolicy(), Transport: sliceTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() != want || s.conn.PgConn().TxStatus() != 'I' {
+		if r.URL.String() != want || s.sliceConn().PgConn().TxStatus() != 'I' {
 			t.Fatal("лишний GET или запрос в транзакции", r.URL)
 		}
 		requests++

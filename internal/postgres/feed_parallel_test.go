@@ -48,7 +48,7 @@ func TestFeedParallel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pids = append(pids, int32(s.conn.PgConn().PID()))
+		pids = append(pids, int32(s.sliceConn().PgConn().PID()))
 		return s
 	}
 	const article = "https://habr.com/ru/articles/42/"
@@ -69,7 +69,7 @@ func TestFeedParallel(t *testing.T) {
 		gets := 0
 		client := &httpclient.Client{Now: func() time.Time { return now }, Policy: httpclient.DefaultPolicy(), Transport: sliceTransport(func(r *http.Request) (*http.Response, error) {
 			gets++
-			if gets != 1 || r.Method != "GET" || r.URL.String() != urls[i] || pollers[i].conn.PgConn().TxStatus() != 'I' {
+			if gets != 1 || r.Method != "GET" || r.URL.String() != urls[i] || pollers[i].sliceConn().PgConn().TxStatus() != 'I' {
 				return nil, errors.New("неожиданный GET или открытая транзакция")
 			}
 			if parallel {

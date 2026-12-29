@@ -25,7 +25,7 @@ func testReader(t *testing.T, ctx context.Context, l, second *Library) {
 	id := addr.ArticleID()
 	reader := *l
 	reader.objects = duringRead{l.objects, func() {
-		if l.conn.PgConn().TxStatus() != 'I' || l.conn.PgConn().IsBusy() {
+		if l.sliceConn().PgConn().TxStatus() != 'I' || l.sliceConn().PgConn().IsBusy() {
 			t.Fatal("чтение объекта с открытым запросом или транзакцией")
 		}
 	}}

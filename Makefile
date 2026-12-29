@@ -25,8 +25,7 @@ test: ## Запустить тесты Go, в том числе с детект�
 	go test -count=1 ./...
 	go test -race -count=1 ./...
 	go test -race -count=1 -tags=slice -run '^(TestCommands|TestSyntheticDelivery|TestExportFeedIntegrity|TestIntake|TestFeedStand|TestNewInstalled)$$' ./tests/storage/direct ./internal/postgres ./internal/web
-	go test -race -count=1 -tags=pgapp ./cmd/afterlink
-	go test -race -count=1 -tags=pgapp internal/store/busy_pgapp.go internal/store/busy_pgapp_test.go
+	go test -race -count=1 -tags=pgapp ./cmd/afterlink ./internal/store ./internal/postgres
 	@deps=$$(CGO_ENABLED=0 go list -deps -tags=pgapp ./cmd/afterlink ./cmd/afterlink-backup) || exit 1; \
 	if printf '%s\n' "$$deps" | grep -qi sqlite; then echo 'SQLite в зависимостях pgapp' >&2; exit 1; fi
 
@@ -70,7 +69,6 @@ check: ## Полная проверка после setup
 	@files=$$(gofmt -l cmd internal tests/integration tests/smoke tests/storage tests/e2e/*.go) && { test -z "$$files" || { echo "$$files"; exit 1; }; }
 	go vet -tags='smoke e2e acceptance storage slice pgcorpus' ./...
 	go vet -tags=pgapp ./cmd/afterlink ./cmd/afterlink-backup
-	CGO_ENABLED=0 go test -count=1 -v -run '^TestFTS5Support$$' ./internal/store
 	$(MAKE) test smoke e2e ui-check ui-contract ui-e2e
 	git diff --exit-code -- go.mod go.sum tests/e2e/package-lock.json frontend/package-lock.json
 

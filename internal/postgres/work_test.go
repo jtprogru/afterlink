@@ -131,7 +131,7 @@ func testWork(t *testing.T, ctx context.Context, l, second *Library) {
 	var pages, images int
 	client := &httpclient.Client{Now: func() time.Time { return now }, Policy: httpclient.DefaultPolicy(), Random: func(lo, hi int64) int64 { return lo }}
 	client.Transport = sliceTransport(func(req *http.Request) (*http.Response, error) {
-		if l.conn.PgConn().TxStatus() != 'I' || second.conn.PgConn().TxStatus() != 'I' {
+		if l.sliceConn().PgConn().TxStatus() != 'I' || second.sliceConn().PgConn().TxStatus() != 'I' {
 			t.Fatal("SQL во время загрузки")
 		}
 		status, kind, body := 200, "text/html", html

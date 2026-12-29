@@ -53,7 +53,7 @@ func pollTestDiscoveries(t *testing.T, ctx context.Context, l *Library) error {
 	var url, body string
 	var requests int
 	client := &httpclient.Client{Now: func() time.Time { return now }, Policy: httpclient.DefaultPolicy(), Transport: sliceTransport(func(r *http.Request) (*http.Response, error) {
-		if l.conn.PgConn().TxStatus() != 'I' || r.URL.String() != url || r.Method != "GET" || r.Header.Get("Referer") != "" {
+		if l.sliceConn().PgConn().TxStatus() != 'I' || r.URL.String() != url || r.Method != "GET" || r.Header.Get("Referer") != "" {
 			t.Fatal("лишний GET или транзакция во время GET")
 		}
 		requests++

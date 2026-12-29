@@ -20,6 +20,8 @@ import (
 
 const fixtureTime int64 = 1735689600000 // 2025-01-01 UTC
 
+func (l *Library) sliceConn() *pgx.Conn { return l.conn.(*pgx.Conn) }
+
 func connectSlice(t *testing.T, ctx context.Context) *pgx.Conn {
 	t.Helper()
 	cfg, err := pgx.ParseConfig("sslmode=disable")
@@ -87,7 +89,7 @@ func TestSlice(t *testing.T) {
 	}
 	wrong := *l
 	wrong.objects = other
-	if _, err := wrong.Session(ctx, second.conn); !errors.Is(err, ErrBinding) {
+	if _, err := wrong.Session(ctx, second.sliceConn()); !errors.Is(err, ErrBinding) {
 		t.Fatal("новая сессия открыта с чужим бакетом", err)
 	}
 	if _, err := wrong.AddArticles(ctx, []source.Address{addr}, fixtureTime); !errors.Is(err, ErrBinding) {
@@ -128,10 +130,10 @@ func TestSlice(t *testing.T) {
 	if _, err := Open(ctx, conn, unavailableBucket{bucket}); !errors.Is(err, ErrBucket) {
 		t.Fatal("недоступность RustFS", err)
 	}
-	if err := second.conn.Close(ctx); err != nil {
+	if err := second.sliceConn().Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(ctx, second.conn, bucket); !errors.Is(err, ErrDatabase) {
+	if _, err := Open(ctx, second.sliceConn(), bucket); !errors.Is(err, ErrDatabase) {
 		t.Fatal("недоступность PostgreSQL", err)
 	}
 }
@@ -343,7 +345,7 @@ func (b brokenReads) Open(ctx context.Context, key string) (io.ReadCloser, error
 // Prove the second session waited for this transaction instead of relying on a delay.
 func duringAddition(t *testing.T, ctx context.Context, first, second *Library, addr source.Address, rollback bool, action func() error) {
 	t.Helper()
-	pid := int32(second.conn.PgConn().PID())
+	pid := int32(second.sliceConn().PgConn().PID())
 	done := make(chan error, 1)
 	err := first.write(ctx, func(tx pgx.Tx) error {
 		added, err := first.addArticle(ctx, tx, addr, "manual", source.Metadata{}, fixtureTime)
@@ -393,14 +395,31 @@ func testSequence(t *testing.T, ctx context.Context, first, second *Library, add
 	}
 	a, _ := source.Resolve("https://habr.com/ru/articles/43/")
 	b, _ := source.Resolve("https://habr.com/ru/articles/44/")
-	results := make(chan error, 2)
+	results := make(chan []store.ArticleAddition, 2)
 	for l, batch := range map[*Library][]source.Address{first: {a, b, addr}, second: {b, a, addr}} {
-		go func() { _, err := l.AddArticles(ctx, batch, fixtureTime); results <- err }()
+		go func() {
+			added, err := l.AddArticles(ctx, batch, fixtureTime)
+			if err != nil || len(added) != 3 || added[0].ID != batch[0].ArticleID() || added[1].ID != batch[1].ArticleID() || added[2] != (store.ArticleAddition{ID: addr.ArticleID()}) {
+				t.Error("порядок результатов добавления", added, err)
+			}
+			results <- added
+		}()
 	}
-	if err := errors.Join(<-results, <-results); err != nil {
+	x, y := <-results, <-results
+	if len(x) != 3 || len(y) != 3 || x[0].Inserted != x[1].Inserted || y[0].Inserted != y[1].Inserted || x[0].Inserted == y[0].Inserted {
+		t.Fatal("обе новые статьи должен добавить один клиент", x, y)
+	}
+	if _, err := first.conn.Exec(ctx, `UPDATE public.articles SET url=$1 WHERE id=$2`, b.URL, a.ArticleID()); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := first.Boundary(ctx); err != nil || n != 3 {
-		t.Fatal(n, err)
+	c, _ := source.Resolve("https://habr.com/ru/articles/45/")
+	if added, err := first.AddArticles(ctx, []source.Address{c, a}, fixtureTime); !errors.Is(err, store.ErrConflict) || added != nil {
+		t.Fatal("подмена адреса во второй статье пакета", added, err)
+	}
+	if n, err := second.Boundary(ctx); err != nil || n != 3 {
+		t.Fatal("после отката изменилась граница", n, err)
+	}
+	if _, err := first.conn.Exec(ctx, `UPDATE public.articles SET url=$1 WHERE id=$2`, a.URL, a.ArticleID()); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -402,7 +402,7 @@ func testFeedRemovalInterrupt(t *testing.T, ctx context.Context, l *Library, p s
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tc.want == context.DeadlineExceeded && writer.conn.IsClosed() {
+		if tc.want == context.DeadlineExceeded && writer.sliceConn().IsClosed() {
 			t.Fatal("ожидание library_meta оборвало соединение")
 		}
 		// Дождаться отката на сервере и перечитать в другой сессии, включая историю и ревизию.

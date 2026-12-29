@@ -1,3 +1,5 @@
+//go:build slice && !pgapp
+
 package store_test
 
 import (

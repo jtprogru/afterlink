@@ -41,7 +41,7 @@ func (r *reindexTrace) measure(t *testing.T, phase string, l *Library, reads *in
 	var before int64
 	corpusCheck(t, observer.QueryRow(ctx, `SELECT pg_current_wal_insert_lsn()::text, `+searchIndexBytes).Scan(&wal, &before))
 
-	builderPID, writerPID := int32(l.conn.PgConn().PID()), int32(writer.PgConn().PID())
+	builderPID, writerPID := int32(l.sliceConn().PgConn().PID()), int32(writer.PgConn().PID())
 	var wg sync.WaitGroup
 	t.Cleanup(wg.Wait) // И при Fatal внутри RebuildIndex дождаться писателя до закрытия соединения.
 	var waiting, acquired time.Time

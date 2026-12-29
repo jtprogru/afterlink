@@ -54,7 +54,7 @@ func testExports(t *testing.T, ctx context.Context, l *Library) {
 		t.Fatal(err)
 	}
 	var ids []string
-	_, err := l.conn.CopyFrom(ctx, pgx.Identifier{"public", "articles"}, []string{"id", "adapter", "external_key", "url", "seq"}, pgx.CopyFromSlice(501, func(i int) ([]any, error) {
+	_, err := l.sliceConn().CopyFrom(ctx, pgx.Identifier{"public", "articles"}, []string{"id", "adapter", "external_key", "url", "seq"}, pgx.CopyFromSlice(501, func(i int) ([]any, error) {
 		a, err := source.Resolve(fmt.Sprintf("https://habr.com/ru/articles/%d/", 800501-i))
 		ids = append(ids, string(a.ArticleID()))
 		urls = append(urls, a.URL)

@@ -56,7 +56,7 @@ func testDownload(t *testing.T, ctx context.Context, l, second *Library) {
 	site := raw
 	var pages, images int
 	client := &httpclient.Client{Now: func() time.Time { return now }, Policy: httpclient.DefaultPolicy(), Transport: sliceTransport(func(r *http.Request) (*http.Response, error) {
-		if l.conn.PgConn().TxStatus() != 'I' || second.conn.PgConn().TxStatus() != 'I' {
+		if l.sliceConn().PgConn().TxStatus() != 'I' || second.sliceConn().PgConn().TxStatus() != 'I' {
 			t.Fatal("транзакция во время GET")
 		}
 		now = now.Add(time.Minute)

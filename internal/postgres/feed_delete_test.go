@@ -458,7 +458,7 @@ func (c lostCommitConn) Read(dst []byte) (int, error) {
 
 func (s *deletionSlice) checkLostCommit() {
 	p := s.preview(s.archive("lost", 1061))
-	cfg := s.conn.Config()
+	cfg := s.sliceConn().Config()
 	dial := cfg.DialFunc
 	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dial(ctx, network, addr)

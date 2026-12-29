@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -62,6 +63,23 @@ func TestCardJobs(t *testing.T) {
 	queue("process", 0, 0, store.ErrInvalid, 0)
 	queue("process", 0, 0, store.ErrInvalid, 1, 2)
 	queue("process", 0, 0, store.ErrConflict, card().Seq+1)
+	// INSERT возвращает job_no, а отложенный внешний ключ проверяется только при COMMIT.
+	if _, err := conn.Exec(ctx, `ALTER TABLE public.jobs ADD CONSTRAINT reject_job_commit
+		FOREIGN KEY (operation_id) REFERENCES public.articles(id) DEFERRABLE INITIALLY DEFERRED NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	job, err := l.QueueArticle(ctx, id, "process", 0, 0, card().Seq)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" || pgErr.ConstraintName != "reject_job_commit" || job != 0 {
+		t.Fatal("ожидался откат задания при COMMIT", job, err)
+	}
+	var exists bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.jobs WHERE article_id=$1)`, id).Scan(&exists); err != nil || exists {
+		t.Fatal("после отката осталось задание", err)
+	}
+	if _, err := conn.Exec(ctx, `ALTER TABLE public.jobs DROP CONSTRAINT reject_job_commit`); err != nil {
+		t.Fatal(err)
+	}
 	queue("process", 0, 0, nil)
 	queue("refresh", 0, 0, store.ErrConflict)
 	checkJob(0, "", false, false)

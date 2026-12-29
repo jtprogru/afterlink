@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -25,7 +24,7 @@ type reference struct {
 
 // A reservation may precede its artifact row. Deduplicate identical descriptors,
 // never conflicting ones. Confirmed uploads are required even before publication.
-func references(ctx context.Context, conn *pgx.Conn) (map[string]reference, error) {
+func references(ctx context.Context, conn connection) (map[string]reference, error) {
 	// Сверка по ключу не выявляет перестановку ID внутри одной статьи.
 	var broken bool
 	err := conn.QueryRow(ctx, `SELECT EXISTS (

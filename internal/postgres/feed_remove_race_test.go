@@ -31,7 +31,7 @@ func waitFeedWriter(ctx context.Context, tx pgx.Tx, blocker, waiter *Library) er
 	for {
 		var blocked bool
 		err := tx.QueryRow(ctx, `SELECT $1=ANY(pg_blocking_pids($2))`,
-			int32(blocker.conn.PgConn().PID()), int32(waiter.conn.PgConn().PID())).Scan(&blocked)
+			int32(blocker.sliceConn().PgConn().PID()), int32(waiter.sliceConn().PgConn().PID())).Scan(&blocked)
 		if err != nil || blocked {
 			return err
 		}

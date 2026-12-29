@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -73,9 +74,17 @@ type Objects interface {
 	Open(context.Context, string) (io.ReadCloser, error)
 }
 
+type connection interface {
+	Begin(context.Context) (pgx.Tx, error)
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 // Library pins one independent worker session to its installation. The caller owns conn.
 type Library struct {
-	conn      *pgx.Conn
+	conn      connection
 	objects   Objects
 	id        string
 	deletion  bool // есть расширение удаления статей, независимо от прав текущего клиента

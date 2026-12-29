@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func physicalTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func rootOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPublishExportWithoutLocalLibrary(t *testing.T) {
 	dir := filepath.Join(physicalTemp(t), "backup")
 	rootOK(t, os.Mkdir(dir, 0700))

@@ -89,7 +89,7 @@ func openCorpusLibrary(t *testing.T, conn *pgx.Conn) (*Library, *int) {
 	corpusCheck(t, err)
 	reads := 0
 	l.objects = duringRead{l.objects, func() {
-		if l.conn.PgConn().TxStatus() != 'I' || l.conn.PgConn().IsBusy() {
+		if l.sliceConn().PgConn().TxStatus() != 'I' || l.sliceConn().PgConn().IsBusy() {
 			t.Fatal("GET при открытой SQL-транзакции или запросе")
 		}
 		reads++

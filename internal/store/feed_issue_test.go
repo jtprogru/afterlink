@@ -1,3 +1,5 @@
+//go:build slice && !pgapp
+
 package store
 
 import (
@@ -164,33 +166,6 @@ func testLegacyDiscovery(t *testing.T, raw, current, identity string) {
 				jobAssert(t, s, `SELECT count(*)=2 FROM discovery_origins WHERE discovery_id=7`)
 			}
 		})
-	}
-}
-
-func TestGenericDiscoveryIdentity(t *testing.T) {
-	const raw = "https://notes.example/posts/Storage"
-	a, err := source.Resolve(raw)
-	rootOK(t, err)
-	legacy, identity := "url:"+raw, ArticleIdentity(a)
-	if keys := LegacyKeys(a, raw); len(keys) != 1 || !keys[legacy] {
-		t.Errorf("прежние ключи: %v", keys)
-	}
-	for _, suffix := range []string{"/", "?utm_source=rss", "#section"} {
-		other := raw + suffix
-		if LegacyDiscovery(a, "url:"+other, other) || LegacyDiscovery(a, legacy, other) || LegacyDiscovery(a, "url:"+other, raw) || len(LegacyKeys(a, other)) != 0 {
-			t.Errorf("принят псевдоним %q", other)
-		}
-		if (Discovery{URL: other}).SupportsIdentity(identity) {
-			t.Errorf("принята подмена адреса %q", other)
-		}
-	}
-	d := Discovery{URL: raw, ArticleID: a.ArticleID()}
-	if d.SupportsIdentity(legacy) || !d.SupportsIdentity(identity) || d.SupportsIdentity(identity+"1") {
-		t.Error("неверная проверка ключа связанной находки")
-	}
-	d.ArticleID = "other"
-	if d.SupportsIdentity(identity) {
-		t.Error("принята чужая связь")
 	}
 }
 

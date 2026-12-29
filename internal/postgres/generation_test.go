@@ -42,7 +42,7 @@ func testAtomicGeneration(t *testing.T, ctx context.Context, l *Library, total i
 	reads := 0
 	build.objects = duringRead{l.objects, func() {
 		reads++
-		if l.conn.PgConn().TxStatus() != 'I' || l.conn.PgConn().IsBusy() {
+		if l.sliceConn().PgConn().TxStatus() != 'I' || l.sliceConn().PgConn().IsBusy() {
 			t.Fatal("чтение объекта с открытым SQL")
 		}
 		old(reader.conn.QueryRow(ctx, countOld))
