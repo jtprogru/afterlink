@@ -297,7 +297,7 @@ func processPublication(parent context.Context, s DownloadStore, w *store.Work, 
 	} else {
 		stage("load", slog.String("source", "local"), slog.Int("bytes", len(raw)))
 	}
-	doc, err := source.Extract(ctx, addr, raw)
+	doc, err := source.ExtractPage(ctx, addr, w.RedirectURL, raw)
 	stage("extract")
 	if err != nil {
 		if fromSite {

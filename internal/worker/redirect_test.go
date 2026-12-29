@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -142,6 +143,49 @@ func TestRedirectAcrossRestart(t *testing.T) {
 		next := newPublicationQueue(t)
 		next.ms, next.work = q.deferred, q.work
 		q = next
+	}
+}
+
+func TestSubstackProfileRedirect(t *testing.T) {
+	const profile = "https://substack.com/@writer/p-42"
+	const post = "https://writer.substack.com/p/storage"
+	const raw = `<link rel="canonical" href="` + post + `"><meta property="og:type" content="article">
+		<script type="application/json" id="preloads-json">{"post":{"id":42,"canonical_url":"` + post + `"}}</script>
+		<script type="application/ld+json">{"@type":"NewsArticle","url":"` + post + `","isAccessibleForFree":true}</script>
+		<article class="newsletter-post"><div class="post-header"><h1 class="post-title">Хранение</h1></div>
+		<div class="dt-post-body"><div class="available-content"><div class="body markup">
+		<p>Перед началом переноса сохраните отдельно все файлы архива и проверьте, что они открываются без сети.</p>
+		<p>После восстановления сравните содержимое последнего абзаца каждой статьи с оригиналом. Архив проверен.</p>
+		</div></div></div></article>`
+	for _, target := range []string{post, post + "-other", "https://other.substack.com/p/storage", post + "?x=1", "https://writer.substack.com/login", "https://writer.substack.com.example/p/storage"} {
+		t.Run(target, func(t *testing.T) {
+			q := newPublicationQueue(t)
+			q.pageURL = profile
+			q.send = func(r *http.Request) (*http.Response, error) {
+				if q.requests == 1 && r.URL.String() == profile {
+					resp := reply(302, "", "")
+					resp.Header.Set("Location", target)
+					return resp, nil
+				}
+				if q.requests != 2 || r.URL.String() != target {
+					t.Fatal("неверный переход", r.URL)
+				}
+				return reply(200, "text/html", raw), nil
+			}
+			q.once(t)
+			switch target {
+			case post:
+				if q.requests != 2 || q.work.Attempts != 1 || q.published != 1 || !strings.Contains(string(q.markdown), "Архив проверен") {
+					t.Fatalf("GET: %d, опубликовано: %d, ошибка: %s %+v", q.requests, q.published, q.failure, q.check)
+				}
+			case post + "-other":
+				if q.requests != 2 || q.failure != "extract" || q.checkpoints != 0 {
+					t.Fatal("HTML не соответствует конечному адресу", q.requests, q.failure)
+				}
+			default:
+				checkRedirectFailure(t, q, 302)
+			}
+		})
 	}
 }
 

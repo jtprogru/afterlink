@@ -26,6 +26,47 @@ func TestGenericSubstack(t *testing.T) {
 	}
 }
 
+func TestSubstackProfileSnapshot(t *testing.T) {
+	const profile = "https://substack.com/@writer/p-42"
+	const post = "https://writer.substack.com/p/storage"
+	const preload = `<script id="preloads-json" type="application/json">{"post":{"id":42,"canonical_url":"` + post + `"}}</script>`
+	const head = `<link rel="canonical" href="` + post + `"><meta property="og:url" content="` + post + `"><meta property="og:type" content="article">`
+	free := strings.Replace(substackFree, blogURL, post, 1)
+	// Снимку с исходным canonical не нужно доказывать переход на другой хост.
+	direct := strings.ReplaceAll(head+free+substackPost, post, profile)
+	if _, err := probeGeneric(t, profile, direct); err != nil {
+		t.Errorf("прямой адрес: %v", err)
+	}
+	raw := head + preload + free + substackPost
+	d, err := probeGeneric(t, profile, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Meta.Title != "Копии" || attr(firstTag(d.Body, "a"), "href") != "https://writer.substack.com/guide" {
+		t.Fatal("ссылки должны разрешаться относительно страницы публикации")
+	}
+	for name, bad := range map[string]string{
+		"missing":          strings.Replace(raw, preload, "", 1),
+		"duplicate":        preload + raw,
+		"wrong id":         strings.Replace(raw, `"id":42`, `"id":43`, 1),
+		"wrong host":       strings.ReplaceAll(raw, "writer.substack.com", "other.substack.com"),
+		"wrong canonical":  strings.Replace(raw, post, post+"-other", 1),
+		"wrong og":         strings.Replace(raw, `content="`+post, `content="`+post+"-other", 1),
+		"wrong jsonld":     strings.Replace(raw, `"url":"`+post, `"url":"`+post+"-other", 1),
+		"no access marker": head + preload + substackPost,
+		"generic fallback": head + preload + `<article><h1>Анонс</h1><div class="entry-content">` + blogText + `</div></article>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := probeGeneric(t, profile, bad); err == nil {
+				t.Fatal("принята неподтверждённая публикация")
+			}
+		})
+	}
+	if _, err := probeGeneric(t, profile, strings.Replace(raw, "true", "false", 1)); !errors.Is(err, ErrPaywall) {
+		t.Fatal("не распознан платный анонс", err)
+	}
+}
+
 func TestGenericSubstackSections(t *testing.T) {
 	const sections = `<h1 class="header-anchor-post">Оглавление</h1>` + blogText + `
 		<h1 class="header-anchor-post">Надёжность</h1>

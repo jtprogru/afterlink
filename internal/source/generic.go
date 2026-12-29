@@ -119,6 +119,9 @@ func extractGeneric(p page) (Document, error) {
 	if root == nil || len(roots) > 1 && body == root {
 		return Document{}, ErrNoContent
 	}
+	if p.substackProfile && !substackPostRoot(root) {
+		return Document{}, ErrNoContent
+	}
 	return Document{Meta: blogMetadata(p, root, title), Body: body}, nil
 }
 

@@ -22,9 +22,10 @@ var (
 )
 
 type page struct {
-	root   *html.Node
-	addr   Address
-	jsonLD []string
+	root            *html.Node
+	addr            Address
+	jsonLD          []string
+	substackProfile bool
 }
 
 func (a Address) matches(raw string) bool {
@@ -105,6 +106,11 @@ func (p *page) verify(site adapter) error {
 
 // Extract uses the same identity and content checks for downloads, uploads and local reads.
 func Extract(ctx context.Context, addr Address, raw []byte) (*Document, error) {
+	return ExtractPage(ctx, addr, "", raw)
+}
+
+// ExtractPage дополнительно сверяет адрес страницы с последним переходом при загрузке.
+func ExtractPage(ctx context.Context, addr Address, redirectURL string, raw []byte) (*Document, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -123,6 +129,16 @@ func Extract(ctx context.Context, addr Address, raw []byte) (*Document, error) {
 		return nil, ErrUnsupported
 	}
 	p := page{root: root, addr: addr}
+	if profile := substackProfile.FindStringSubmatch(addr.URL); profile != nil {
+		p.addr, err = substackDestination(root, addr, profile[2])
+		if err != nil {
+			return nil, err
+		}
+		p.substackProfile = p.addr != addr
+	}
+	if redirectURL != "" && addr.IsGeneric() && redirectURL != p.addr.URL {
+		return nil, ErrMismatchedID
+	}
 	if err := p.verify(site); err != nil {
 		return nil, err
 	}
@@ -139,7 +155,7 @@ func Extract(ctx context.Context, addr Address, raw []byte) (*Document, error) {
 	if d.Body.Parent != nil {
 		d.Body.Parent.RemoveChild(d.Body)
 	}
-	base, _ := url.Parse(addr.URL)
+	base, _ := url.Parse(p.addr.URL)
 	if err := cleanBody(base, d.Body, addr.IsGeneric()); err != nil {
 		return nil, err
 	}

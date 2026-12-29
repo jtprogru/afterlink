@@ -82,7 +82,7 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 	switch r.Kind {
 	case "html":
 		addr, err := source.Resolve(raw)
-		if err != nil || !addr.SameArticle(r.Address) {
+		if err != nil || !r.Address.AllowsPage(addr) {
 			return nil, nil, ErrUnsafe
 		}
 		raw = addr.URL
