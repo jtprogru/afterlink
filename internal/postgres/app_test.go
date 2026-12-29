@@ -13,12 +13,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/source"
+	"github.com/jtprogru/afterlink/internal/store"
 )
 
 // Only loopback is allowed. The process cannot write a library, temporary files or an index.
@@ -140,6 +143,72 @@ func abortCatalog(t *testing.T, ctx context.Context, l *Library, base string) {
 	}
 }
 
+func waitForAppWriters(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		var blocked int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND cardinality(pg_blocking_pids(pid))>0`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked == 2 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("не дождались двух конкурирующих записей", blocked)
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Запускаем два CLI на одной библиотеке, отпускаем их только после обеих попыток записи.
+func raceApp(t *testing.T, ctx context.Context, l *Library, dir string, want []string, args ...string) {
+	t.Helper()
+	tx, err := l.conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT FROM public.library_meta FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	var cmds [2]*exec.Cmd
+	var out [2]bytes.Buffer
+	for i := range cmds {
+		cmd := appCommand(t, ctx, dir, args...)
+		cmd.Stdout, cmd.Stderr = &out[i], &out[i]
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		}()
+		cmds[i] = cmd
+	}
+	waitForAppWriters(t, ctx, tx)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for i, cmd := range cmds {
+		err := cmd.Wait()
+		safeOutput(t, out[i].String())
+		if err != nil {
+			t.Fatal(args[0], err, out[i].String())
+		}
+		got = append(got, strings.TrimSpace(out[i].String()))
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatal(args[0], got, "вместо", want)
+	}
+}
+
 func TestApp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 	defer cancel()
@@ -200,8 +269,10 @@ func TestApp(t *testing.T) {
 		}
 	}
 	seed("81001")
+	cli(0, "snapshots=1 ", "status") // Контрольная точка HTML.
+	raceApp(t, ctx, l, dir, []string{"claimed=false", "claimed=true"}, "work-once")
+	cli(0, "snapshots=2 ", "status") // Одна опубликованная пара.
 	seed("81002")
-	cli(0, "claimed=true", "work-once")
 	cli(0, "markdown=1 indexed=0 lag=1", "search", "status")
 	cli(0, "delivered=1", "search", "update")
 	cli(0, "rebuilt=1", "search", "rebuild")
@@ -261,19 +332,7 @@ func TestApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	get, stop, _ := startApp(t, ctx, dir, true)
-	for {
-		var blocked int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND cardinality(pg_blocking_pids(pid))>0`).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		if blocked == 2 {
-			break
-		}
-		if _, err := tx.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForAppWriters(t, ctx, tx)
 	get("/healthz", 200, `"ok"`)
 	stop()
 	if err := tx.Rollback(ctx); err != nil {
@@ -317,6 +376,18 @@ func TestApp(t *testing.T) {
 	}
 	cli(0, "succeeded=3", "status")
 	cli(0, "objects=6 ", "verify")
+	if err := l.EnableSchedule(ctx, store.Schedule{Period: 1, Zone: "UTC", Cap: 1}, 100000); err != nil {
+		t.Fatal(err)
+	}
+	a, err := source.Resolve("https://habr.com/ru/articles/81004/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.AddArticles(ctx, []source.Address{a}, 110000); err != nil {
+		t.Fatal(err)
+	}
+	raceApp(t, ctx, l, dir, []string{"early", "scheduled"}, "schedule-once", "--at", "1970-01-01T00:02:40Z")
+	cli(0, "queued=1 ", "status")
 	if _, err := conn.Exec(ctx, `UPDATE library_meta SET schema_version=schema_version+1`); err != nil {
 		t.Fatal(err)
 	}

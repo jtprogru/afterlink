@@ -1,43 +1,18 @@
-//go:build smoke
+//go:build smoke && sqlitesmoke && !pgapp
 
 package smoke
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 	"golang.org/x/sys/unix"
 )
-
-// Race separate executables, not goroutines sharing a database/sql pool.
-func (s *installation) race(name string, flags ...string) []string {
-	t := s.t
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	a, b := s.command(ctx, name, flags...), s.command(ctx, name, flags...)
-	var left, right strings.Builder
-	a.Stdout = &left
-	b.Stdout = &right
-	check(t, a.Start())
-	if err := b.Start(); err != nil {
-		cancel()
-		_ = a.Wait()
-		t.Fatal(err)
-	}
-	errA, errB := a.Wait(), b.Wait()
-	check(t, errA)
-	check(t, errB)
-	return []string{strings.TrimSpace(left.String()), strings.TrimSpace(right.String())}
-}
 
 func TestConcurrentProcesses(t *testing.T) {
 	ctx := t.Context()
@@ -55,7 +30,7 @@ func TestConcurrentProcesses(t *testing.T) {
 	artifact, err := archive.Put(ctx, app.dir, id, "html", "manual", html)
 	check(t, err)
 	check(t, db.EnqueueBrowser(ctx, artifact, 2))
-	app.race("work-once")
+	app.race(app, "work-once")
 	app.status("articles=1 succeeded=1 jobs=1 snapshots=2 attempts=0")
 	app.cli(0, "search rebuild")
 	lock, err := os.Open(filepath.Join(app.dir, "search.writer.lock"))
@@ -70,12 +45,12 @@ func TestConcurrentProcesses(t *testing.T) {
 	check(t, err)
 	_, _, err = db.AddArticle(ctx, another, 100001)
 	check(t, err)
-	got := app.race("schedule-once", "--at", "1970-01-01T00:02:40Z")
+	got := app.race(app, "schedule-once", "--at", "1970-01-01T00:02:40Z")
 	slices.Sort(got)
 	if !slices.Equal(got, []string{"early", "scheduled"}) {
 		t.Fatalf("slot outcomes: %q", got)
 	}
 	app.status("schedules=1 jobs=2 batches=2 queued=1 attempts=0")
-	app.race("feeds poll")
+	app.race(app, "feeds poll")
 	app.status("feeds=0 jobs=2 queued=1 attempts=0")
 }

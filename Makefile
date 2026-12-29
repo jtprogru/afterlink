@@ -29,8 +29,10 @@ test: ## Запустить тесты Go, в том числе с детект�
 	@deps=$$(CGO_ENABLED=0 go list -deps -tags=pgapp ./cmd/afterlink ./cmd/afterlink-backup) || exit 1; \
 	if printf '%s\n' "$$deps" | grep -qi sqlite; then echo 'SQLite в зависимостях pgapp' >&2; exit 1; fi
 
-smoke: build ## Проверить отдельный процесс без инструментов разработки
-	AFTERLINK_BIN="$(BIN)" go test -tags=smoke -count=1 ./tests/smoke
+smoke: build ## Проверить CLI поставки и отдельный тестовый процесс без БД
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	go test -c -tags=pgapp,smoke -o "$$tmp/afterlink.test" ./cmd/afterlink; \
+	AFTERLINK_BIN="$(BIN)" AFTERLINK_SMOKE_BIN="$$tmp/afterlink.test" go test -tags=pgapp,smoke -count=1 ./tests/smoke
 
 e2e: ## Проверить встроенный интерфейс в Chromium без БД
 	go test -tags=e2e,pgapp -run '^TestSyntheticLibrary$$' ./tests/e2e
@@ -68,7 +70,7 @@ check: ## Полная проверка после setup
 	go mod tidy -diff
 	@files=$$(gofmt -l cmd internal tests/integration tests/smoke tests/storage tests/e2e/*.go) && { test -z "$$files" || { echo "$$files"; exit 1; }; }
 	go vet -tags='smoke e2e acceptance storage slice pgcorpus' ./...
-	go vet -tags=pgapp ./cmd/afterlink ./cmd/afterlink-backup
+	go vet -tags=pgapp,smoke ./cmd/afterlink ./cmd/afterlink-backup ./tests/smoke
 	$(MAKE) test smoke e2e ui-check ui-contract ui-e2e
 	git diff --exit-code -- go.mod go.sum tests/e2e/package-lock.json frontend/package-lock.json
 

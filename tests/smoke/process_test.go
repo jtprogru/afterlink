@@ -20,9 +20,9 @@ import (
 )
 
 type installation struct {
-	t                   *testing.T
-	bin, cwd, dir, port string
-	client              http.Client
+	t                             *testing.T
+	bin, cwd, dir, port, scenario string
+	client                        http.Client
 }
 
 func newInstallation(t *testing.T) *installation {
@@ -37,7 +37,7 @@ func newInstallation(t *testing.T) *installation {
 	check(t, os.Mkdir(cwd, 0700))
 	jar, err := cookiejar.New(nil)
 	check(t, err)
-	s := &installation{t: t, bin: bin, cwd: cwd, dir: filepath.Join(root, "new library")}
+	s := &installation{t: t, bin: bin, cwd: cwd, dir: filepath.Join(root, "new library"), scenario: "empty"}
 	s.client = http.Client{
 		Jar: jar, Timeout: 5 * time.Second, Transport: &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -53,12 +53,8 @@ func check(t *testing.T, err error) {
 	}
 }
 
-func (s *installation) command(ctx context.Context, name string, flags ...string) *exec.Cmd {
-	args := strings.Fields(name)
-	if !strings.HasPrefix(name, "--") {
-		args = append(args, "--data-dir", s.dir)
-	}
-	cmd := exec.CommandContext(ctx, s.bin, append(args, flags...)...)
+func (s *installation) process(ctx context.Context, bin string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = s.cwd
 	cmd.Env = []string{"PATH=" + filepath.Join(s.cwd, "no-tools"), "HOME=" + s.cwd, "TMPDIR=" + s.cwd}
 	return cmd
@@ -172,4 +168,27 @@ func (s *installation) request(path string, want int, contentType string, body i
 func (s *installation) get(path string) response {
 	s.t.Helper()
 	return s.request(path, 200, "", nil)
+}
+
+// Два самостоятельных процесса; свойства общей БД проверяет TestSlice.
+func (s *installation) race(other *installation, name string, flags ...string) []string {
+	t := s.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	a := s.command(ctx, name, flags...)
+	b := other.command(ctx, name, flags...)
+	var left, right strings.Builder
+	a.Stdout = &left
+	b.Stdout = &right
+	check(t, a.Start())
+	if err := b.Start(); err != nil {
+		cancel()
+		_ = a.Wait()
+		t.Fatal(err)
+	}
+	errA, errB := a.Wait(), b.Wait()
+	check(t, errA)
+	check(t, errB)
+	return []string{strings.TrimSpace(left.String()), strings.TrimSpace(right.String())}
 }

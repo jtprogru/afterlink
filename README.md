@@ -166,12 +166,12 @@ curl --noproxy '*' -H 'Content-Type: text/uri-list' --data-binary @urls.txt "$ap
 
 | Команда | Что проверяет |
 |---|---|
-| `make test` | Тесты Go, включая интеграционные, без детектора гонок и с ним. |
-| `make smoke` | Собранный бинарник и работу нескольких процессов. |
+| `make test` | Тесты Go без БД, включая интеграционные сценарии с моками, без детектора гонок и с ним. |
+| `make smoke` | Справку, версию и ошибки аргументов собранного бинарника. CLI, HTTP и остановку обработчика — в отдельных тестовых процессах без БД. |
 | `make e2e` | Встроенный интерфейс с тестовым Go-сервером без БД в Chromium с JavaScript и без него. |
 | `make ui-check`, `make ui-build` | Типы и сборку Vue в `frontend/dist/`. |
 | `make ui-contract`, `make ui-e2e` | Браузерный API и работу Vue с Go в Chromium на синтетических данных без БД. |
-| `make check` | Тесты Go, smoke, оба интерфейса в Chromium, зависимости, форматирование, `go vet` и FTS5. Docker и WebKit не входят. |
+| `make check` | Тесты Go, smoke и оба интерфейса в Chromium без БД, зависимости, форматирование и `go vet`. Docker и WebKit не входят. |
 | `make docker-smoke` | Compose на временных PostgreSQL и RustFS, затем прежнюю сборку SQLite на отдельном томе. |
 | `make check-storage` | [Одноразовые стенды](docs/storage-stand.md#сквозная-проверка-публикации): обработку, поиск, ленты, перенос, отказы и восстановление. |
 
