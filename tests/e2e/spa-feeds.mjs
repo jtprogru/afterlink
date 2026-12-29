@@ -377,7 +377,7 @@ async function checkDirect(page, fits) {
   await expect(rows.first().getByRole('link', { name: 'Показать находки' })).toHaveAttribute('href', '/inbox?subscription_id=91&state=all')
 }
 
-// В SQLite нет оценок. Оставляем настоящую выдачу, добавляем право и имитируем изменение отметки.
+// Для проверки кнопок дополняем ответ тестового API и имитируем изменение отметки.
 async function checkReactions(page) {
   const api = '/api/ui/v1'
   const calls = []
