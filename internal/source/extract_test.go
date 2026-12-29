@@ -69,6 +69,20 @@ func TestExtractHabr(t *testing.T) {
 	}
 }
 
+func TestHabrBusinessIdentity(t *testing.T) {
+	a := address(t, businessURL)
+	for _, canonical := range []string{"/ru/publications/621/", "https://habr.com/ru/articles/620/"} {
+		page := `<link rel="canonical" href="` + canonical + `"><meta property="og:url" content="` + businessURL + `"><h1>Пример</h1><div id="post-content-body">Текст</div>`
+		if _, err := Extract(t.Context(), a, []byte(page)); !errors.Is(err, ErrMismatchedID) {
+			t.Errorf("принят чужой canonical %s: %v", canonical, err)
+		}
+	}
+	// Номер из HTML основного Хабра сам по себе не подтверждает площадку.
+	if _, err := Extract(t.Context(), address(t, "https://business.habr.com/ru/publications/42/"), []byte(sample)); !errors.Is(err, ErrUnverifiedID) {
+		t.Errorf("нужна ссылка на публикацию «Хабр Бизнес»: %v", err)
+	}
+}
+
 func TestExtractXakep(t *testing.T) {
 	for _, class := range []string{"entry__content", "entry-content", "post-content"} {
 		m, body := readDocument(t, xakepURL, `<link rel="canonical" href="/2026/12/23/article-name/"><meta property="article:modified_time" content="2026-12-24T11:00:00Z">

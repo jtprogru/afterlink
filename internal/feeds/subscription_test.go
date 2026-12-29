@@ -517,6 +517,15 @@ func TestEngineeringBlogFeed(t *testing.T) {
 	}
 }
 
+func TestHabrBusinessFeed(t *testing.T) {
+	_, f := subscription()
+	f.body = rss(habr+"620/", "https://business.habr.com/ru/publications/620?from=rss")
+	issue := f.poll(t)
+	if Group("business.habr.com") != "habr.com" || len(issue.Candidates) != 2 || issue.Candidates[0].Identity != "article:habr.com:620" || issue.Candidates[1].Identity != "article:business.habr.com:620" {
+		t.Fatal("неверная группа или ключи публикаций", issue.Candidates)
+	}
+}
+
 func TestPublicArticleRoute(t *testing.T) {
 	s, f := subscription()
 	s.lease.URL = "https://habr.com/ru/rss/articles/"

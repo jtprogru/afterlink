@@ -220,7 +220,7 @@ func TestUICatalogAddAndProcess(t *testing.T) {
 	if bad := post("/articles", "url=https://private.invalid/", 422); !strings.Contains(bad, "invalid_article_url") || strings.Contains(bad, "private.invalid") {
 		t.Fatal("небезопасный ответ на ошибку ввода", bad)
 	}
-	a := catalogAddress(t, 17)
+	a := source.Address{Adapter: "business.habr.com", ExternalKey: "620", URL: habrBusinessURL}
 	r.expect([]source.Address{a}, true)
 	var saved struct{ Target string }
 	if err := json.Unmarshal([]byte(post("/articles", "url="+a.URL, 200)), &saved); err != nil {
@@ -228,6 +228,12 @@ func TestUICatalogAddAndProcess(t *testing.T) {
 	}
 	if r.want != nil || saved.Target != "/articles/"+string(a.ArticleID()) {
 		t.Fatal("статья не добавлена или неверная ссылка на карточку", saved.Target)
+	}
+	r.expect([]source.Address{a}, false)
+	repeat := coreResponse(t, s, articleRequest("text/uri-list", habrBusinessURL+"?from=feed"), 200)
+	var report articleReport
+	if err := json.Unmarshal(repeat.Body.Bytes(), &report); err != nil || len(report.Results) != 1 || report.Results[0] != (articleResult{1, "existing", a.ArticleID()}) {
+		t.Fatal("повтор через локальный API", repeat.Body.String())
 	}
 	r.snapshot.Articles = []store.LibraryRow{{ID: a.ArticleID(), Seq: 1, Adapter: a.Adapter, URL: a.URL, Status: "waiting"}}
 	check := func(canProcess bool) {

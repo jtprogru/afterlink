@@ -482,6 +482,33 @@ func TestWorkOnceSourceFailure(t *testing.T) {
 	}
 }
 
+func TestHabrBusinessPublication(t *testing.T) {
+	const url = "https://business.habr.com/ru/publications/620/"
+	const raw = `<link rel="canonical" href="` + url + `"><meta property="og:url" content="` + url + `">
+		<article><a class="tm-user-info__username">Компания</a><time datetime="2026-12-29T14:52:36Z"></time>
+		<h1>Видеокурс</h1><div id="post-content-body"><p>Первый урок</p><img src="` + imageURL + `"></div></article>
+		<section><h2>Другие публикации</h2><article>Анонс</article></section>`
+	q := newPublicationQueue(t)
+	q.pageURL = url
+	q.send = func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case url:
+			return reply(200, "text/html", raw), nil
+		case imageURL:
+			return reply(200, "image/png", png), nil
+		default:
+			t.Fatal("посторонний запрос", r.URL)
+			return nil, nil
+		}
+	}
+	q.once(t)
+	if q.requests != 2 || q.published != 1 || q.incomplete || q.saved != article.ImageHash(imageURL) ||
+		q.meta.Title != "Видеокурс" || q.meta.Author != "Компания" || q.meta.PublishedAt != "2026-12-29T14:52:36Z" ||
+		!strings.Contains(string(q.markdown), "Первый урок") || strings.Contains(string(q.markdown), "Анонс") {
+		t.Fatal(q.failure, q.meta, string(q.markdown))
+	}
+}
+
 func TestBlogPublications(t *testing.T) {
 	const image = "https://atlassianblog.wpengine.com/wp-content/uploads/diagram.png"
 	const reddit = "https://www.reddit.com/r/Example/comments/1abcdef/example_post/"

@@ -66,6 +66,27 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+const businessURL = "https://business.habr.com/ru/publications/620/"
+
+func TestResolveHabrBusiness(t *testing.T) {
+	want := Address{Adapter: "business.habr.com", ExternalKey: "620", URL: businessURL}
+	for _, raw := range []string{businessURL, "https://BUSINESS.habr.com/ru/publications/00620?from=feed#top"} {
+		if got := address(t, raw); got != want || got.IsGeneric() || got.ArticleID() == address(t, "https://habr.com/ru/articles/620/").ArticleID() {
+			t.Errorf("неверный адрес публикации: %+v", got)
+		}
+	}
+	for _, raw := range []string{
+		"https://business.habr.com/ru/publications/", "https://business.habr.com/ru/publications/0/",
+		"https://business.habr.com/ru/publications/9223372036854775808/", businessURL + "comments/",
+		"https://business.habr.com/en/publications/620/", "https://business.habr.com/ru/articles/620/",
+		"https://habr.com/ru/publications/620/", "https://other.business.habr.com/ru/publications/620/",
+	} {
+		if a, err := Resolve(raw); err == nil {
+			t.Errorf("принят %q как %+v", raw, a)
+		}
+	}
+}
+
 func TestResolveToptal(t *testing.T) {
 	checkGenericHost(t, "https://www.toptal.com.example.org/developers/ai/example-post")
 	const base = "https://www.toptal.com/developers/"
@@ -86,6 +107,7 @@ func TestResolveToptal(t *testing.T) {
 func TestResolveImageHosts(t *testing.T) {
 	expected := map[string][]string{
 		"habr.com":          {"habrastorage.org"},
+		"business.habr.com": {"habrastorage.org"},
 		"xakep.ru":          {"xakep.ru", "static.xakep.ru"},
 		"www.toptal.com":    {"bs-uploads.toptal.io", "assets.toptal.io"},
 		"stackabuse.com":    {},

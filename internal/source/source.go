@@ -78,6 +78,12 @@ func init() {
 			topics: habrTopics, publicationTypes: labels,
 		},
 		adapter{
+			domain: "business.habr.com", imageHosts: []string{"habrastorage.org"},
+			// Номера пересекаются с habr.com, поэтому нужен canonical или og:url.
+			parse: parseHabrBusiness, extract: extractHabr,
+			topics: habrTopics, publicationTypes: labels,
+		},
+		adapter{
 			domain: "xakep.ru", imageHosts: []string{"xakep.ru", "static.xakep.ru"},
 			parse: parseXakep, paywall: xakepPaywall, extract: extractXakep, topics: labels,
 		},

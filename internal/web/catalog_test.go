@@ -14,6 +14,8 @@ import (
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
+const habrBusinessURL = "https://business.habr.com/ru/publications/620/"
+
 func TestCatalogManualForm(t *testing.T) {
 	s, r := catalogServer(t)
 	cookie, csrf, _ := coreSession(t, s)
@@ -43,6 +45,11 @@ func TestCatalogManualForm(t *testing.T) {
 	a.URL = "https://habr.com/en/companies/acme/articles/42/"
 	r.expect([]source.Address{a}, false)
 	if path := post([]string{"https://habr.com/en/companies/acme/articles/00042?ref=test#section"}, 303); path != card {
+		t.Fatal(path)
+	}
+	business := source.Address{Adapter: "business.habr.com", ExternalKey: "620", URL: habrBusinessURL}
+	r.expect([]source.Address{business}, true)
+	if path := post([]string{habrBusinessURL}, 303); path != "/articles/"+string(business.ArticleID()) {
 		t.Fatal(path)
 	}
 }

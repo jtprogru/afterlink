@@ -10,13 +10,26 @@ import (
 	"golang.org/x/net/html"
 )
 
-var habrPath = regexp.MustCompile(`^(/(?:ru|en)/(?:companies/[a-zA-Z0-9_-]+/)?articles/)([0-9]+)/?$`)
+var (
+	habrPath         = regexp.MustCompile(`^(/(?:ru|en)/(?:companies/[a-zA-Z0-9_-]+/)?articles/)([0-9]+)/?$`)
+	habrBusinessPath = regexp.MustCompile(`^(/ru/publications/)([0-9]+)/?$`)
+)
 
 func parseHabr(u url.URL) (string, string) {
 	if u.Host != "habr.com" {
 		return "", ""
 	}
-	m := habrPath.FindStringSubmatch(u.Path)
+	return habrAddress(habrPath.FindStringSubmatch(u.Path))
+}
+
+func parseHabrBusiness(u url.URL) (string, string) {
+	if u.Host != "business.habr.com" {
+		return "", ""
+	}
+	return habrAddress(habrBusinessPath.FindStringSubmatch(u.Path))
+}
+
+func habrAddress(m []string) (string, string) {
 	if m == nil {
 		return "", ""
 	}

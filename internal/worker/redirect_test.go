@@ -190,7 +190,7 @@ func TestSubstackProfileRedirect(t *testing.T) {
 }
 
 func TestRedirectRejected(t *testing.T) {
-	for _, loc := range []string{"", "/ru/articles/43/", "/../ru/articles/42/", "/%2e/ru/articles/42/", "/./ru/articles/42/", "https://habr.com:443/ru/articles/42/", "http://habr.com/ru/articles/42/", "https://127.0.0.1/ru/articles/42/"} {
+	for _, loc := range []string{"", "/ru/articles/43/", "https://business.habr.com/ru/publications/42/", "/../ru/articles/42/", "/%2e/ru/articles/42/", "/./ru/articles/42/", "https://habr.com:443/ru/articles/42/", "http://habr.com/ru/articles/42/", "https://127.0.0.1/ru/articles/42/"} {
 		t.Run(loc, func(t *testing.T) {
 			q := newPublicationQueue(t)
 			q.send = func(r *http.Request) (*http.Response, error) {
