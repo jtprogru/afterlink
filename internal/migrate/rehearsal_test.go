@@ -271,9 +271,7 @@ func rehearsal(t *testing.T, dir string, compare bool) {
 	if compare {
 		return
 	}
-	if os.Getenv("AFTERLINK_BACKUP_FIXTURE") == "" {
-		t.Run("сверка с исходной копией", func(t *testing.T) { testChangedRows(t, dir) })
-	}
+	t.Run("сверка с исходной копией", func(t *testing.T) { testChangedRows(t, dir) })
 	var after bytes.Buffer
 	if n, err := l.ExportArticles(ctx, &after); err != nil || n != 501 || !bytes.Equal(before.Bytes(), after.Bytes()) {
 		t.Fatal("экспорт после переноса", n, err)
@@ -393,12 +391,6 @@ func rehearsal(t *testing.T, dir string, compare bool) {
 		len(p.Runs) != 1 || p.Runs[0].Batch == nil || p.Runs[0].Batch.ID != j.BatchID || p.Runs[0].Reason != "scheduled" || p.Runs[0].FirstSeq != 2 || p.Runs[0].LastSeq != 2 {
 		t.Fatal("не совпадают расписание, партия и история запуска")
 	}
-	if os.Getenv("AFTERLINK_BACKUP_FIXTURE") == "1" {
-		// Пересборка из копии не должна подтвердить отложенное событие вместо прежнего владельца.
-		_, err := conn.Exec(ctx, `UPDATE public.outbox SET delivered_at=NULL,attempts=4,token='old',lease_until='2040-01-02 UTC',next_at='2040-01-01 UTC'`)
-		rehearsalCheck(t, err)
-		return
-	}
 	// Сначала продолжается контрольная точка с локальной иллюстрацией.
 	if ok, err := worker.WorkOnce(ctx, l, &httpclient.Client{Now: clock, Policy: httpclient.DefaultPolicy(), Transport: noPublisher{t}}); err != nil || !ok {
 		t.Fatal("продолжение контрольной точки", err)
@@ -455,15 +447,6 @@ func rehearsal(t *testing.T, dir string, compare bool) {
 	}
 	if c, err := l.Card(ctx, failureID); err != nil || c.UnavailableSince == nil || c.CheckedAt == nil || *c.UnavailableSince != *c.CheckedAt || c.CheckError != "HTTP 404" || c.Status != "saved" || c.Current.MD.ID == 0 {
 		t.Fatal("после 404 осталась успешная проверка или пропала копия", err)
-	}
-}
-
-func TestBackupDelays(t *testing.T) {
-	c, _ := targetPair(t)
-	var ok bool
-	err := c.QueryRow(t.Context(), `SELECT (SELECT count(*)=1 FROM public.outbox WHERE delivered_at IS NULL AND token IS NULL AND lease_until IS NULL AND attempts=4 AND next_at='2040-01-01 UTC') AND (SELECT count(*)=1 FROM public.search_documents) AND NOT EXISTS(SELECT FROM public.jobs WHERE token IS NOT NULL)`).Scan(&ok)
-	if err != nil || !ok {
-		t.Fatal("потеряны попытки или отсрочка, осталась аренда или не восстановлен поиск", err)
 	}
 }
 

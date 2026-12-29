@@ -263,7 +263,7 @@ docker-worker-stop: ## Остановить только отдельный об
 docker-pg-smoke: ## Проверить образы Compose и обработку на одноразовых PostgreSQL и RustFS
 	COMPOSE_FILE=compose.yaml ./tests/storage/slice.sh --compose
 
-docker-backup-rehearse: build-backup build-migrate ## Восстановить доверенную копию схемы 12 из BACKUP_DIR в одноразовую пару и проверить результат
+docker-backup-rehearse: build-backup ## Восстановить доверенную копию схемы 12 из BACKUP_DIR в одноразовую пару и проверить результат
 	./tests/storage/slice.sh --recover
 
 .PHONY: docker-upgrade-rehearse docker-backup-verify-legacy docker-backup-upgrade docker-upgrade-init docker-offline-check

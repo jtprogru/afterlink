@@ -211,10 +211,6 @@ SQL
   unset AFTERLINK_TARGET_BYTES
   local compare=(/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-write*)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))'
     "$AFTERLINK_MIGRATOR" --from-dir "$AFTERLINK_COMPARE_DIR")
-  if [[ ${1-} == --recover ]]; then
-    "${compare[@]}" --compare=PostgreSQL --compare=Kubernetes --compare='"HTTP 429"' --compare=Linux
-    return
-  fi
   local queries=(--compare='"Текущий контур"' --compare=Прежний --compare=Проверка --compare=Многотомник)
   reject_compare() {
     local reason=$1 code=0
@@ -319,6 +315,7 @@ if [[ ${1-} == --preview || ${1-} == --web || ${1-} == --feeds || ${1-} == --fee
 fi
 start_services
 if [[ ${1-} == --backup ]]; then
+  test_tags=slice,pgapp
   probe=$(openssl rand -hex 16)
   docker exec "$pg" psql -Xq -U postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE afterlink_slice SET afterlink.probe TO '$probe'"
   AFTERLINK_SLICE_PROBE="$probe" run_checked TestOccupiedTarget -race
@@ -342,29 +339,25 @@ if [[ $# == 1 && $1 != --failures ]]; then
     bash tests/docker/pg-smoke.sh "$work" "$pg" "$s3"
     exit 0
   fi
-  if [[ $1 == --recover || $1 == --upgrade ]]; then
-    # Только новая пара с собственными случайными ключами, без процессов приложения.
-    : "${BACKUP_DIR:?Укажите путь к доверенному комплекту}"
-    action=restore
-    if [[ $1 == --upgrade ]]; then action=upgrade; fi
-    dist/afterlink-backup "$action" --dir "$BACKUP_DIR" --offline
+  check_restored() {
+    local report
     CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -o "$work/pgapp" ./cmd/afterlink
     "$work/pgapp" verify
     "$work/pgapp" status
     report=$("$work/pgapp" search status)
     echo "$report"
     [[ " $report " == *' lag=0 '* ]]
-    if [[ $1 == --recover && -n ${COPY_DIR:-} ]]; then
-      AFTERLINK_COMPARE_DIR="$COPY_DIR/restored"
-      AFTERLINK_MIGRATOR="$PWD/dist/afterlink-migrate"
-      compare_copy --recover
-    fi
+  }
+  if [[ $1 == --recover || $1 == --upgrade ]]; then
+    # Только новая пара с собственными случайными ключами, без процессов приложения.
+    : "${BACKUP_DIR:?Укажите путь к доверенному комплекту}"
+    action=restore
+    if [[ $1 == --upgrade ]]; then action=upgrade; fi
+    dist/afterlink-backup "$action" --dir "$BACKUP_DIR" --offline
+    check_restored
     exit 0
   fi
-  if [[ $1 == --backup || $1 == --feed-poll ]]; then
-    CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags "-X main.version=${AFTERLINK_BUILD:-slice}" -o "$work/backup" ./cmd/afterlink-backup
-  fi
-  if [[ $1 == --migrate || $1 == --compare || $1 == --backup ]]; then
+  if [[ $1 == --migrate || $1 == --compare ]]; then
     test_package=./internal/migrate
     if [[ $1 == --migrate ]]; then
       test_package=./cmd/afterlink-migrate run_checked TestRejectUnknownFormatBeforeTarget -race
@@ -377,16 +370,9 @@ if [[ $# == 1 && $1 != --failures ]]; then
     export AFTERLINK_MIGRATOR="$work/afterlink-migrate" AFTERLINK_RETRY_COPY="$work/retry-copy"
     go build -mod=readonly -trimpath -buildvcs=false -o "$AFTERLINK_MIGRATOR" ./cmd/afterlink-migrate
     scenarios=(TestMigrationInterrupted TestMigrationDatabaseFailure TestMigrationQueue TestMigrationManualCheckpoint TestMigrationRehearsal TestMigrationSwap TestMigrationMismatch)
-    if [[ $1 == --backup ]]; then
-      test_package=./internal/backup run_checked TestUpgradeSchema -race
-      scenarios=(TestMigrationRehearsal)
-      export AFTERLINK_BACKUP_FIXTURE=1
-    else
-      unset AFTERLINK_BACKUP_FIXTURE
-      if [[ $1 == --compare ]]; then
-        scenarios=(TestCompareFixture)
-        export AFTERLINK_COMPARE_DIR="$work/copy"
-      fi
+    if [[ $1 == --compare ]]; then
+      scenarios=(TestCompareFixture)
+      export AFTERLINK_COMPARE_DIR="$work/copy"
     fi
     for scenario in "${scenarios[@]}"; do
       if [[ $scenario != "${scenarios[0]}" ]]; then
@@ -401,8 +387,15 @@ if [[ $# == 1 && $1 != --failures ]]; then
     done
     if [[ $1 == --compare ]]; then
       compare_copy
-    elif [[ $1 == --backup ]]; then
-      test_package=./internal/postgres run_checked TestBackupGuard -race
+    fi
+    exit 0
+  fi
+  if [[ $1 == --backup || $1 == --feed-poll ]]; then
+    CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags "-X main.version=${AFTERLINK_BUILD:-slice}" -o "$work/backup" ./cmd/afterlink-backup
+    if [[ $1 == --backup ]]; then
+      test_package=./internal/backup run_checked TestUpgradeSchema -race
+      run_checked TestBackupFixture -race
+      run_checked TestBackupGuard -race
       backup=(/usr/bin/sandbox-exec -p "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"$work\"))(deny network-outbound)(allow network-outbound (remote ip \"localhost:*\"))" "$work/backup")
       reject() {
         local code=0
@@ -424,8 +417,9 @@ if [[ $# == 1 && $1 != --failures ]]; then
       reject restore --dir "$work/broken" --offline
       "${backup[@]}" restore --dir "$work/good" --offline
       reject restore --dir "$work/good" --offline
+      check_restored
       run_checked TestBackupDelays -race
-      run_checked TestMigratedRestore -race
+      run_checked TestBackupRestore -race
       run_checked TestBackupLarge -timeout=2m
       "${backup[@]}" create --dir "$work/large" --offline
       remove_services
@@ -462,8 +456,8 @@ if [[ $# == 1 && $1 != --failures ]]; then
         diff -u "$work/schema-12.sql" "$work/schema-upgraded.sql"
         "${backup[@]}" verify-legacy --dir "$legacy"
       done
+      exit 0
     fi
-    exit 0
   fi
   if [[ $1 == --search ]]; then
     test_tags=slice,pgcorpus
