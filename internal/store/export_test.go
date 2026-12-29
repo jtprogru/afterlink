@@ -37,18 +37,12 @@ func TestPublishExportWithoutLocalLibrary(t *testing.T) {
 }
 
 func TestPublishExportInterrupted(t *testing.T) {
-	dir := physicalTemp(t)
-	library := filepath.Join(dir, "library")
-	rootOK(t, Init(t.Context(), library))
-	s, err := Open(t.Context(), library, true)
-	rootOK(t, err)
-	t.Cleanup(func() { rootOK(t, s.Close()) })
-	backup := filepath.Join(dir, "backup")
+	backup := filepath.Join(physicalTemp(t), "backup")
 	rootOK(t, os.Mkdir(backup, 0700))
 	result := filepath.Join(backup, "result")
 	for _, want := range []error{syscall.ENOSPC, context.Canceled} {
 		ctx, cancel := context.WithCancel(t.Context())
-		err := s.PublishExport(ctx, result, func(w io.Writer) error {
+		err := PublishExport(ctx, result, func(w io.Writer) error {
 			if _, err := io.WriteString(w, "partial"); err != nil {
 				return err
 			}
@@ -71,7 +65,7 @@ func TestPublishExportInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var replaced string
-	err = s.PublishExport(ctx, result, func(w io.Writer) error {
+	err := PublishExport(ctx, result, func(w io.Writer) error {
 		entries, err := os.ReadDir(backup)
 		rootOK(t, err)
 		if len(entries) != 1 {

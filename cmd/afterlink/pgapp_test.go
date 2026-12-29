@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/jtprogru/afterlink/internal/httpclient"
 	"github.com/jtprogru/afterlink/internal/logging"
 )
 
@@ -62,11 +65,24 @@ func TestAppConfigCompose(t *testing.T) {
 	} {
 		t.Setenv(key, value)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
 	var out, diag bytes.Buffer
 	t.Setenv("AFTERLINK_LOG_FORMAT", "json")
-	if code := run(ctx, []string{"worker"}, &out, &diag); code != 1 || diag.Len() != 0 || !strings.Contains(out.String(), `"stage":"connect"`) || strings.Contains(out.String(), "synthetic") {
+	calls := 0
+	exec := func(ctx context.Context, o options, policy httpclient.Policy, out, _ io.Writer) (string, error) {
+		cfg, bucket, err := appConfig(o.command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.DialFunc = func(_ context.Context, network, addr string) (net.Conn, error) {
+			calls++
+			if network != "tcp" || addr != "127.0.0.1:15432" {
+				t.Fatal(network, addr)
+			}
+			return nil, errors.New("synthetic")
+		}
+		return executeConfigured(ctx, o, policy, out, cfg, bucket)
+	}
+	if code := runWith(t.Context(), []string{"worker"}, &out, &diag, exec); code != 1 || calls != 1 || diag.Len() != 0 || !strings.Contains(out.String(), `"stage":"connect"`) || strings.Contains(out.String(), "synthetic") {
 		t.Fatal("ошибка открытия не попала в журнал сервиса")
 	}
 	for _, tc := range []struct{ command, readOnly, app string }{

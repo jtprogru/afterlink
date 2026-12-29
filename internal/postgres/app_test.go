@@ -161,10 +161,19 @@ func TestApp(t *testing.T) {
 	cli(1, "база данных", "status")
 	cli(0, "Создана", "init")
 	cli(1, "не выполнена", "init")
-	cli(0, "jobs=0 ", "status")
+	empty := cli(0, "jobs=0 ", "status")
+	for _, key := range []string{"articles", "snapshots", "batches", "schedules", "feeds", "discoveries", "attempts", "outbox_pending"} {
+		if !strings.Contains(empty, key+"=0 ") {
+			t.Fatal("непустая библиотека после init", key, empty)
+		}
+	}
+	cli(0, "objects=0 bytes=0 reserved=0 unreferenced=0", "verify")
 	cli(0, "disabled", "schedule-once", "--at", "2030-01-01T00:00:00Z")
 	cli(0, "Лент: 0; ошибок: 0", "feeds", "poll")
 	cli(0, "claimed=false", "work-once")
+	if got := cli(0, "jobs=0 ", "status"); got != empty {
+		t.Fatal("пустой проход изменил библиотеку", got)
+	}
 	l, err := Open(ctx, conn, bucket)
 	if err != nil {
 		t.Fatal(err)

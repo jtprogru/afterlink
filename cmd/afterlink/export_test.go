@@ -1,41 +1,31 @@
-//go:build !pgapp
+//go:build pgapp
 
 package main
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jtprogru/afterlink/internal/source"
-	"github.com/jtprogru/afterlink/internal/store"
 )
 
-func exportLibrary(t *testing.T) (*store.Store, string) {
+func exportDir(t *testing.T) string {
 	t.Helper()
-	dir := cliTestDir(t)
-	invoke(t, 0, "init", "--data-dir", dir)
-	s, err := store.Open(t.Context(), dir, false)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := s.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	backup := filepath.Join(filepath.Dir(dir), "выгрузки")
-	if err := os.Mkdir(backup, 0700); err != nil {
+	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	return s, backup
+	return dir
 }
 
-func exported(t *testing.T, path string) []byte {
+func exported(t *testing.T, path string) string {
 	t.Helper()
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode() != 0600 {
@@ -45,122 +35,100 @@ func exported(t *testing.T, path string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data
+	return string(data)
+}
+
+func (s *commandMock) ExportArticles(_ context.Context, w io.Writer) (int, error) {
+	s.calls = append(s.calls, "articles")
+	_, err := io.WriteString(w, s.exportData)
+	return 501, errors.Join(err, s.exportErr)
+}
+
+func (s *commandMock) ExportFeeds(_ context.Context, w io.Writer, format string) (int, int, error) {
+	s.calls = append(s.calls, "feeds:"+format)
+	_, err := io.WriteString(w, s.exportData)
+	return s.feedCount, 1, errors.Join(err, s.exportErr)
 }
 
 func TestExportArticles(t *testing.T) {
-	s, backup := exportLibrary(t)
+	dir := exportDir(t)
 	t.Setenv("AFTERLINK_HTTP_MAX_ATTEMPTS", "0")
-	var addresses []source.Address
 	var want strings.Builder
 	for i := 501; i > 0; i-- {
-		a, err := source.Resolve(fmt.Sprintf("https://habr.com/ru/articles/%d/", i))
-		if err != nil {
-			t.Fatal(err)
-		}
-		addresses = append(addresses, a)
-		fmt.Fprintln(&want, a.URL)
+		fmt.Fprintf(&want, "https://habr.com/ru/articles/%d/\n", i)
 	}
-	if _, err := s.AddArticles(t.Context(), addresses, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Writer.Exec(`UPDATE articles SET error='ошибка',unavailable_since=1 WHERE seq=2;
-		INSERT INTO discoveries(identity,url,first_seen_at,last_seen_at) VALUES('article:habr.com:600','https://habr.com/ru/articles/600/',1,1)`); err != nil {
-		t.Fatal(err)
-	}
+	s := &commandMock{exportData: want.String()}
 	for _, name := range []string{"articles.txt", "повтор"} {
-		path := filepath.Join(backup, name)
-		out := invoke(t, 0, "export", "articles", "--data-dir", s.Dir, "--output", path)
-		if out != "articles=501\n" || string(exported(t, path)) != want.String() {
-			t.Fatalf("неполный список или неверный порядок: %q", out)
+		path := filepath.Join(dir, name)
+		out := s.invoke(t, 0, "articles", "export", "articles", "--output", path)
+		if out != "articles=501\n" || exported(t, path) != want.String() {
+			t.Fatal("неполный список или неверный порядок", out)
 		}
 	}
-	if _, err := s.Writer.Exec(`INSERT INTO articles(id,adapter,external_key,url,seq,origin,created_at,updated_at)
-		VALUES(?, 'habr.com', '600', 'https://habr.com/ru/articles/600/', 502, 'manual', 1, 1)`, strings.Repeat("0", 64)); err != nil {
-		t.Fatal(err)
+	s.exportErr = errors.New("секрет")
+	if got := s.invoke(t, 1, "articles", "export", "articles", "--output", filepath.Join(dir, "bad")); got != "" {
+		t.Fatal(got)
 	}
-	invoke(t, 1, "export", "articles", "--data-dir", s.Dir, "--output", filepath.Join(backup, "bad"))
-	if entries, err := os.ReadDir(backup); err != nil || len(entries) != 2 {
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
 		t.Fatalf("остатки после ошибки: %v %v", entries, err)
 	}
 }
 
 func TestExportFeeds(t *testing.T) {
-	s, backup := exportLibrary(t)
-	const first = "https://news.example/секрет-1?a=ru%2Fen&token=marker1"
-	const second = "https://news.example/секрет-1?a=ru%2Fen&token=marker2"
-	if _, err := s.Writer.Exec(`INSERT INTO sources(source_id,name,home_url) VALUES(1,'Наука','https://a.example/'),(2,'Новости','https://b.example/');
-		INSERT INTO feeds(feed_id,url,interval_minutes,format,blocked_reason,lease_token,lease_until) VALUES
-		(7,?,15,'RSS','http_403',NULL,NULL),(9,?,30,'Atom',NULL,'lease-secret',123),(12,'https://news.example/other',60,NULL,NULL,NULL,NULL);
-		INSERT INTO subscriptions(subscription_id,source_id,feed_id,state) VALUES(1,2,7,'paused'),(2,1,7,'active'),(3,1,9,'retired'),(4,2,12,'priming')`, first, second); err != nil {
-		t.Fatal(err)
-	}
-	export := func(name string, count int, flags ...string) []byte {
-		t.Helper()
-		path := filepath.Join(backup, name)
-		out := invoke(t, 0, append([]string{"export", "feeds", "--data-dir", s.Dir, "--output", path}, flags...)...)
-		if out != fmt.Sprintf("feeds=%d unknown=1\n", count) {
-			t.Fatal(out)
-		}
-		return exported(t, path)
-	}
-	all := export("all", 3)
-	if !bytes.Equal(all, export("again", 3)) || bytes.Contains(all, []byte("lease-secret")) {
-		t.Fatal("выгрузка меняется или содержит аренду")
-	}
-	var doc struct {
-		Version int
-		Feeds   []json.RawMessage
-	}
-	if err := json.Unmarshal(all, &doc); err != nil || doc.Version != 1 || len(doc.Feeds) != 3 {
-		t.Fatalf("неверный документ: %s %v", all, err)
-	}
-	for i, want := range []string{
-		`{"id":7,"url":"` + first + `","interval_minutes":15,"format":"RSS","blocked":true,"subscriptions":[{"id":1,"source_id":2,"name":"Новости","state":"paused"},{"id":2,"source_id":1,"name":"Наука","state":"active"}]}`,
-		`{"id":9,"url":"` + second + `","interval_minutes":30,"format":"Atom","blocked":false,"subscriptions":[{"id":3,"source_id":1,"name":"Наука","state":"retired"}]}`,
-		`{"id":12,"url":"https://news.example/other","interval_minutes":60,"format":null,"blocked":false,"subscriptions":[{"id":4,"source_id":2,"name":"Новости","state":"priming"}]}`,
+	dir := exportDir(t)
+	const rss = `{"id":7,"url":"https://news.example/секрет?token=ru%2Fen","format":"RSS"}`
+	const atom = `{"id":9,"url":"https://news.example/секрет?token=two","format":"Atom"}`
+	const all = rss + `,` + atom + `,{"id":12,"url":"https://news.example/other","format":null}`
+	for _, tc := range []struct {
+		name, format, feeds string
+		count               int
+	}{
+		{"all", "", all, 3}, {"again", "", all, 3}, {"rss", "rss", rss, 1}, {"atom", "atom", atom, 1},
 	} {
-		if string(doc.Feeds[i]) != want {
-			t.Fatalf("лента %d: %s", i, doc.Feeds[i])
+		path := filepath.Join(dir, tc.name)
+		args := []string{"export", "feeds", "--output", path}
+		if tc.format != "" {
+			args = append(args, "--format", tc.format)
 		}
-	}
-	for i, format := range []string{"rss", "atom"} {
-		data := export(format, 1, "--format", format)
-		if !bytes.Contains(data, doc.Feeds[i]) || bytes.Contains(data, doc.Feeds[2]) || bytes.Contains(data, doc.Feeds[1-i]) {
-			t.Fatalf("фильтр %s: %s", format, data)
+		s := &commandMock{feedCount: tc.count, exportData: `{"version":2,"feeds":[` + tc.feeds + `]}` + "\n"}
+		out := s.invoke(t, 0, "feeds:"+tc.format, args...)
+		if out != fmt.Sprintf("feeds=%d unknown=1\n", tc.count) || exported(t, path) != s.exportData {
+			t.Fatal(tc.name, out)
 		}
 	}
 }
 
 func TestExportOutput(t *testing.T) {
-	s, backup := exportLibrary(t)
-	path := filepath.Join(backup, "секрет")
+	dir := exportDir(t)
+	s := &commandMock{exportData: "замена"}
+	path := filepath.Join(dir, "секрет")
 	for _, flags := range [][]string{{}, {"--output", "relative"}, {"--output", path, "--format", "xml"}, {"--output", path, "--format="}, {"--output", path, "--output", path}} {
-		invoke(t, 2, append([]string{"export", "feeds", "--data-dir", s.Dir}, flags...)...)
+		s.invoke(t, 2, "", append([]string{"export", "feeds"}, flags...)...)
 	}
-	invoke(t, 2, "export", "articles", "--data-dir", s.Dir, "--output", path, "--format", "rss")
+	s.invoke(t, 2, "", "export", "articles", "--output", path, "--format", "rss")
 	if err := os.WriteFile(path, []byte("не менять"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(backup, "link")
-	alias := backup + "-alias"
+	link := filepath.Join(dir, "link")
+	alias := filepath.Join(exportDir(t), "alias")
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(backup, alias); err != nil {
+	if err := os.Symlink(dir, alias); err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{path, link, filepath.Join(alias, "new"), filepath.Join(s.Dir, "objects", "new")} {
-		invoke(t, 1, "export", "articles", "--data-dir", s.Dir, "--output", target)
+	for _, target := range []string{path, link} {
+		s.invoke(t, 1, "articles", "export", "articles", "--output", target)
 	}
-	if got, err := os.Readlink(link); err != nil || got != path || string(exported(t, path)) != "не менять" {
+	s.invoke(t, 1, "", "export", "articles", "--output", filepath.Join(alias, "new"))
+	if got, err := os.Readlink(link); err != nil || got != path || exported(t, path) != "не менять" {
 		t.Fatal("затронут чужой файл или ссылка")
 	}
-	if err := os.Chmod(backup, 0755); err != nil {
+	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	invoke(t, 1, "export", "articles", "--data-dir", s.Dir, "--output", filepath.Join(backup, "public"))
-	if entries, err := os.ReadDir(backup); err != nil || len(entries) != 2 {
+	s.invoke(t, 1, "", "export", "articles", "--output", filepath.Join(dir, "public"))
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
 		t.Fatalf("лишние файлы: %v %v", entries, err)
 	}
 }

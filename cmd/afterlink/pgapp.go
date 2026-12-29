@@ -41,11 +41,15 @@ func appConfig(command string) (*pgx.ConnConfig, *rustfs.Client, error) {
 	return cfg, bucket, err
 }
 
-func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag io.Writer) (report string, err error) {
+func execute(ctx context.Context, o options, policy httpclient.Policy, out, _ io.Writer) (string, error) {
 	cfg, bucket, err := appConfig(o.command)
 	if err != nil {
 		return "", errSettings
 	}
+	return executeConfigured(ctx, o, policy, out, cfg, bucket)
+}
+
+func executeConfigured(ctx context.Context, o options, policy httpclient.Policy, out io.Writer, cfg *pgx.ConnConfig, bucket *rustfs.Client) (report string, err error) {
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return "", atStage("connect", postgres.ErrDatabase)
@@ -86,6 +90,29 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 			return sessionHandler(ctx, h, policy.Timeout+30*time.Second), nil
 		}
 		return "", serve(ctx, o, out, policy.Timeout, build, func(ctx context.Context) error { return background(ctx, cfg, l, client, false) })
+	case "worker":
+		return "", background(ctx, cfg, l, client, o.pollFeeds)
+	}
+	return oneShot(ctx, o, l, client, out)
+}
+
+type commandStore interface {
+	worker.WorkQueue
+	feeds.FeedStore
+	FeedGate(store.FeedLease) httpclient.Gate
+	Status(context.Context) (string, error)
+	WalkArchive(context.Context, func(store.Artifact, []byte) error) (postgres.ArchiveStats, error)
+	ExportArticles(context.Context, io.Writer) (int, error)
+	ExportFeeds(context.Context, io.Writer, string) (int, int, error)
+	Tick(context.Context, int64) (string, error)
+	IndexStatus(context.Context) (string, error)
+	RebuildIndex(context.Context) (int, error)
+	QueueMissingIndex(context.Context) (int64, error)
+	UpdateIndex(context.Context) (int, error)
+}
+
+func oneShot(ctx context.Context, o options, l commandStore, client *httpclient.Client, out io.Writer) (string, error) {
+	switch o.command {
 	case "status":
 		return l.Status(ctx)
 	case "verify":
@@ -115,8 +142,6 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 			return fmt.Sprintf("articles=%d", n), nil
 		}
 		return fmt.Sprintf("feeds=%d unknown=%d", n, unknown), nil
-	case "worker":
-		return "", background(ctx, cfg, l, client, o.pollFeeds)
 	case "work-once":
 		taken, err := worker.WorkOnce(ctx, l, client)
 		if err != nil {
@@ -133,7 +158,7 @@ func execute(ctx context.Context, o options, policy httpclient.Policy, out, diag
 		n, err := l.RebuildIndex(ctx)
 		return fmt.Sprintf("rebuilt=%d", n), err
 	case "search update":
-		if _, err = l.QueueMissingIndex(ctx); err != nil {
+		if _, err := l.QueueMissingIndex(ctx); err != nil {
 			return "", err
 		}
 		n, err := l.UpdateIndex(ctx)

@@ -128,7 +128,13 @@ func parse(args []string) (options, error) {
 var errReported = errors.New("ошибка уже выведена")
 var errSettings = errors.New("проверьте параметры подключения к PostgreSQL и RustFS")
 
-func run(ctx context.Context, args []string, out, diag io.Writer) (code int) {
+func run(ctx context.Context, args []string, out, diag io.Writer) int {
+	return runWith(ctx, args, out, diag, execute)
+}
+
+type executor func(context.Context, options, httpclient.Policy, io.Writer, io.Writer) (string, error)
+
+func runWith(ctx context.Context, args []string, out, diag io.Writer, execute executor) (code int) {
 	printResult := func(text string) int {
 		if _, err := fmt.Fprintln(out, text); err != nil {
 			_, _ = fmt.Fprintln(diag, "ошибка вывода результата")
