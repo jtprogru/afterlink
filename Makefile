@@ -69,7 +69,7 @@ check: ## Полная проверка после setup
 	go mod verify
 	go mod tidy -diff
 	@files=$$(gofmt -l cmd internal tests/integration tests/smoke tests/storage tests/e2e/*.go) && { test -z "$$files" || { echo "$$files"; exit 1; }; }
-	go vet -tags='smoke e2e acceptance storage slice pgcorpus' ./...
+	go vet -tags='smoke e2e acceptance slice pgcorpus' ./...
 	go vet -tags=pgapp,smoke ./cmd/afterlink ./cmd/afterlink-backup ./tests/smoke
 	$(MAKE) test smoke e2e ui-check ui-contract ui-e2e
 	git diff --exit-code -- go.mod go.sum tests/e2e/package-lock.json frontend/package-lock.json
@@ -312,7 +312,7 @@ docker-search-update: ## Обновить поисковый индекс в к�
 	$(APP_CLI) search update $(APP_DIR)
 
 .PHONY: docker-storage-images docker-storage-pull docker-storage-init docker-storage-up docker-storage-ps
-.PHONY: docker-storage-resources docker-storage-stop docker-storage-check docker-storage-contract
+.PHONY: docker-storage-resources docker-storage-stop docker-storage-check
 docker-storage-images: ## Показать закреплённые образы PostgreSQL и RustFS без чтения реквизитов
 	@$(STORAGE_IMAGES)
 
@@ -353,10 +353,6 @@ docker-storage-stop: ## Остановить только PostgreSQL и RustFS, 
 docker-storage-check: ## Проверить пустую пару до инициализации (с записью)
 	@$(MAKE) docker-storage-empty
 	./tests/storage/check.sh $(COMPOSE)
-
-docker-storage-contract: ## Проверить перенос без записи и контракт на пустом постоянном стенде
-	@$(MAKE) docker-storage-empty
-	./tests/storage/contract.sh $(COMPOSE)
 
 .PHONY: docker-storage-empty
 docker-storage-empty:
@@ -414,7 +410,7 @@ storage-backup-restore: build-backup ## Восстановить BACKUP_DIR в �
 	@test "$$OFFLINE" = 1 || { echo 'Нужна новая пустая пара и OFFLINE=1' >&2; exit 2; }
 	@AFTERLINK_INSTALLATION= dist/afterlink-backup restore --dir "$$BACKUP_DIR" --offline
 
-storage-backup: ## Снять, проверить и восстановить комплект после переноса 501 статьи
+storage-backup: ## Проверить занятую цель, запись RustFS и восстановление 501 статьи
 	AFTERLINK_BUILD='$(VERSION)' ./tests/storage/slice.sh --backup
 
 .PHONY: storage-compare storage-migrate storage-search storage-processing storage-app storage-app-web storage-index storage-preview storage-web storage-feeds storage-feeds-web storage-feed-poll storage-feed-load storage-slice storage-failures storage-restore storage-corpus check-storage

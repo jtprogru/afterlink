@@ -318,6 +318,14 @@ if [[ ${1-} == --preview || ${1-} == --web || ${1-} == --feeds || ${1-} == --fee
   trap 'exit 129' HUP
 fi
 start_services
+if [[ ${1-} == --backup ]]; then
+  probe=$(openssl rand -hex 16)
+  docker exec "$pg" psql -Xq -U postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE afterlink_slice SET afterlink.probe TO '$probe'"
+  AFTERLINK_SLICE_PROBE="$probe" run_checked TestOccupiedTarget -race
+  AFTERLINK_SLICE_PROBE="$probe" run_checked TestRustFS -race
+  remove_services
+  start_services
+fi
 if [[ $# == 0 || ${1-} == --backup ]]; then
   run_checked TestSectionSchema -race
 fi

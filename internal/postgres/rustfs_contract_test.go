@@ -1,34 +1,29 @@
-//go:build storage
+//go:build slice
 
-package storage_test
+package postgres
 
 import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 
 	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/rustfs"
 	"github.com/jtprogru/afterlink/internal/source"
-	"github.com/jtprogru/afterlink/internal/store"
 )
 
 func TestRustFS(t *testing.T) {
 	ctx := t.Context()
-	id, name := os.Getenv("PROBE_ARTICLE"), os.Getenv("PROBE_NAME")
-	a := store.Artifact{ArticleID: source.ArticleID(id), Kind: "md", Key: "objects/" + id + "/" + name + ".md"}
-	if len(id) != 64 || len(name) != 32 || os.Getenv("AWS_ENDPOINT_URL_S3") != "http://127.0.0.1:19000" || os.Getenv("S3_BUCKET") != "afterlink-test" {
-		t.Fatal("выполните make docker-storage-contract")
-	}
-	c, err := rustfs.New(os.Getenv("AWS_ENDPOINT_URL_S3"), os.Getenv("S3_BUCKET"), os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"))
+	conn, c := unusedSlice(t)
+	addr, err := source.Resolve("https://habr.com/ru/articles/42/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if empty, err := c.Empty(ctx); err != nil || !empty {
-		t.Fatal("для проверки нужен пустой бакет стенда", err)
+	a, err := archive.Describe(addr.ArticleID(), "md", "", []byte("Проверка условной записи"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	if r, err := c.Open(ctx, a.Key); err != rustfs.ErrNotFound {
 		if r != nil {
@@ -53,8 +48,8 @@ func TestRustFS(t *testing.T) {
 	if winner.err != nil || !errors.Is(loser.err, rustfs.ErrExists) {
 		t.Fatalf("PUT: %v / %v", winner.err, loser.err)
 	}
-	if empty, err := c.Empty(ctx); err != nil || empty {
-		t.Fatal("не обнаружен объект", err)
+	if err := CheckUnused(ctx, conn, c); err == nil || err.Error() != "бакет RustFS не пуст" {
+		t.Fatal("не обнаружен занятый бакет", err)
 	}
 	for _, data := range [][]byte{winner.data, loser.data} {
 		if err := c.PutIfAbsent(ctx, a.Key, data); !errors.Is(err, rustfs.ErrExists) {
