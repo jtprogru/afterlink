@@ -1,3 +1,5 @@
+//go:build slice && !pgapp
+
 package integration_test
 
 import (
@@ -79,7 +81,7 @@ func (f *installation) illustrated(raw, title, text string) store.Snapshot {
 	return snap
 }
 
-func TestAfterlinkEndToEnd(t *testing.T) {
+func TestSQLiteAfterlinkEndToEnd(t *testing.T) {
 	if instance := os.Getenv(interruptInstance); instance != "" {
 		commitWithoutNotify(t, instance)
 		return

@@ -1,3 +1,5 @@
+//go:build slice && !pgapp
+
 package integration_test
 
 import (
@@ -122,7 +124,7 @@ func (f *installation) versions(b store.Snapshot) {
 	f.upload(bCard, page("42", "Новый заголовок", latest, ""))
 	exe, err := os.Executable()
 	check(f.T, err)
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestAfterlinkEndToEnd$")
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSQLiteAfterlinkEndToEnd$")
 	cmd.Dir = f.Dir
 	cmd.Env = append(cmd.Environ(), interruptInstance+"="+f.InstanceID)
 	out, err := cmd.CombinedOutput()

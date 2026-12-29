@@ -1,3 +1,5 @@
+//go:build slice && !pgapp
+
 package integration_test
 
 import (
@@ -11,7 +13,7 @@ import (
 	"github.com/jtprogru/afterlink/internal/store"
 )
 
-func TestGenericArticleEndToEnd(t *testing.T) {
+func TestSQLiteGenericArticleEndToEnd(t *testing.T) {
 	f := install(t)
 	const raw = "https://notes.example/posts/storage"
 	const feed = "https://notes.example/feed"
