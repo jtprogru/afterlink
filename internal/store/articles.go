@@ -14,7 +14,7 @@ func ArticleIdentity(a source.Address) string {
 
 // LegacyDomains — площадки, на которых до появления адаптера находки получали ключ url:.
 func LegacyDomains() []string {
-	return []string{"www.toptal.com", "stackabuse.com", "www.atlassian.com", "www.reddit.com"}
+	return []string{"www.toptal.com", "stackabuse.com", "www.atlassian.com", "www.reddit.com", "business.habr.com"}
 }
 
 // LegacyDiscovery проверяет прежний ключ находки после успешного source.Resolve(raw).

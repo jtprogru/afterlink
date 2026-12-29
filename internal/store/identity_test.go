@@ -37,6 +37,7 @@ func TestGenericDiscoveryIdentity(t *testing.T) {
 
 func TestLegacyDiscoveryKeys(t *testing.T) {
 	for _, raw := range []string{
+		"https://business.habr.com/ru/publications/620?from=rss",
 		"https://www.toptal.com/developers/android/example-post/?from=rss",
 		"https://stackabuse.com/example-post",
 		"https://www.atlassian.com/blog/bitbucket/example-post/?utm_source=rss",

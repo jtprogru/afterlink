@@ -29,6 +29,7 @@ func testToptalHistory(t *testing.T, l *Library, feed, now int64) {
 		"save":      {base + "save/?from=rss", base + "save"},
 		"manual":    {base + "manual/?from=rss", base + "manual"},
 		"skip":      {base + "skip/?from=rss", base + "skip"},
+		"business":  {"https://business.habr.com/ru/publications/620?from=rss", "https://business.habr.com/ru/publications/620/"},
 		"stack":     {"https://stackabuse.com/example-post", "https://stackabuse.com/example-post/"},
 		"atlassian": {"https://www.atlassian.com/blog/bitbucket/example-post/?utm_source=rss", "https://www.atlassian.com/blog/bitbucket/example-post"},
 		"reddit":    {"https://www.reddit.com/r/Example/comments/1abcdef/example_post/", "https://www.reddit.com/r/Example/comments/1abcdef/renamed_post/"},
