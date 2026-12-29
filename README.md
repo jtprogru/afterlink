@@ -175,7 +175,7 @@ curl --noproxy '*' -H 'Content-Type: text/uri-list' --data-binary @urls.txt "$ap
 | `make docker-smoke` | Compose на временных PostgreSQL и RustFS, затем прежнюю сборку SQLite на отдельном томе. |
 | `make check-storage` | [Одноразовые стенды](docs/storage-stand.md#сквозная-проверка-публикации): обработку, поиск, ленты, перенос, отказы и восстановление. |
 
-`make check` сам не отключает сеть. В CI после подготовки разрешены только локальные соединения. На macOS отдельно запускается `make ui-e2e UI_BROWSER=webkit`. Для него после `make setup` установите движок: `(cd tests/e2e && ./node_modules/.bin/playwright install webkit)`.
+`make check` сам не отключает сеть. После подготовки [CI](.github/workflows/check.yml) передаёт тестам только пути и настройки автономной сборки. На Linux тесты получают отдельную сеть с loopback и пустые `/run` и `/tmp` вместо каталогов с сокетами хоста. На macOS разрешён loopback для HTTP, запрещены исходящие соединения через Unix-сокеты и на порты 5432, 15432 и 19000. На обеих платформах ограничен запуск утилит БД и контейнеров. На macOS отдельно запускается `make ui-e2e UI_BROWSER=webkit`. Для него после `make setup` установите движок: `(cd tests/e2e && ./node_modules/.bin/playwright install webkit)`.
 
 Для `make check-storage` нужны macOS с `sandbox-exec`, локальный Docker с подготовленными образами, `pg_dump` и `pg_restore` в `PATH`. Для проверок используйте временные каталоги и синтетические данные, а не личную библиотеку. См. [правила работы с проектом](AGENTS.md), [словарь](CONTEXT.md), [требования к стендам](docs/storage-stand.md) и [результаты приёмки](docs/acceptance.md).
 
