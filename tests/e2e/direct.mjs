@@ -144,7 +144,16 @@ try {
       await expect(button(current,'Нравится')).toHaveAttribute('aria-pressed', String(value === 'like'));
       await expect(button(current,'Не нравится')).toHaveAttribute('aria-pressed', String(value === 'dislike'));
     };
-    await expect(page.locator('#subscription')).toHaveValue(firstID);
+    // После отката в TestSlice номера ленты для /feeds и подписки для /inbox расходятся.
+    const expectSubscription = async label => {
+      const subscription = new URL(page.url()).searchParams.get('subscription_id');
+      expect(subscription).toMatch(/^[1-9]\d*$/);
+      await expect(page.locator('#subscription')).toHaveValue(subscription);
+      await expect(page.locator('#subscription option:checked')).toHaveText(`${label} · №${subscription}`);
+      return subscription;
+    };
+    const firstSubscription = await expectSubscription(name);
+    expect(firstSubscription).not.toBe(firstID);
     await expectReaction('none');
     const reactionURL = await reaction.getAttribute('action');
     expect(reactionURL).toMatch(/^\/inbox\/[1-9]\d*\/reaction$/);
@@ -207,7 +216,7 @@ try {
     await check();
     await expectReaction('like');
     await discovery.locator('.feed-origins a').filter({ hasText: suffix }).click();
-    await expect(page.locator('#subscription')).toHaveValue(secondID);
+    expect(await expectSubscription(`${name} · ${suffix}`)).not.toBe(firstSubscription);
     await expect(reaction).toHaveAttribute('action', reactionURL);
     await expectReaction('like');
     const filterReaction = async value => {
@@ -327,7 +336,7 @@ try {
     const checkIssue = async () => {
       await archive.getByRole('link', { name: 'Найдено' }).click();
       await expect(page).toHaveURL(/\/inbox\?/);
-      await expect(page.locator('#subscription')).toHaveValue(archiveID);
+      const subscription = await expectSubscription(`${archiveName} ${suffix}`);
       await expect(discovery).toHaveCount(1);
       await expect(reaction).toHaveAttribute('action', reactionURL);
       await expect(current.getByRole('link', { name: 'Оригинал' })).toHaveAttribute('href', `https://habr.com/ru/articles/${id}/`);
@@ -335,14 +344,15 @@ try {
       await expect(current.locator('.feed-origins a')).toHaveCount(3);
       await expect(current.locator('.feed-origins a').filter({ hasText: archiveName })).toHaveCount(1);
       await check();
+      return subscription;
     };
-    await checkIssue();
+    const archiveSubscription = await checkIssue();
     await sources();
     await more(archive, 'Импортировать текущий выпуск');
     const importForm = archive.locator(`form[action="/feeds/${archiveID}/import"]`);
     await importForm.locator('input[type="checkbox"][name="confirm"][value="1"]').check();
     await submit(button(importForm, 'Импортировать текущий выпуск'));
-    await checkIssue();
+    expect(await checkIssue()).toBe(archiveSubscription);
 
     await sources();
     const deletePath = `/feeds/${archiveID}/delete`;
@@ -398,7 +408,7 @@ try {
     await expect(reaction).toHaveAttribute('action', reactionURL);
     await expect(current.getByRole('link', { name: 'Карточка' })).toBeVisible();
     await expect(current.locator('.feed-origins a')).toHaveCount(2);
-    await expect(page.locator(`#subscription option[value="${archiveID}"]`)).toHaveCount(0);
+    await expect(page.locator(`#subscription option[value="${archiveSubscription}"]`)).toHaveCount(0);
     await context.close();
     console.log(`OK: подписки, ${width}px, ${colorScheme}, JS=${javaScriptEnabled}`);
   }
