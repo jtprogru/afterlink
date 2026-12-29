@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const origin = `http://127.0.0.1:${process.env.AFTERLINK_PORT}`
-assert.match(process.env.COMPOSE_PROJECT_NAME, /^afterlink-smoke-[0-9a-f]{12}$/)
+assert.match(process.env.COMPOSE_PROJECT_NAME, /^afterlink-run-[0-9a-f]{16}$/)
+assert.equal(process.env.AL_STAND, process.env.COMPOSE_PROJECT_NAME)
 assert.equal(process.env.PGDATABASE, 'afterlink_slice')
 const api = '/api/ui/v1'
 const session = await fetch(origin+api+'/bootstrap', { headers:{cookie:process.env.SMOKE_COOKIE} })
