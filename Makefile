@@ -465,7 +465,7 @@ storage-restore: ## Восстановить холодную копию на о
 storage-corpus: ## Проверить поисковый корпус на одноразовом PostgreSQL
 	./tests/storage/corpus.sh
 
-check-storage: storage-app storage-processing storage-failures storage-restore storage-feed-poll storage-feed-load storage-index storage-corpus storage-migrate storage-compare storage-backup ## Одноразовые PostgreSQL и RustFS: отказы, восстановление, ленты, поиск и перенос
+check-storage: storage-app storage-processing storage-failures storage-restore storage-feed-poll storage-feed-load storage-index storage-corpus storage-search storage-backup ## Одноразовые PostgreSQL и RustFS: отказы, восстановление, ленты, поиск, GIN и обновление схемы
 
 .PHONY: help
 help: ## Показать команды

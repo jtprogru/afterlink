@@ -102,12 +102,18 @@ SH
 }
 
 # go test возвращает успех и при отсутствии подходящего теста или его пропуске.
+require_pass() {
+  awk -v name="$1" '{ print } /^--- PASS: / && $3 == name { passed=1 }
+    $1 == "---" && $2 == "SKIP:" { skipped=1 }
+    END { if (!passed || skipped) { fflush(); print "Нет подтверждения прохождения " name > "/dev/stderr"; exit 1 } }'
+}
+
+test_tags=slice,pgapp
+test_package=./internal/postgres
 run_checked() {
   local name=$1
   shift
-  go test "$@" -count=1 -tags="${test_tags:-slice}" -v -run "^${name}$" "${test_package:-./internal/postgres}" |
-    awk -v name="$name" '{ print } /^--- PASS: / && $3 == name { passed=1 }
-      END { if (!passed) { print "Нет подтверждения прохождения " name > "/dev/stderr"; exit 1 } }'
+  go test "$@" -count=1 -tags="$test_tags" -v -skip '^$' -run "^${name}$" "$test_package" | require_pass "$name"
 }
 
 # Счётчики cgroup v2 накопительные с момента старта контейнера, память включает кеш.
@@ -268,11 +274,11 @@ run_preview() {
     server=(/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-write*)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))' "$work/pgapp" serve --port 0)
   elif [[ $1 == --feeds || $1 == --feeds-web ]]; then
     scenario=direct
-    go build -tags=slice -o "$work/direct" ./tests/storage/direct
+    go build -tags=slice,pgapp -o "$work/direct" ./tests/storage/direct
     server=("$work/direct" serve)
   else
     use_reader
-    go build -o "$work/preview" ./tests/storage/preview
+    go build -tags=pgapp -o "$work/preview" ./tests/storage/preview
     server=("$work/preview")
   fi
   (cd "$work" && exec "${server[@]}") >"$work/url" 2>&1 &
@@ -315,7 +321,6 @@ if [[ ${1-} == --preview || ${1-} == --web || ${1-} == --feeds || ${1-} == --fee
 fi
 start_services
 if [[ ${1-} == --backup ]]; then
-  test_tags=slice,pgapp
   probe=$(openssl rand -hex 16)
   docker exec "$pg" psql -Xq -U postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE afterlink_slice SET afterlink.probe TO '$probe'"
   AFTERLINK_SLICE_PROBE="$probe" run_checked TestOccupiedTarget -race
@@ -358,6 +363,7 @@ if [[ $# == 1 && $1 != --failures ]]; then
     exit 0
   fi
   if [[ $1 == --migrate || $1 == --compare ]]; then
+    test_tags=slice
     test_package=./internal/migrate
     if [[ $1 == --migrate ]]; then
       test_package=./cmd/afterlink-migrate run_checked TestRejectUnknownFormatBeforeTarget -race
@@ -460,7 +466,7 @@ if [[ $# == 1 && $1 != --failures ]]; then
     fi
   fi
   if [[ $1 == --search ]]; then
-    test_tags=slice,pgcorpus
+    test_tags=slice,pgapp,pgcorpus
     search_resources idle
     run_checked TestSearchLoad -timeout=10m
     search_resources load
@@ -510,7 +516,7 @@ if [[ $# == 1 && $1 != --failures ]]; then
     start_services
     run_checked TestPollSetup -race
     use_object_client
-    go build -tags=slice -o "$work/direct" ./tests/storage/direct
+    go build -tags=slice,pgapp -o "$work/direct" ./tests/storage/direct
     code=0
     report=$("$work/direct" feeds poll 2>&1) || code=$?
     [[ $code == 1 && $report == *'HTTP 404'* && $report == *'Записей: 0'* && $report == *'Лент: 2; ошибок: 1'* &&
@@ -586,11 +592,11 @@ if [[ $# == 1 && $1 != --failures ]]; then
   exit 0
 fi
 
-go test -race -count=1 -tags=slice -run '^TestSlice' ./internal/postgres
+run_checked TestSlice -race
 [[ $# == 1 ]] || exit 0
 
 export AFTERLINK_PGAPP="$work/pgapp"
-go test -c -race -tags=slice -o "$work/postgres.test" ./internal/postgres
+go test -c -race -tags="$test_tags" -o "$work/postgres.test" ./internal/postgres
 mkfifo "$work/control"
 # Тест сообщает о готовности через FIFO на fd 3; по stdin получает состояние и новые адреса.
 # shellcheck disable=SC2094
@@ -607,4 +613,4 @@ mkfifo "$work/control"
     wait_services
     echo "$PGPORT $AWS_ENDPOINT_URL_S3"
   done
-} <"$work/control" | "$work/postgres.test" -test.v -test.timeout=4m -test.run='^TestFailures$' 3>"$work/control"
+} <"$work/control" | "$work/postgres.test" -test.v -test.timeout=4m -test.run='^TestFailures$' 3>"$work/control" | require_pass TestFailures

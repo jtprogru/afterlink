@@ -36,4 +36,8 @@ then
 fi
 addr=$(docker port "$pg" 5432/tcp)
 export PGHOST=127.0.0.1 PGPORT="${addr##*:}" PGUSER=afterlink PGDATABASE=afterlink_corpus PGPASSWORD
-go test -count=1 -timeout=4m -v -tags=pgcorpus -run '^TestPostgresCorpus$' ./internal/postgres
+go test -count=1 -timeout=4m -v -tags=pgapp,pgcorpus -run '^TestPostgresCorpus$' ./internal/postgres |
+  awk '{ print } $1 == "---" && $2 == "PASS:" { passed[$3]=1 }
+    END { if (!passed["TestPostgresCorpus/100"] || !passed["TestPostgresCorpus/5000"]) {
+      fflush(); print "Не подтверждены оба размера поискового корпуса" > "/dev/stderr"; exit 1
+    }}'
