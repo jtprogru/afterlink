@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 const [storage, scenario, ...ids] = process.argv.slice(2)
-const pg = storage === 'postgres'
 const text = scenario === 'text'
-const ui = pg && !text ? 'ui_api' : 'embedded'
+const ui = text ? 'embedded' : 'ui_api'
 const address = `http://127.0.0.1:${ui === 'ui_api' ? process.env.AFTERLINK_API_PORT : process.env.AFTERLINK_PORT}`
 const fields = new Set(`time level msg command component storage event version ui address worker poll_feeds cleanups_resumed
   request_id method surface route action outcome status duration_ms wait_ms bytes_written reason format mode suppressed
@@ -51,7 +50,7 @@ try {
       assert.ok(!requests.has(row.request_id))
       requests.add(row.request_id)
       assert.ok(row.command === 'serve' && row.component === 'web' && row.route && row.action && row.outcome)
-      for (const key of pg ? ['duration_ms', 'bytes_written', 'wait_ms'] : ['duration_ms', 'bytes_written']) {
+      for (const key of ['duration_ms', 'bytes_written', 'wait_ms']) {
         assert.ok(Number.isInteger(row[key]) && row[key] >= 0)
       }
       if (row.surface === 'health') assert.notEqual(row.status, 200)
@@ -69,40 +68,24 @@ try {
   assert.ok(ready.version && ready === rows.find(row => row.command === 'serve'))
   if (!text) assert.equal(ready.address, address)
   if (scenario === 'cleanup') assert.equal(ready.cleanups_resumed, 1)
-  if (scenario !== 'add') {
-    expect('worker.ready', { command: 'worker', component: 'worker', level: 'INFO', poll_feeds: pg, version: ready.version })
-  }
-  if (scenario === 'add' || scenario === 'rebuild') {
+  expect('worker.ready', { command: 'worker', component: 'worker', level: 'INFO', poll_feeds: true, version: ready.version })
+  if (scenario === 'rebuild') {
     const add = expect('http.request', { action: 'articles.add', surface: 'local_api', status: 200, outcome: 'added', added: 1, existing: 0, rejected: 0 })
     assert.ok(!('job_id' in add))
-    if (pg) {
-      expect('http.request', { action: 'catalog.view', surface: ui, level: 'DEBUG', status: 304 })
-    } else {
-      expect('http.request', { action: 'static.get', level: 'DEBUG', status: 200 })
-      expect('http.request', { surface: 'health', level: 'WARN', reason: 'host', status: 400 })
-      expect('http.request', { level: 'WARN', reason: 'csrf', status: 403 })
-    }
+    expect('http.request', { action: 'catalog.view', surface: ui, level: 'DEBUG', status: 304 })
   }
   check = 'номера из библиотеки'
-  assert.equal(ids.length, { add: 0, upload: 2, rebuild: 4, feed: 1, cleanup: 0, text: 1 }[scenario])
+  assert.equal(ids.length, { rebuild: 4, feed: 1, cleanup: 0, text: 1 }[scenario])
   assert.ok(ids.every(value => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))))
   const [id, snapshot, uploaded, event] = ids.map(Number)
-  if (scenario === 'upload' || scenario === 'rebuild') {
+  if (scenario === 'rebuild') {
     const queue = { command: 'worker', component: 'queue', job_id: id }
     const post = { surface: ui, method: 'POST' }
-    if (pg) {
-      assert.notEqual(uploaded, snapshot)
-      expect('http.request', { ...post, action: 'article.upload', status: 200, outcome: 'published', snapshot_id: uploaded })
-      expect('http.request', { ...post, action: 'article.enqueue', status: 200, mode: 'rebuild', outcome: 'queued', job_id: id })
-      expect('index.delivered', { command: 'worker', component: 'indexer', level: 'INFO', outbox_id: event, event_snapshot_id: snapshot, indexed_snapshot_id: snapshot })
-    } else {
-      expect('http.request', { ...post, action: 'article.upload', status: 303, outcome: 'queued', job_id: id })
-    }
-    const claim = expect('job.claimed', { ...queue, level: 'INFO', attempts_used: 0 })
-    if (!pg) {
-      assert.ok(Number.isSafeInteger(claim.batch_id) && claim.batch_id > 0)
-      queue.batch_id = claim.batch_id
-    }
+    assert.notEqual(uploaded, snapshot)
+    expect('http.request', { ...post, action: 'article.upload', status: 200, outcome: 'published', snapshot_id: uploaded })
+    expect('http.request', { ...post, action: 'article.enqueue', status: 200, mode: 'rebuild', outcome: 'queued', job_id: id })
+    expect('index.delivered', { command: 'worker', component: 'indexer', level: 'INFO', outbox_id: event, event_snapshot_id: snapshot, indexed_snapshot_id: snapshot })
+    expect('job.claimed', { ...queue, level: 'INFO', attempts_used: 0 })
     expect('job.stage', { ...queue, level: 'DEBUG', stage: 'load', source: 'local' })
     expect('job.finished', { ...queue, level: 'INFO', attempts_used: 0, outcome: 'published', stage: 'publish', snapshot_id: snapshot })
   }

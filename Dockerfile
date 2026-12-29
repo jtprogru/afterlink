@@ -4,11 +4,10 @@ COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY cmd/afterlink ./cmd/afterlink
 COPY internal ./internal
-ARG BUILD_TAGS=pgapp
+ARG BUILD_TAGS=""
 RUN --network=none CGO_ENABLED=0 go build -tags="$BUILD_TAGS" -mod=readonly -trimpath -buildvcs=false -o /afterlink ./cmd/afterlink
 
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-RUN mkdir -m 0700 /library && chown 65532:65532 /library
 COPY --from=build /afterlink /usr/local/bin/afterlink
 USER 65532:65532
 ENTRYPOINT ["afterlink"]

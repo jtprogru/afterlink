@@ -43,7 +43,7 @@ if [[ -n $public ]]; then
   [[ $("${http[@]}" -o /dev/null -w '%{http_code}' "$url/assets/missing.js") == 404 ]] || fail 'Нет 404 для отсутствующего ресурса'
 fi
 
-echo "Afterlink: $url/"
+if [[ ${AFTERLINK_STARTING:-} != 1 ]]; then echo "Afterlink: $url/"; fi
 if [[ $1 == docker-article-status || $1 == docker-article-retry ]]; then
   [[ ${ARTICLE_ID:-} =~ ^[0-9a-f]{64}$ ]] || fail 'Укажите ARTICLE_ID из адреса карточки'
   article="$url/api/ui/v1/articles/$ARTICLE_ID"

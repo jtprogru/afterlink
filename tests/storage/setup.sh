@@ -4,15 +4,15 @@ set -euo pipefail
 umask 077
 : "${1:?Используйте make docker-storage-init}"
 cd "$(dirname "$0")/../.."
-state="$HOME/.config/afterlink/stand-04"
+state=${AL_STATE:?}
 for tool in docker openssl curl psql; do command -v "$tool" >/dev/null; done
 [[ $(docker context inspect --format '{{.Endpoints.docker.Host}}') == unix://* ]] || { echo 'Нужен локальный Docker' >&2; exit 1; }
 case $(docker info --format '{{.OSType}}/{{.Architecture}}') in
   linux/aarch64|linux/arm64) ;;
   *) echo 'Стенд рассчитан на linux/arm64' >&2; exit 1 ;;
 esac
-network=afterlink-04
-prefix=afterlink-04-v12
+network=${AL_STAND:?}
+prefix=$network-v12
 binding=fresh
 check_volumes() {
   local expected=$1 service container
@@ -25,6 +25,8 @@ check_volumes() {
   done
 }
 if [[ $1 == --upgrade ]]; then
+  # shellcheck source=ops/stand-lock.sh
+  source ops/stand-lock.sh
   shift
   previous=$state-pre-v12
   [[ ${OFFLINE:-} == 1 && -z ${AFTERLINK_CONFIG_DIR:-} && -d $state && ! -L $state &&
@@ -84,24 +86,24 @@ if [[ $binding != fresh ]]; then
   mkdir "$state"
 else
   mkdir "$state"
-  docker network create --label afterlink.stand=04 --opt com.docker.network.bridge.enable_ip_masquerade=false "$network" >/dev/null
+  docker network create --label "afterlink.stand=$AL_LABEL" --opt com.docker.network.bridge.enable_ip_masquerade=false "$network" >/dev/null
 fi
 printf 'POSTGRES_PASSWORD=%s\n' "$pg_admin" >"$state/pg.env"
 printf 'RUSTFS_ACCESS_KEY=%s\nRUSTFS_SECRET_KEY=%s\n' "$s3_admin" "$s3_secret" >"$state/s3.env"
 cat >"$state/client.env" <<EOF
 PGHOST=127.0.0.1
-PGPORT=15432
-PGDATABASE=afterlink_test
+PGPORT=$AL_PG_PORT
+PGDATABASE=$AL_DB
 PGUSER=afterlink
 PGPASSWORD=$PGPASSWORD
-AWS_ENDPOINT_URL_S3=http://127.0.0.1:19000
+AWS_ENDPOINT_URL_S3=http://127.0.0.1:$AL_S3_PORT
 AWS_REGION=us-east-1
 AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID
 AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
-S3_BUCKET=afterlink-test
+S3_BUCKET=$AL_BUCKET
 EOF
 for service in pg s3; do
-  docker volume create --label afterlink.stand=04 "$prefix-$service" >/dev/null
+  docker volume create --label "afterlink.stand=$AL_LABEL" "$prefix-$service" >/dev/null
 done
 printf '%s\n' "$binding" >"$state/volumes-v12"
 make docker-storage-up
@@ -109,19 +111,19 @@ check_volumes "$prefix" "$@"
 
 "$@" exec -T pg psql -X -U postgres -v ON_ERROR_STOP=1 <<SQL
 CREATE ROLE afterlink LOGIN PASSWORD '$PGPASSWORD';
-CREATE DATABASE afterlink_test OWNER afterlink;
+CREATE DATABASE $AL_DB OWNER afterlink;
 SQL
 export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-"$@" exec -T -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY s3 sh -es <<'SH'
+"$@" exec -T -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY s3 sh -es -- "$AL_BUCKET" <<'SH'
 HOME=$(mktemp -d)
 export HOME
 trap 'rm -rf "$HOME"' EXIT
 rc alias set local http://127.0.0.1:9000 "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >/dev/null
-rc bucket create local/afterlink-test >/dev/null
-cat >"$HOME/policy.json" <<'JSON'
+rc bucket create "local/$1" >/dev/null
+cat >"$HOME/policy.json" <<JSON
 {"Version":"2012-10-17","Statement":[
-  {"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::afterlink-test"]},
-  {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":["arn:aws:s3:::afterlink-test/*"]}
+  {"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::$1"]},
+  {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":["arn:aws:s3:::$1/*"]}
 ]}
 JSON
 rc admin policy create local afterlink "$HOME/policy.json" >/dev/null

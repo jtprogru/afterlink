@@ -4,22 +4,22 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 : "${1:?Используйте make docker-storage-check}"
-state="$HOME/.config/afterlink/stand-04"
+state=${AL_STATE:?}
 [[ -f $state/client.env && -s $state/volumes-v12 ]] || { echo 'Нужна новая пустая пара для схемы 12' >&2; exit 1; }
 # shellcheck disable=SC1091
 source "$state/client.env"
-[[ $PGHOST:$PGPORT/$PGDATABASE == 127.0.0.1:15432/afterlink_test && $AWS_ENDPOINT_URL_S3 == http://127.0.0.1:19000 && $S3_BUCKET == afterlink-test ]] || exit 1
+[[ $PGHOST:$PGPORT/$PGDATABASE == "127.0.0.1:$AL_PG_PORT/$AL_DB" && $AWS_ENDPOINT_URL_S3 == "http://127.0.0.1:$AL_S3_PORT" && $S3_BUCKET == "$AL_BUCKET" ]] || exit 1
 "$@" config --quiet pg s3
 for service in pg s3; do
   container=$("$@" ps --status running -q "$service")
-  [[ -n $container && $(docker inspect -f '{{index .Config.Labels "afterlink.stand"}}:{{range .Mounts}}{{.Name}}{{end}}' "$container") == "04:afterlink-04-v12-$service" ]] || {
+  [[ -n $container && $(docker inspect -f '{{index .Config.Labels "afterlink.stand"}}:{{range .Mounts}}{{.Name}}{{end}}' "$container") == "$AL_LABEL:$AL_STAND-v12-$service" ]] || {
     echo "Не подтверждены служба и том схемы 12: $service" >&2
     exit 1
   }
 done
 
 [[ $("$@" port pg 5432) == "$PGHOST:$PGPORT" ]] || exit 1
-[[ $("$@" port s3 9000) == 127.0.0.1:19000 ]] || exit 1
+[[ $("$@" port s3 9000) == "127.0.0.1:$AL_S3_PORT" ]] || exit 1
 unset PGSERVICE PGSERVICEFILE PGOPTIONS
 export PGHOST PGHOSTADDR=127.0.0.1 PGPORT PGDATABASE PGUSER PGPASSWORD PGCONNECT_TIMEOUT=5
 pg_result=$(psql -X -qAt -v ON_ERROR_STOP=1 <<'SQL'
@@ -75,12 +75,12 @@ cmp "$work/$winner" "$work/result"
 expect 403 "$("${http[@]}" -o /dev/null "$endpoint/$key")" 'Анонимное чтение'
 expect 403 "$(s3 -X DELETE -o /dev/null "$endpoint/$key")" 'Удаление клиентом'
 # Исключительно сгенерированный ключ. Административные реквизиты остаются внутри контейнера.
-"$@" exec -T s3 sh -es -- "$key" <<'SH'
+"$@" exec -T s3 sh -es -- "$key" "$S3_BUCKET" <<'SH'
 HOME=$(mktemp -d)
 export HOME
 trap 'rm -rf "$HOME"' EXIT
 rc alias set local http://127.0.0.1:9000 "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" >/dev/null
-rc object remove --force "local/afterlink-test/$1" >/dev/null
+rc object remove --force "local/$2/$1" >/dev/null
 SH
 expect 404 "$(s3 -o /dev/null "$endpoint/$key")" 'Очистка пробы'
 echo "RustFS: PUT $codes, повтор 412, байты совпали, ACL и очистка проверены"

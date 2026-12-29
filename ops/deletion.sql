@@ -8,9 +8,3 @@ CREATE TABLE IF NOT EXISTS public.article_cleanup (
     removed_hashes text[] NOT NULL DEFAULT '{}',
     CHECK (CASE WHEN article_id IS NULL THEN cardinality(object_keys)=0 ELSE cardinality(removed_hashes)=0 END)
 );
-DO $$
-BEGIN
-    IF EXISTS (SELECT FROM pg_roles WHERE rolname='afterlink_auditor') THEN
-        GRANT SELECT (article_id) ON public.article_cleanup TO afterlink_auditor;
-    END IF;
-END $$;

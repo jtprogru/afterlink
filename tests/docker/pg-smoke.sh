@@ -4,8 +4,12 @@ set +x
 set -euo pipefail
 work=$1 pg=$2 s3=$3
 [[ $PGDATABASE == afterlink_slice && $S3_BUCKET == afterlink-slice && $PGPORT != 15432 ]] || exit 1
-COMPOSE_PROJECT_NAME="afterlink-smoke-$(openssl rand -hex 6)"
-export COMPOSE_PROJECT_NAME COMPOSE_FILE=compose.yaml
+COMPOSE_PROJECT_NAME="afterlink-run-$(openssl rand -hex 8)"
+export COMPOSE_PROJECT_NAME COMPOSE_FILE=compose.yaml COMPOSE_DISABLE_ENV_FILE=1
+export AFTERLINK_RUN_SMOKE="$work/$COMPOSE_PROJECT_NAME" SMOKE_PG_PORT="$PGPORT" SMOKE_S3_PORT="${AWS_ENDPOINT_URL_S3##*:}"
+export AL_STAND="$COMPOSE_PROJECT_NAME" AL_LABEL="$COMPOSE_PROJECT_NAME" AL_STATE="$AFTERLINK_RUN_SMOKE/stand-04"
+export AL_PG_PORT="$SMOKE_PG_PORT" AL_S3_PORT="$SMOKE_S3_PORT"
+mkdir -p "$AL_STATE"
 ports=$(node --input-type=module <<'JS'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
@@ -26,7 +30,7 @@ umask 077
 for field in PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD AWS_ENDPOINT_URL_S3 AWS_REGION AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY S3_BUCKET; do
   printf '%s=%s\n' "$field" "${!field}"
 done >"$work/client.env"
-touch "$work/pg.env" "$work/s3.env"
+touch "$AL_STATE/pg.env" "$AL_STATE/s3.env"
 trap 'docker compose --profile ui rm -sf worker ui afterlink >/dev/null; docker image rm "$COMPOSE_PROJECT_NAME-pgapp:local" "$COMPOSE_PROJECT_NAME-pgapp-uiapi:local" "$COMPOSE_PROJECT_NAME-ui:local" >/dev/null 2>&1 || :' EXIT
 if make docker-config AFTERLINK_API_PORT="$AFTERLINK_PORT" >"$work/refusal" 2>&1 || ! grep -Fq 'Порты UI и API' "$work/refusal"; then
   echo 'Не подтверждён отказ при совпадении портов' >&2
