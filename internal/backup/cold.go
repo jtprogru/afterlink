@@ -42,6 +42,37 @@ func pgTool(ctx context.Context, cfg *pgx.ConnConfig, name string, args ...strin
 	return cmd
 }
 
+func (f *Files) captureDump(ctx context.Context, cfg *pgx.ConnConfig, run func(*exec.Cmd) error) (string, error) {
+	sum := sha256.New()
+	err := f.Write("postgres.dump", func(w io.Writer) error {
+		cmd := pgTool(ctx, cfg, "pg_dump", "--format=custom", "--exclude-table-data=public.search_documents", "--exclude-table-data=public.search_parts", "--dbname="+cfg.Database)
+		cmd.Stdout = io.MultiWriter(w, sum)
+		return run(cmd)
+	})
+	if err != nil {
+		return "", errDump
+	}
+	dump, err := f.Read("postgres.dump")
+	if err != nil {
+		return "", errDump
+	}
+	check := pgTool(ctx, cfg, "pg_restore", "--format=custom", "--file=-", "--no-owner", "--no-acl")
+	check.Stdin = dump
+	if err := errors.Join(run(check), dump.Close()); err != nil {
+		return "", errDump
+	}
+	return fmt.Sprintf("%x", sum.Sum(nil)), nil
+}
+
+func restoreDump(ctx context.Context, cfg *pgx.ConnConfig, dump io.Reader, run func(*exec.Cmd) error) error {
+	cmd := pgTool(ctx, cfg, "pg_restore", "--format=custom", "--exit-on-error", "--no-owner", "--no-acl", "--single-transaction", "--dbname="+cfg.Database)
+	cmd.Stdin = dump
+	if err := run(cmd); err != nil {
+		return errRestore
+	}
+	return nil
+}
+
 func offline(ctx context.Context, cfg *pgx.ConnConfig) (*pgx.Conn, error) {
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
@@ -79,24 +110,11 @@ func Capture(ctx context.Context, dir, build string, cfg *pgx.ConnConfig, b post
 			return Manifest{}, err
 		}
 		// Сравниваем контрольные суммы записанного потока с повторным чтением файлов.
-		dumpSum, articlesSum, feedsSum := sha256.New(), sha256.New(), sha256.New()
-		err = f.Write("postgres.dump", func(w io.Writer) error {
-			cmd := pgTool(ctx, cfg, "pg_dump", "--format=custom", "--exclude-table-data=public.search_documents", "--exclude-table-data=public.search_parts", "--dbname="+cfg.Database)
-			cmd.Stdout = io.MultiWriter(w, dumpSum)
-			return cmd.Run()
-		})
+		m.DumpSHA256, err = f.captureDump(ctx, cfg, (*exec.Cmd).Run)
 		if err != nil {
-			return Manifest{}, errDump
+			return Manifest{}, err
 		}
-		dump, err := f.Read("postgres.dump")
-		if err != nil {
-			return Manifest{}, errDump
-		}
-		check := pgTool(ctx, cfg, "pg_restore", "--format=custom", "--file=-", "--no-owner", "--no-acl")
-		check.Stdin = dump
-		if err := errors.Join(check.Run(), dump.Close()); err != nil {
-			return Manifest{}, errDump
-		}
+		articlesSum, feedsSum := sha256.New(), sha256.New()
 		err = f.Write("articles.txt", func(articles io.Writer) error {
 			return f.Write("feeds.json", func(feeds io.Writer) error {
 				return exports(ctx, l, io.MultiWriter(articles, articlesSum), io.MultiWriter(feeds, feedsSum))
@@ -105,7 +123,6 @@ func Capture(ctx context.Context, dir, build string, cfg *pgx.ConnConfig, b post
 		if err != nil {
 			return Manifest{}, err
 		}
-		m.DumpSHA256 = fmt.Sprintf("%x", dumpSum.Sum(nil))
 		m.ArticlesSHA256 = fmt.Sprintf("%x", articlesSum.Sum(nil))
 		m.FeedsSHA256 = fmt.Sprintf("%x", feedsSum.Sum(nil))
 		m.Stats, err = l.WalkArchive(ctx, func(a store.Artifact, data []byte) error {
@@ -175,10 +192,8 @@ func (f *Files) restore(ctx context.Context, m Manifest, cfg *pgx.ConnConfig, b 
 	if err = postgres.CheckUnused(ctx, c, b); err != nil {
 		return timing, errTarget
 	}
-	cmd := pgTool(ctx, cfg, "pg_restore", "--format=custom", "--exit-on-error", "--no-owner", "--no-acl", "--single-transaction", "--dbname="+cfg.Database)
-	cmd.Stdin = dump
-	if err := cmd.Run(); err != nil {
-		return timing, errRestore
+	if err := restoreDump(ctx, cfg, dump, (*exec.Cmd).Run); err != nil {
+		return timing, err
 	}
 	if m.Schema != postgres.SchemaVersion {
 		err = pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error { return upgradeSchema(ctx, tx, m) })

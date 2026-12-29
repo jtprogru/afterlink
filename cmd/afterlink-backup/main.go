@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jtprogru/afterlink/internal/backup"
 	"github.com/jtprogru/afterlink/internal/pgconfig"
 	"github.com/jtprogru/afterlink/internal/postgres"
@@ -31,7 +32,16 @@ func main() {
 	os.Exit(code)
 }
 
+type operations struct {
+	capture          func(context.Context, string, string, *pgx.ConnConfig, postgres.Objects) (backup.Manifest, error)
+	restore, upgrade func(context.Context, string, *pgx.ConnConfig, postgres.Objects) (backup.Manifest, backup.Timing, error)
+}
+
 func run(ctx context.Context, args []string, out, diag io.Writer) int {
+	return operations{capture: backup.Capture, restore: backup.Restore, upgrade: backup.Upgrade}.run(ctx, args, out, diag)
+}
+
+func (ops operations) run(ctx context.Context, args []string, out, diag io.Writer) int {
 	if len(args) == 1 && args[0] == "--help" {
 		_, _ = fmt.Fprintln(out, usage)
 		return 0
@@ -64,11 +74,11 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 			return 1
 		}
 		if action == "create" {
-			m, err = backup.Capture(ctx, dir, version, cfg, objects)
+			m, err = ops.capture(ctx, dir, version, cfg, objects)
 		} else {
-			restore := backup.Restore
+			restore := ops.restore
 			if action == "upgrade" {
-				restore = backup.Upgrade
+				restore = ops.upgrade
 				report = fmt.Sprintf(" target_schema=%d", postgres.SchemaVersion)
 			}
 			var timing backup.Timing
