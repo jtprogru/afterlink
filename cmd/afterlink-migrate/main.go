@@ -36,6 +36,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out, diag io.Writer) int {
+	return runWith(ctx, args, out, diag, migrate.Prepare)
+}
+
+func runWith(ctx context.Context, args []string, out, diag io.Writer, prepare func(context.Context, string) (*migrate.Plan, error)) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		_, _ = fmt.Fprintln(out, usage)
 		return 0
@@ -65,7 +69,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) int {
 		_, _ = fmt.Fprintln(diag, usage)
 		return 2
 	}
-	plan, err := migrate.Prepare(ctx, *dir)
+	plan, err := prepare(ctx, *dir)
 	if err != nil {
 		_, _ = fmt.Fprintln(diag, err)
 		return 1

@@ -1,3 +1,5 @@
+//go:build slice
+
 package migrate
 
 import (

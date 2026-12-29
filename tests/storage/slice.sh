@@ -358,6 +358,14 @@ if [[ $# == 1 && $1 != --failures ]]; then
   fi
   if [[ $1 == --migrate || $1 == --compare || $1 == --backup ]]; then
     test_package=./internal/migrate
+    if [[ $1 == --migrate ]]; then
+      test_package=./cmd/afterlink-migrate run_checked TestRejectUnknownFormatBeforeTarget -race
+      for scenario in TestCheckSourceFormat TestPrepareRejectsUnrepresentableSource TestCheckSourceRegisteredObjects \
+        TestReadFeeds TestFeedUnsupported TestReadLegacyDiscovery TestReadGenericDiscoveries TestReadGenericDiscoveryWrongArticleURL TestFeedConflicts \
+        TestJobHistory TestJobManual TestReadGenericJobRedirect TestJobScheduleAndRetry; do
+        run_checked "$scenario" -race
+      done
+    fi
     export AFTERLINK_MIGRATOR="$work/afterlink-migrate" AFTERLINK_RETRY_COPY="$work/retry-copy"
     go build -mod=readonly -trimpath -buildvcs=false -o "$AFTERLINK_MIGRATOR" ./cmd/afterlink-migrate
     scenarios=(TestMigrationInterrupted TestMigrationDatabaseFailure TestMigrationQueue TestMigrationManualCheckpoint TestMigrationRehearsal TestMigrationSwap TestMigrationMismatch)

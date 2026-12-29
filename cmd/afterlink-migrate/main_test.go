@@ -2,14 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jtprogru/afterlink/internal/migrate"
 	"github.com/jtprogru/afterlink/internal/pgconfig"
-	"github.com/jtprogru/afterlink/internal/store"
 )
 
 func TestArguments(t *testing.T) {
@@ -25,27 +24,40 @@ func TestArguments(t *testing.T) {
 		{"--from-dir=/tmp", "--compare=текст", "--from-dir=/tmp"},
 	} {
 		var out, diag bytes.Buffer
-		if code := run(t.Context(), args, &out, &diag); code != 2 || out.Len() != 0 || diag.Len() == 0 {
+		if code := runWith(t.Context(), args, &out, &diag, func(context.Context, string) (*migrate.Plan, error) {
+			t.Fatal("проверка копии при неверных аргументах")
+			return nil, nil
+		}); code != 2 || out.Len() != 0 || diag.Len() == 0 {
 			t.Fatal(args, code, out.String(), diag.String())
 		}
 	}
 }
 
-func TestCompareRequiresReadOnlyStand(t *testing.T) {
-	t.Setenv("PGUSER", "afterlink")
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(root, "copy")
-	if err := store.Init(t.Context(), dir); err != nil {
-		t.Fatal(err)
+func checkRejection(t *testing.T, prepareErr error, want string, flags ...string) {
+	t.Helper()
+	const dir = "/private-source"
+	calls := 0
+	prepare := func(ctx context.Context, path string) (*migrate.Plan, error) {
+		calls++
+		if ctx != t.Context() || path != dir {
+			t.Fatal("неверный источник", path)
+		}
+		if prepareErr != nil {
+			return nil, prepareErr
+		}
+		return &migrate.Plan{RequiredBytes: 2}, nil
 	}
 	var out, diag bytes.Buffer
-	args := []string{"--from-dir", dir, "--compare=запрос", "--compare=другой"}
-	if code := run(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), pgconfig.ErrSettings.Error()) || strings.Contains(diag.String(), "запрос") {
-		t.Fatal(code, out.String(), diag.String())
+	args := append([]string{"--from-dir", dir}, flags...)
+	code := runWith(t.Context(), args, &out, &diag, prepare)
+	if calls != 1 || code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), want) || strings.Contains(diag.String(), dir) || strings.Contains(diag.String(), "запрос") {
+		t.Fatal(calls, code, out.String(), diag.String())
 	}
+}
+
+func TestCompareRequiresReadOnlyStand(t *testing.T) {
+	t.Setenv("PGUSER", "afterlink")
+	checkRejection(t, nil, pgconfig.ErrSettings.Error(), "--compare=запрос", "--compare=другой")
 }
 
 func TestComposeMigrationRequiresExplicitInstallationAndSpace(t *testing.T) {
@@ -58,69 +70,20 @@ func TestComposeMigrationRequiresExplicitInstallationAndSpace(t *testing.T) {
 	} {
 		t.Setenv(key, value)
 	}
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(root, "private-source")
-	if err := store.Init(t.Context(), dir); err != nil {
-		t.Fatal(err)
-	}
-	check := func(want string, flags ...string) {
-		t.Helper()
-		var out, diag bytes.Buffer
-		args := append([]string{"--from-dir", dir}, flags...)
-		if code := run(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), want) || strings.Contains(diag.String(), dir) {
-			t.Fatal(code, out.String(), diag.String())
-		}
-	}
-	check(pgconfig.ErrSettings.Error())
+	checkRejection(t, nil, pgconfig.ErrSettings.Error())
 	t.Setenv("AFTERLINK_INSTALLATION", "compose")
-	check("места")
-	check("места", "--dry-run")
-	check(pgconfig.ErrSettings.Error(), "--compare=запрос")
+	checkRejection(t, nil, "места")
+	checkRejection(t, nil, "места", "--dry-run")
+	checkRejection(t, nil, pgconfig.ErrSettings.Error(), "--compare=запрос")
 	t.Setenv("AFTERLINK_INSTALLATION", "")
 	t.Setenv("AWS_REGION", "")
-	check("client.env", "--dry-run")
+	checkRejection(t, nil, "client.env", "--dry-run")
 }
 
-func TestRejectUnknownFormatBeforeTarget(t *testing.T) {
+func TestPrepareFailureBeforeTarget(t *testing.T) {
 	t.Setenv("PGHOST", "private-host.invalid")
-	t.Setenv("PGDATABASE", "afterlink_slice")
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(root, "private-source")
-	if err := store.Init(t.Context(), dir); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"--from-dir", dir, "--dry-run"}
-	var out, diag bytes.Buffer
-	if code := run(t.Context(), args, &out, &diag); code != 1 || !strings.Contains(diag.String(), pgconfig.ErrSettings.Error()) || strings.Contains(diag.String(), "private-") {
-		t.Fatal(code, out.String(), diag.String())
-	}
-	s, err := store.Open(t.Context(), dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Writer.ExecContext(t.Context(), `CREATE TABLE private_data(id INTEGER)`)
-	if err = errors.Join(err, s.Close()); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(dir, "afterlink.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	diag.Reset()
-	if code := run(t.Context(), args, &out, &diag); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "исходн") || strings.Contains(diag.String(), "private-") {
-		t.Fatal(code, out.String(), diag.String())
-	}
-	after, err := os.ReadFile(filepath.Join(dir, "afterlink.sqlite3"))
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("база изменилась", err)
-	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 3 {
-		t.Fatal(entries, err)
-	}
+	failure := errors.New("неизвестный формат исходной копии")
+	checkRejection(t, failure, failure.Error(), "--dry-run")
+	checkRejection(t, failure, failure.Error(), "--compare=запрос")
+	checkRejection(t, failure, failure.Error())
 }
