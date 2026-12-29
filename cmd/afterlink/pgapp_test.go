@@ -1,5 +1,3 @@
-//go:build pgapp
-
 package main
 
 import (
@@ -34,7 +32,7 @@ func TestPostgresCLI(t *testing.T) {
 		return out.String()
 	}
 	if help := call(0, "--help"); !strings.Contains(help, "PostgreSQL") || strings.Contains(help, "--data-dir") {
-		t.Fatal("помощь SQLite в сборке PostgreSQL")
+		t.Fatal("в справке неверные параметры хранилища")
 	}
 	if v := call(0, "--version"); !strings.Contains(v, "pgapp") {
 		t.Fatal("сборка не различима")
@@ -44,9 +42,6 @@ func TestPostgresCLI(t *testing.T) {
 			t.Errorf("команда не принята: %s", args)
 		}
 		call(2, args)
-		if _, err := parse(strings.Fields(args + " --data-dir /secret-path")); err == nil {
-			t.Error("принят --data-dir")
-		}
 	}
 	for _, args := range []string{"serve --port 65536", "serve --host 0.0.0.0", "serve --worker --poll-feeds", "status --worker", "schedule-once --at 2025-01-02T03:04:05+24:00", "export articles --output relative", "export feeds --format rss --format atom --output /abc", "export feeds --format xml --output /abc"} {
 		if _, err := parse(strings.Fields(args)); err == nil {

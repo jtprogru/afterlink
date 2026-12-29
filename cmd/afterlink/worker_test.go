@@ -8,9 +8,6 @@ import (
 
 func TestLogConfiguration(t *testing.T) {
 	args := []string{"worker"}
-	if localLibrary {
-		args = append(args, "--data-dir", t.TempDir())
-	}
 	for _, key := range []string{"AFTERLINK_LOG_LEVEL", "AFTERLINK_LOG_FORMAT"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, "secret")
@@ -30,14 +27,11 @@ func TestWorkerCLI(t *testing.T) {
 		t.Error("в справке нет команды worker")
 	}
 	args := []string{"worker"}
-	if localLibrary {
-		args = append(args, "--data-dir", t.TempDir())
-	}
-	if strings.Contains(usage, "--poll-feeds") == localLibrary {
+	if !strings.Contains(usage, "--poll-feeds") {
 		t.Error("справка об опросе не соответствует сборке")
 	}
-	if _, err := parse(append(args, "--poll-feeds")); (err == nil) == localLibrary {
-		t.Error("опрос доступен только отдельному worker в pgapp", err)
+	if o, err := parse(append(args, "--poll-feeds")); err != nil || !o.pollFeeds {
+		t.Error("опрос недоступен отдельному worker", err)
 	}
 	for _, flags := range []string{"--port 8000", "--worker", "--at 2030-01-02T00:00:00Z", "extra", "--poll-feeds --poll-feeds"} {
 		if _, err := parse(append(args, strings.Fields(flags)...)); err == nil {

@@ -8,8 +8,7 @@ import (
 	"github.com/jtprogru/afterlink/internal/httpclient"
 )
 
-// NewLiveScenario сохраняет проверку автообновления автономных страниц до
-// удаления прежнего интерфейса хранения. В установке live есть только в обработке.
+// NewLiveScenario включает автообновление страниц для e2e. В установке live есть только в обработке.
 func NewLiveScenario(library AppStore, client *httpclient.Client, host string) (http.Handler, error) {
 	s, err := newDirect(library, client, host)
 	if err != nil {

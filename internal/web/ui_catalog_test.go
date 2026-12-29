@@ -31,6 +31,10 @@ func TestUICatalog(t *testing.T) {
 		Items, Recent, Older []item
 		Suggestion           *item
 		Missing              *int
+		Heartbeat            json.RawMessage
+		Online               *bool
+		ExcludeUnavailable   bool
+		Flags                []string
 		Counts               map[string]int
 		Groups               map[string][]json.RawMessage
 		Sizes                []int
@@ -51,6 +55,9 @@ func TestUICatalog(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Screen != screen {
 			t.Fatalf("%s: screen=%q, err=%v", path, body.Screen, err)
 		}
+		if screen != "collection" && (string(body.Data.Heartbeat) != "null" || body.Data.Online == nil || *body.Data.Online) {
+			t.Fatalf("%s: ожидаются Heartbeat=null и Online=false", path)
+		}
 		for _, forbidden := range []string{"private.invalid", `"HTMLID"`, `"Articles"`, `"Candidates"`} {
 			if strings.Contains(w.Body.String(), forbidden) {
 				t.Fatalf("%s: лишнее поле или непроверенный адрес: %s", path, forbidden)
@@ -64,7 +71,7 @@ func TestUICatalog(t *testing.T) {
 	if d := get(s, "dashboard", "dashboard"); d.Recent == nil || d.Older == nil || d.Suggestion != nil || d.Missing == nil || *d.Missing != 0 {
 		t.Fatal("пустой обзор", d)
 	}
-	if d := get(s, "collection", "collection"); d.Items == nil || len(d.Items) != 0 {
+	if d := get(s, "collection", "collection"); d.Items == nil || len(d.Items) != 0 || !d.ExcludeUnavailable {
 		t.Fatal("пустая подборка", d)
 	}
 	const large = 9007199254740993
@@ -133,7 +140,7 @@ func TestUICatalog(t *testing.T) {
 		}
 	}
 	for _, server := range []http.Handler{s, preview} {
-		if d = get(server, "catalog?missing=1", "catalog"); d.Missing == nil || *d.Missing != 1 || len(d.Items) != 1 || d.Items[0].CanProcess {
+		if d = get(server, "catalog?missing=1", "catalog"); d.Missing == nil || *d.Missing != 1 || !slices.Contains(d.Flags, "missing") || len(d.Items) != 1 || d.Items[0].CanProcess {
 			t.Fatal("недоступны без копии", d)
 		}
 	}

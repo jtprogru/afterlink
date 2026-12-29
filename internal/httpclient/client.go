@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -25,7 +24,6 @@ var (
 )
 
 type Client struct {
-	Store     *store.Store
 	Policy    Policy
 	Transport http.RoundTripper
 	Now       func() time.Time
@@ -40,14 +38,13 @@ type Gate interface {
 }
 
 type Request struct {
-	Kind      string
-	URL       string
-	Address   source.Address
-	Groups    []string
-	Headers   http.Header
-	Attempt   int
-	Gate      Gate
-	Authorize func(context.Context, *sql.Tx, int64) error
+	Kind    string
+	URL     string
+	Address source.Address
+	Groups  []string
+	Headers http.Header
+	Attempt int
+	Gate    Gate
 }
 
 type Response struct {
@@ -100,7 +97,7 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 		groups = r.Groups
 		validate = ValidateFeedURL
 	case "blog":
-		if r.Gate == nil || len(r.Groups) != 1 {
+		if len(r.Groups) != 1 {
 			return nil, nil, ErrUnsafe
 		}
 		groups = r.Groups
@@ -142,23 +139,6 @@ func (r Request) prepare(ctx context.Context) (*http.Request, []string, error) {
 	return req, groups, nil
 }
 
-func (c *Client) reserve(ctx context.Context, r Request, groups []string) (int64, error) {
-	if r.Gate != nil {
-		return r.Gate.Reserve(ctx, groups, c.now, c.spacing())
-	}
-	var until int64
-	err := c.Store.Write(ctx, func(tx *sql.Tx) error {
-		now := c.now()
-		var err error
-		until, err = store.ReserveHTTPTx(ctx, tx, groups, now, now+c.spacing())
-		if err != nil || until > 0 {
-			return err
-		}
-		return r.Authorize(ctx, tx, now)
-	})
-	return until, err
-}
-
 // Get reserves before one GET. A positive Until with no status means no attempt was spent.
 func (c *Client) Get(ctx context.Context, r Request) (result Response, err error) {
 	start := time.Now()
@@ -169,9 +149,7 @@ func (c *Client) Get(ctx context.Context, r Request) (result Response, err error
 		out.Temporary = out.Temporary || result.Temporary
 		out.logOutbound(ctx, r.Kind, stage, err, time.Since(start))
 	}()
-	if r.Attempt < 1 || r.Attempt > c.Policy.MaxAttempts ||
-		r.Gate == nil && (r.Authorize == nil || c.Store == nil) ||
-		r.Gate != nil && r.Authorize != nil {
+	if r.Attempt < 1 || r.Attempt > c.Policy.MaxAttempts || r.Gate == nil {
 		return out, store.ErrInvalid
 	}
 	req, groups, err := r.prepare(ctx)
@@ -179,7 +157,7 @@ func (c *Client) Get(ctx context.Context, r Request) (result Response, err error
 		return out, err
 	}
 	stage = "reserve"
-	out.Until, err = c.reserve(ctx, r, groups)
+	out.Until, err = r.Gate.Reserve(ctx, groups, c.now, c.spacing())
 	if err != nil || out.Until > 0 {
 		return out, err
 	}
@@ -220,13 +198,7 @@ func (c *Client) Get(ctx context.Context, r Request) (result Response, err error
 		// The limit belongs to the site, even when the owner of the response has gone away.
 		save, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancelSave()
-		var saveErr error
-		if r.Gate != nil {
-			saveErr = r.Gate.Extend(save, groups, out.RetryAt)
-		} else {
-			saveErr = c.Store.Write(save, func(tx *sql.Tx) error { return store.ExtendHTTPTx(save, tx, groups, out.RetryAt) })
-		}
-		if saveErr != nil {
+		if saveErr := r.Gate.Extend(save, groups, out.RetryAt); saveErr != nil {
 			stage = "extend"
 			return Response{Sent: true}, saveErr
 		}

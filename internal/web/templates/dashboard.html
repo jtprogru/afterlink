@@ -3,7 +3,7 @@
   <div class="metrics" id="metrics">
     <a class="metric panel orange" id="metric-total" href="/catalog" aria-labelledby="label-total" aria-describedby="count-total">
       <span class="stat-icon">{{template "icon" "library-big"}}</span>
-      <div><span id="label-total">{{if .Postgres}}В каталоге{{else}}Всего{{end}}</span><strong id="count-total">{{index $c "total"}}</strong></div>
+      <div><span id="label-total">В каталоге</span><strong id="count-total">{{index $c "total"}}</strong></div>
       {{template "icon" "chevron-right"}}
     </a>
     <a class="metric panel green" id="metric-saved" href="/catalog?readable=1" aria-labelledby="label-saved" aria-describedby="count-saved">
@@ -22,12 +22,10 @@
       {{template "icon" "chevron-right"}}
     </a>
   </div>
-  {{if .Postgres}}
-    <p class="row dashboard-missing">
-      <a class="btn plain" href="/catalog?missing=1">Недоступны без копии: {{.Data.Missing}}</a>
-      <a class="btn plain" href="/catalog?unavailable=1">Все недоступные оригиналы: {{.Data.Unavailable}}</a>
-    </p>
-  {{end}}
+  <p class="row dashboard-missing">
+    <a class="btn plain" href="/catalog?missing=1">Недоступны без копии: {{.Data.Missing}}</a>
+    <a class="btn plain" href="/catalog?unavailable=1">Все недоступные оригиналы: {{.Data.Unavailable}}</a>
+  </p>
 {{end}}
 
 {{define "dashboardArticle"}}
@@ -63,7 +61,6 @@
       <h2>В каталоге пока нет статей.</h2>
       {{if .Direct}}<p>Добавьте ссылку или выберите её в «Найдено».</p>
       {{else if not .ReadOnly}}<p>Добавьте ссылку, нажмите «Обработать» в карточке, затем «Читать», чтобы открыть локальную копию.</p>{{end}}
-      {{if not (or .Postgres .Data.Online)}}<p class="hint">{{template "workerHint"}}</p>{{end}}
     {{end}}
     <div class="{{if .Data.Recent}}section{{else}}row{{end}}">
       {{if .Data.Recent}}<h2>Недавно добавленные</h2>{{end}}
@@ -86,7 +83,6 @@
   <section class="panel archive" id="archive">
     <div class="section">
       <h2>Состояние архива</h2>
-      {{if not .Postgres}}<a class="btn plain" href="/processing">{{template "icon" "activity"}} К обработке</a>{{end}}
     </div>
     <a class="row" href="/catalog?readable=1" aria-label="Локально: {{index $c "readable"}} из {{index $c "total"}} ({{.Data.Percent}}%)">
       <strong>{{.Data.Percent}}%</strong> Локально: {{index $c "readable"}} из {{index $c "total"}}
@@ -97,7 +93,6 @@
       <a href="/catalog?manual_html=1" aria-label="Из браузера: {{index $c "manual_html"}}">Из браузера <b>{{index $c "manual_html"}}</b></a>
       <a href="/catalog?status=html">Только HTML <b>{{index $c "html"}}</b></a>
       <a href="/catalog?status=check">Проверить <b>{{index $c "check"}}</b></a>
-      {{if not .Postgres}}<a href="/catalog?unavailable=1">Оригинал недоступен <b>{{.Data.Unavailable}}</b></a>{{end}}
       <a href="/catalog?status=errors">Ошибки <b>{{index $c "errors"}}</b></a>
     </div>
     <p class="hint">Если оригинал недоступен, локальную копию всё равно можно читать.</p>
@@ -147,8 +142,7 @@
         <a class="btn forward" href="/collection?first={{.ID}}">{{template "icon" "arrow-right"}} Подборка</a>
       </div>
     {{else}}
-      <p data-announce>{{if .Postgres}}Пока нет статей для подборки.{{else}}Пока нет готовых статей.{{end}}</p>
-      {{if not .Postgres}}<a class="btn forward" href="/processing">{{template "icon" "arrow-right"}} К обработке</a>{{end}}
+      <p data-announce>Пока нет статей для подборки.</p>
     {{end}}
   </section>
 {{end}}
@@ -190,11 +184,6 @@
 {{define "content"}}
   <header class="heading">
     <h1>{{.Title}}</h1>
-    {{if not .Postgres}}
-      <a class="signal" href="/processing">
-        <span id="worker" data-live data-announce class="badge {{if .Data.Online}}green online{{else}}amber{{end}}" title="Последний сигнал: {{with .Data.Heartbeat}}{{date .}}{{else}}нет данных{{end}}">{{if .Data.Online}}Обработчик активен{{else}}Нет сигнала обработчика{{end}}</span>
-      </a>
-    {{end}}
   </header>
   <div id="dashboard" data-live>
     {{template "dashboardMetrics" .}}

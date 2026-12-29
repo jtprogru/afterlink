@@ -20,9 +20,9 @@ import (
 )
 
 type installation struct {
-	t                             *testing.T
-	bin, cwd, dir, port, scenario string
-	client                        http.Client
+	t                        *testing.T
+	bin, cwd, port, scenario string
+	client                   http.Client
 }
 
 func newInstallation(t *testing.T) *installation {
@@ -37,7 +37,7 @@ func newInstallation(t *testing.T) *installation {
 	check(t, os.Mkdir(cwd, 0700))
 	jar, err := cookiejar.New(nil)
 	check(t, err)
-	s := &installation{t: t, bin: bin, cwd: cwd, dir: filepath.Join(root, "new library"), scenario: "empty"}
+	s := &installation{t: t, bin: bin, cwd: cwd, scenario: "empty"}
 	s.client = http.Client{
 		Jar: jar, Timeout: 5 * time.Second, Transport: &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

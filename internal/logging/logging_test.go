@@ -16,7 +16,7 @@ func TestFormats(t *testing.T) {
 		for level, skip := range map[string]int{"debug": 0, "": 1, "info": 1, "warn": 2, "error": 3} {
 			t.Setenv("AFTERLINK_LOG_LEVEL", level)
 			var out bytes.Buffer
-			l, asJSON, err := New(&out, "serve", "sqlite")
+			l, asJSON, err := New(&out, "serve", "postgres")
 			if err != nil || asJSON != (format == "json") {
 				t.Fatal(err)
 			}
@@ -29,7 +29,7 @@ func TestFormats(t *testing.T) {
 			}
 			for line := range strings.Lines(out.String()) {
 				if !asJSON {
-					if !strings.Contains(line, "Z level=") || !strings.Contains(line, "command=serve storage=sqlite") {
+					if !strings.Contains(line, "Z level=") || !strings.Contains(line, "command=serve storage=postgres") {
 						t.Fatal(line)
 					}
 					continue

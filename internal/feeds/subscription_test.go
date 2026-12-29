@@ -478,12 +478,23 @@ func TestPollSubscription304(t *testing.T) {
 	}
 }
 
-func TestSQLitePollRejectsPersonalURL(t *testing.T) {
-	s, f := subscription()
-	// Без FeedGate старая ветвь обязана отвергнуть личный адрес до допуска HTTP.
-	legacy := struct{ FeedStore }{s}
-	if !errors.Is(PollDue(t.Context(), legacy, f.client(), io.Discard), ErrPollFailed) || len(f.requests) != 0 || !s.blocked {
-		t.Fatal("личный адрес разрешён без проверки отпечатка")
+func TestPollRequiresFeedGate(t *testing.T) {
+	for _, setup := range []func() (*subscriptionStore, *fakeFeed){subscription, sectionFeed} {
+		s, f := setup()
+		// Обёртка передаёт только методы контракта FeedStore.
+		wrapped := struct{ FeedStore }{s}
+		s.gate = nil
+		if err := PollDue(t.Context(), wrapped, f.client(), io.Discard); !errors.Is(err, store.ErrInvalid) || !s.released || len(f.requests) != 0 {
+			t.Fatal("без допуска нужно освободить аренду до GET", s.lease.Direct, err)
+		}
+		s.checkCalls(t, "due claim release")
+		s.gate = s
+		f.status = 429
+		f.headers.Set("Retry-After", "60")
+		if err := PollDue(t.Context(), wrapped, f.client(), io.Discard); !errors.Is(err, ErrPollFailed) || s.extended != f.now+60_000 || s.retryAt != s.extended {
+			t.Fatal("потерян Retry-After", s.lease.Direct, err)
+		}
+		s.checkCalls(t, "due claim reserve GET extend fail")
 	}
 }
 

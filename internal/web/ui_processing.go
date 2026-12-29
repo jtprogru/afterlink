@@ -88,12 +88,12 @@ func scheduleDTO(p store.Schedule) uiSchedule {
 	return uiSchedule{ID: uiID(p.ID), Zone: p.Zone, Cap: uiID(p.Cap), Period: p.Period, NextAt: uiTime(p.NextAt)}
 }
 
-func (s *Server) batchSummary(b store.Batch) uiBatch {
+func batchSummary(b store.Batch) uiBatch {
 	out := uiBatch{
 		ID: uiID(b.ID), Kind: processingLabels[b.Kind], State: b.State, CreatedAt: uiTime(b.CreatedAt),
 		Result: processingView{}.Result(b), Tone: processingView{}.Tone(b),
 		Total: len(b.Jobs), Finished: b.Finished(), Succeeded: b.Succeeded, Failed: b.Failed, Cancelled: b.Cancelled,
-		CanControl: b.State == "paused" || b.State == "active" && (s.direct == nil || b.Kind != "single"),
+		CanControl: b.State == "paused" || b.State == "active" && b.Kind != "single",
 	}
 	if b.Kind == "single" && len(b.Jobs) > 0 {
 		a := batchArticle(b.Jobs[0].BatchArticle)
@@ -182,7 +182,7 @@ func (s *Server) uiProcessing(r *http.Request, name string, data any) (any, erro
 		History: []uiBatch{}, Jobs: []uiBatchJob{}, Runs: []uiTimerRun{}, Retries: []uiBatchArticle{}, Running: []uiBatchArticle{}, Limits: []uiProcessingLimit{}, Paging: page,
 	}
 	for _, b := range history[start:end] {
-		d.History = append(d.History, s.batchSummary(b))
+		d.History = append(d.History, batchSummary(b))
 	}
 	if batch >= 0 {
 		d.BatchID = uiID(history[batch].ID)
@@ -211,7 +211,7 @@ func (s *Server) uiProcessing(r *http.Request, name string, data any) (any, erro
 	for _, run := range p.Runs[start:end] {
 		item := uiTimerRun{ScheduledAt: uiTime(run.ScheduledAt), RunAt: uiTime(run.RunAt), Reason: p.Label(run.Reason)}
 		if run.Batch != nil {
-			b := s.batchSummary(*run.Batch)
+			b := batchSummary(*run.Batch)
 			item.Batch, item.FirstSeq, item.LastSeq = &b, uiID(run.FirstSeq), uiID(run.LastSeq)
 		}
 		d.Runs = append(d.Runs, item)
@@ -228,10 +228,7 @@ func (s *Server) uiProcessing(r *http.Request, name string, data any) (any, erro
 			d.Limits = append(d.Limits, uiProcessingLimit{Key: l.Key, Reason: l.Reason, Until: l.Until, Remaining: l.Remaining})
 		}
 	}
-	d.TimerCommand = "afterlink schedule-once --data-dir DIR"
-	if s.direct != nil {
-		d.TimerCommand = "afterlink schedule-once"
-	}
+	d.TimerCommand = "afterlink schedule-once"
 	if s.installed {
 		d.TimerCommand = "make docker-schedule-once"
 	}
@@ -240,12 +237,8 @@ func (s *Server) uiProcessing(r *http.Request, name string, data any) (any, erro
 		d.Worker = "Этот сервер запущен с обработчиком."
 	case s.installed:
 		d.Worker = "Для очереди нужен отдельный обработчик. Запуск: make docker-worker-up. Для одного задания: make docker-work-once."
-	case s.direct != nil:
-		d.Worker = "Этот сервер запущен без обработчика. Для очереди запустите worker. Для одного задания — work-once."
-	case p.Recent:
-		d.Worker = "Обработчик активен."
 	default:
-		d.Worker = "Нет свежего сигнала обработчика. Запустите worker или сервер с флагом --worker. Для одного задания — work-once."
+		d.Worker = "Этот сервер запущен без обработчика. Для очереди запустите worker. Для одного задания — work-once."
 	}
 	return d, nil
 }

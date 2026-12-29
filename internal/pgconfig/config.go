@@ -33,7 +33,7 @@ func Config(role string, writable bool) (*pgx.ConnConfig, *rustfs.Client, error)
 	default:
 		return nil, nil, ErrSettings
 	}
-	reader := role == "afterlink_auditor" || installation == "" && role == "afterlink_reader"
+	reader := installation == "" && role == "afterlink_reader"
 	if role != "afterlink" && (!reader || writable) || os.Getenv("PGUSER") != role || os.Getenv("PGDATABASE") != database ||
 		os.Getenv("PGSERVICE") != "" || os.Getenv("PGPASSWORD") == "" || os.Getenv("PGHOST") != "127.0.0.1" || os.Getenv("S3_BUCKET") != bucket {
 		return nil, nil, ErrSettings

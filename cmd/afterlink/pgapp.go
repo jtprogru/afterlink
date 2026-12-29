@@ -1,5 +1,3 @@
-//go:build pgapp
-
 package main
 
 import (
@@ -25,11 +23,10 @@ import (
 )
 
 const (
-	localLibrary = false
-	buildSuffix  = " (pgapp)"
-	usageHeader  = `afterlink <команда> — PostgreSQL и RustFS (для постоянной пары AFTERLINK_INSTALLATION=compose)`
-	workerHelp   = " [--poll-feeds]          очередь и индекс; с флагом — также опрос лент по сроку"
-	verifyHelp   = "сверить остановленный архив без записи и удаления"
+	buildSuffix = " (pgapp)"
+	usageHeader = `afterlink <команда> — PostgreSQL и RustFS (для постоянной пары AFTERLINK_INSTALLATION=compose)`
+	workerHelp  = " [--poll-feeds]          очередь и индекс; с флагом — также опрос лент по сроку"
+	verifyHelp  = "сверить остановленный архив без записи и удаления"
 )
 
 func appConfig(command string) (*pgx.ConnConfig, *rustfs.Client, error) {
@@ -99,7 +96,6 @@ func executeConfigured(ctx context.Context, o options, policy httpclient.Policy,
 type commandStore interface {
 	worker.WorkQueue
 	feeds.FeedStore
-	FeedGate(store.FeedLease) httpclient.Gate
 	Status(context.Context) (string, error)
 	WalkArchive(context.Context, func(store.Artifact, []byte) error) (postgres.ArchiveStats, error)
 	ExportArticles(context.Context, io.Writer) (int, error)

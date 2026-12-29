@@ -4,31 +4,9 @@ package postgres
 import (
 	"context"
 	"errors"
-	"os"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
-
-// CheckEmpty checks a dedicated local database. No DDL or application tables are read.
-func CheckEmpty(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if os.Getenv("PGSERVICE") != "" || os.Getenv("PGPASSWORD") == "" {
-		return errors.New("нужны клиентские настройки PostgreSQL стенда из client.env")
-	}
-	cfg, err := pgx.ParseConfig("sslmode=disable")
-	if err != nil || cfg.Host != "127.0.0.1" || cfg.Port != 15432 || cfg.Database != "afterlink_test" || cfg.User != "afterlink" || cfg.Password == "" || len(cfg.Fallbacks) != 0 {
-		return errors.New("проверьте параметры PostgreSQL стенда")
-	}
-	cfg.RuntimeParams = map[string]string{"default_transaction_read_only": "on", "search_path": "pg_catalog"}
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return errors.New("не удалось подключиться к PostgreSQL")
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	return checkEmpty(ctx, conn)
-}
 
 func checkEmpty(ctx context.Context, conn *pgx.Conn) error {
 	var ready, empty bool

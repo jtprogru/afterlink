@@ -29,14 +29,6 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	page := searchPage{Query: v, Version: search.MapVersion}
 	var err error
 	page.Results, err = s.reader.Find(ctx, v)
-	if s.store != nil {
-		subs, subErr := store.SearchSubscriptions(ctx, s.store.DB)
-		if subErr != nil {
-			s.fail(w, r, subErr)
-			return
-		}
-		page.Subscriptions = subs
-	}
 	status := http.StatusOK
 	o := observation(r)
 	if errors.Is(err, search.ErrMissing) {
@@ -51,14 +43,9 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	case isUI(r) && err != nil:
 		uiError(w, 503, "search_unavailable", "Индекс недоступен. Повторите поиск позже.")
 		return
-	case err != nil && s.store == nil:
+	case err != nil:
 		page.Problem = "не удалось прочитать индекс"
 		status = http.StatusServiceUnavailable
-	case err != nil:
-		page.Problem = err.Error()
-		if !errors.Is(err, search.ErrMissing) {
-			status = 503
-		}
 	default:
 		page.Partial = page.Skipped || page.Unreadable+page.Extraction+page.Report.Changed > 0
 		if page.Changed {
@@ -126,9 +113,7 @@ func (s *Server) searchFragment(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.problem(w, r, 409, search.ErrFile.Error())
 		}
-	case s.store == nil || isUI(r):
-		s.problem(w, r, 503, "Индекс недоступен.")
 	default:
-		s.problem(w, r, 503, "Индекс недоступен. Проверьте состояние командой afterlink search status.")
+		s.problem(w, r, 503, "Индекс недоступен.")
 	}
 }

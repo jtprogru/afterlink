@@ -100,7 +100,7 @@ func TestPrimaryFailure(t *testing.T) {
 
 func TestBuildFailure(t *testing.T) {
 	var out bytes.Buffer
-	l, _, err := logging.New(&out, "serve", "sqlite")
+	l, _, err := logging.New(&out, "serve", "postgres")
 	if err != nil {
 		t.Fatal(err)
 	}

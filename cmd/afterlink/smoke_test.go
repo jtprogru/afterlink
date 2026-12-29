@@ -1,4 +1,4 @@
-//go:build pgapp && smoke
+//go:build smoke
 
 package main
 

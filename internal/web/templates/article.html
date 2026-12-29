@@ -40,10 +40,8 @@
       {{if or .MissingCopy .Current.ID (eq .Status "check") (eq $job.State "failed")}}<button type="submit" id="reload" name="mode" value="refresh" class="btn outline">{{template "icon" "refresh-cw"}} Обновить с сайта</button>{{end}}
     </form>
   {{end}}
-  {{if $.Direct}}
-    {{if .Latest.ResumeUpload}}<p class="hint">Если передача прервалась, через пять минут отправьте тот же HTML ещё раз.</p>
-    {{else if .Busy}}<p class="hint">{{if $.WorkerEnabled}}Обновите страницу, чтобы проверить результат.{{else}}{{template "directWorkerHint" $}}{{end}}</p>{{end}}
-  {{else if not .WorkerRecent}}<p class="hint">Нет сигнала от обработчика. {{template "workerHint"}} {{with .Heartbeat}}Последний сигнал: {{date .}}.{{end}}</p>{{end}}
+  {{if .Latest.ResumeUpload}}<p class="hint">Если передача прервалась, через пять минут отправьте тот же HTML ещё раз.</p>
+  {{else if .Busy}}<p class="hint">{{if $.WorkerEnabled}}Обновите страницу, чтобы проверить результат.{{else}}{{template "workerHint" $}}{{end}}</p>{{end}}
 {{end}}
 {{end}}
 
@@ -80,7 +78,7 @@
   <details id="upload-html" data-modal>
     <summary class="btn outline" id="upload-title">{{template "icon" "upload"}} Загрузить HTML из браузера</summary>
     <div class="stack">
-      <p id="upload-help" class="hint">Сохраните доступную вам страницу как «Только HTML» (UTF-8, до 20 МиБ). Она сохранится локально целиком и может содержать личные данные. {{if $.Direct}}HTML и Markdown сохранятся сразу, без обращения к сайту. Изображения можно загрузить отдельно.{{else}}Обработчик может запросить изображения с сайта.{{end}}</p>
+      <p id="upload-help" class="hint">Сохраните доступную вам страницу как «Только HTML» (UTF-8, до 20 МиБ). Она сохранится локально целиком и может содержать личные данные. HTML и Markdown сохранятся сразу, без обращения к сайту. Изображения можно загрузить отдельно.</p>
       <form method="post" action="{{.Path}}/html" enctype="multipart/form-data" class="upload stack" aria-labelledby="upload-title">
         {{template "articleFields" .}}
         <label class="field" for="html-file">HTML этой статьи (обязательно)
@@ -108,14 +106,11 @@
       {{if not $.ReadOnly}}
       <dt>Способ добавления</dt><dd>{{if eq .Origin "manual"}}Вручную{{else}}Из найденных{{end}}</dd>
       {{end}}
-      {{if not $.Postgres}}{{with .Subscriptions}}<dt>Подписки</dt><dd>{{range .}}<div><a href="/catalog?subscription_id={{.ID}}">{{.Name}} · №{{.ID}}</a></div>{{end}}</dd>{{end}}
-      {{end}}
       <dt>Добавлена</dt><dd>{{date .CreatedAt}}</dd>
-      {{if not $.Postgres}}<dt>Запись обновлена</dt><dd>{{date .UpdatedAt}}</dd>{{end}}
       <dt>Оригинал</dt><dd>{{if not .CheckedAt}}Нет данных о проверке{{else if .UnavailableSince}}Недоступен{{else if .CheckError}}Не удалось проверить{{else}}Доступен при проверке{{end}}
         {{with .CheckedAt}}<br><small>{{date .}}</small>{{end}}</dd>
     </dl>
-    {{if $.Postgres}}{{template "feedOrigins" .Subscriptions}}{{end}}
+    {{template "feedOrigins" .Subscriptions}}
   </section>
 {{end}}
 {{end}}
@@ -174,7 +169,7 @@
 
 {{define "content"}}
 {{with .Data}}
-  {{$canUpload := and $.CanProcess (not .Changed) (or (not $.Direct) (not .Busy) .Latest.ResumeUpload)}}
+  {{$canUpload := and $.CanProcess (not .Changed) (or (not .Busy) .Latest.ResumeUpload)}}
   <div id="article" class="article">
     <a class="btn back" id="back" href="{{or $.Back "/catalog"}}">{{template "icon" "arrow-left"}} {{.BackLabel}}</a>
     <header id="article-head" class="article" data-live>

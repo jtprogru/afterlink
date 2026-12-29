@@ -1,8 +1,7 @@
 {{define "icon"}}<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="/static/assets/icons.svg#i-{{.}}"/></svg>{{end}}
 {{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
 {{define "return"}}{{if .Back}}<input type="hidden" name="return" value="{{.Back}}">{{end}}{{end}}
-{{define "workerHint"}}Очередь может обрабатывать отдельный процесс <code>worker</code> или сервер с флагом <code>--worker</code>. Для одного задания есть <code>work-once</code>.{{end}}
-{{define "directWorkerHint"}}{{if .Installed}}Для очереди нужен отдельный обработчик. Запуск: <code>make docker-worker-up</code>. Для одного задания: <code>make docker-work-once</code>.{{else}}Этот сервер запущен без обработчика. {{template "workerHint"}}{{end}}{{end}}
+{{define "workerHint"}}{{if .Installed}}Для очереди нужен отдельный обработчик. Запуск: <code>make docker-worker-up</code>. Для одного задания: <code>make docker-work-once</code>.{{else}}Этот сервер запущен без обработчика. Очередь может обрабатывать отдельный процесс <code>worker</code> или сервер с флагом <code>--worker</code>. Для одного задания есть <code>work-once</code>.{{end}}{{end}}
 
 {{define "feedLink"}}<a href="/catalog?subscription_id={{.ID}}">{{.Name}} · №{{.ID}}</a>{{end}}
 {{define "feedLinks"}}<ul>{{range .}}<li>{{template "feedLink" .}}</li>{{end}}</ul>{{end}}

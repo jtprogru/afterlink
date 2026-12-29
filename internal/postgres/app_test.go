@@ -226,7 +226,7 @@ func TestApp(t *testing.T) {
 		return string(data)
 	}
 	cli(0, "pgapp", "--version")
-	cli(2, "параметры", "status", "--data-dir", dir)
+	cli(2, "--data-dir больше не поддерживается", "status", "--data-dir", dir)
 	cli(1, "база данных", "status")
 	cli(0, "Создана", "init")
 	cli(1, "не выполнена", "init")

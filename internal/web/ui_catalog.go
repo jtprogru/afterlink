@@ -77,13 +77,6 @@ func (s *Server) uiCatalogItems(articles []*catalog.Article) []*uiCatalogItem {
 }
 
 func (s *Server) uiCatalog(r *http.Request, name string, data any) (any, error) {
-	// Отсутствие отдельного списка не означает, что в нём ноль статей.
-	missing := func(n int) *int {
-		if s.store != nil {
-			return nil
-		}
-		return &n
-	}
 	switch name {
 	case "dashboard":
 		d := data.(dashboardData)
@@ -98,13 +91,13 @@ func (s *Server) uiCatalog(r *http.Request, name string, data any) (any, error) 
 			canonical += "?" + query.Encode()
 		}
 		return map[string]any{
-			"Canonical": canonical, "Counts": d.Counts, "Percent": d.Percent, "Missing": missing(d.Missing), "Unavailable": d.Unavailable,
+			"Canonical": canonical, "Counts": d.Counts, "Percent": d.Percent, "Missing": d.Missing, "Unavailable": d.Unavailable,
 			"Groups": d.Groups, "Peak": d.Peak, "Recent": s.uiCatalogItems(d.Recent), "Older": s.uiCatalogItems(d.Older), "NextOld": string(d.NextOld),
-			"Suggestion": s.uiCatalogItem(d.Suggestion), "CanChange": d.CanChange, "Heartbeat": d.Heartbeat, "Online": d.Online,
+			"Suggestion": s.uiCatalogItem(d.Suggestion), "CanChange": d.CanChange, "Heartbeat": nil, "Online": false,
 		}, nil
 	case "collection":
 		p := data.(catalogPage)
-		return map[string]any{"Canonical": r.URL.RequestURI(), "Items": s.uiCatalogItems(p.Items), "ExcludeUnavailable": s.store == nil}, nil
+		return map[string]any{"Canonical": r.URL.RequestURI(), "Items": s.uiCatalogItems(p.Items), "ExcludeUnavailable": true}, nil
 	case "catalog":
 		p := data.(*catalogPage)
 		values := make(map[string]string, len(p.Values))
@@ -116,17 +109,14 @@ func (s *Server) uiCatalog(r *http.Request, name string, data any) (any, error) 
 				p.Fields[i].Options = []catalogOption{}
 			}
 		}
-		flags := p.Flags
-		if s.store == nil {
-			flags = slices.Concat(flags, []string{"missing"})
-		}
+		flags := slices.Concat(p.Flags, []string{"missing"})
 		return map[string]any{
 			"Canonical": r.URL.RequestURI(), "Items": s.uiCatalogItems(p.Items), "RequiresSeq": p.RequiresSeq,
 			"Paging":       uiPage{Page: p.Page, Size: p.Size, HasNext: p.Next != 0, Total: &p.Total},
-			"CatalogTotal": p.CatalogTotal, "Missing": missing(p.Missing), "Counts": p.Counts,
+			"CatalogTotal": p.CatalogTotal, "Missing": p.Missing, "Counts": p.Counts,
 			"Start": p.Start, "End": p.End, "Status": p.Status, "Sort": p.Sort, "Current": p.Current, "Included": p.Included,
 			"Fields": p.Fields, "Values": values, "Applied": append([]catalogOption{}, p.Applied...), "Labels": p.Labels,
-			"Sizes": p.Sizes, "Statuses": p.Statuses, "Flags": flags, "Heartbeat": p.Heartbeat, "Online": p.Online,
+			"Sizes": p.Sizes, "Statuses": p.Statuses, "Flags": flags, "Heartbeat": nil, "Online": false,
 		}, nil
 	}
 	return nil, store.ErrInvalid

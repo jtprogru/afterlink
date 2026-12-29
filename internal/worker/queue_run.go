@@ -1,3 +1,4 @@
+// Package worker runs the persistent article queue, one job at a time.
 package worker
 
 import (
@@ -34,3 +35,16 @@ func RunQueue(ctx context.Context, s WorkQueue, c *httpclient.Client) error {
 	}
 	return nil
 }
+
+func wait(ctx context.Context, delay time.Duration) error {
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func deadline(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano) }

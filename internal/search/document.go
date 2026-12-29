@@ -6,9 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/article"
-	"github.com/jtprogru/afterlink/internal/store"
 )
 
 type block struct {
@@ -22,17 +20,6 @@ var (
 	item    = regexp.MustCompile(`^(?:- |[0-9]{1,10}\. )`)
 	fence   = regexp.MustCompile("^(`{3,})[a-zA-Z0-9_+.#-]*$")
 )
-
-func markdown(ctx context.Context, s *store.Store, d store.SearchDocument) (string, error) {
-	if d.MD.Kind != "md" || d.MD.ArticleID != d.ID {
-		return "", ErrFile
-	}
-	data, err := archive.ReadVerified(ctx, s.Dir, d.MD)
-	if err != nil {
-		return "", ErrFile
-	}
-	return string(data), nil
-}
 
 // Only the first boundary, preceded by the generator's own fields, ends the header.
 func extract(ctx context.Context, md string) ([]block, error) {

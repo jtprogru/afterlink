@@ -10,8 +10,7 @@
   {{else}}
     <div class="empty">
       {{template "icon" "book-marked"}}
-      {{if .Postgres}}<p>В этой подборке нет статей. Для подборки нужны HTML и Markdown. Статьи с недоступным оригиналом в неё не попадают.</p>
-      {{else}}<p>Пока нет готовых статей.</p><a class="btn outline" href="/processing">К обработке {{template "icon" "arrow-right"}}</a>{{end}}
+      <p>В этой подборке нет статей. Для подборки нужны HTML и Markdown. Статьи с недоступным оригиналом в неё не попадают.</p>
     </div>
   {{end}}
 </section>

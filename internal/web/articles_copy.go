@@ -40,78 +40,65 @@ func (s *Server) articleCopy(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	obs := observation(r)
 	format := r.PathValue("fmt")
-	for {
-		v, err := s.reader.Snapshot(ctx, id, selected)
-		obs.SnapshotID = v.ID
-		if errors.Is(err, store.ErrConflict) {
-			if r.PathValue("name") != "" {
-				err = store.ErrNotFound
-			} else {
-				obs.Reason = "artifact_damaged"
-			}
+	v, err := s.reader.Snapshot(ctx, id, selected)
+	obs.SnapshotID = v.ID
+	if errors.Is(err, store.ErrConflict) {
+		if r.PathValue("name") != "" {
+			err = store.ErrNotFound
+		} else {
+			obs.Reason = "artifact_damaged"
 		}
-		if err != nil {
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if expected != 0 && expected != v.ID {
+		if _, err = s.reader.Snapshot(ctx, id, expected); err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		if expected != 0 && expected != v.ID {
-			if _, err = s.reader.Snapshot(ctx, id, expected); err != nil {
-				s.fail(w, r, err)
-				return
-			}
-			obs.Reason = "snapshot_changed"
-			s.problem(w, r, 409, "Редакция изменилась, повторите поиск.")
-			return
-		}
-		if name := r.PathValue("name"); name != "" {
-			obs.Format = "img"
-			s.articleAsset(w, r, v, name)
-			return
-		}
-		a := v.HTML
-		switch format {
-		case "", "html":
-			obs.Format = "html"
-		case "md":
-			obs.Format = "md"
-			if v.MD.ID == 0 {
-				s.fail(w, r, store.ErrNotFound)
-				return
-			}
-			a = v.MD
-		default:
+		obs.Reason = "snapshot_changed"
+		s.problem(w, r, 409, "Редакция изменилась, повторите поиск.")
+		return
+	}
+	if name := r.PathValue("name"); name != "" {
+		obs.Format = "img"
+		s.articleAsset(w, r, v, name)
+		return
+	}
+	a := v.HTML
+	switch format {
+	case "", "html":
+		obs.Format = "html"
+	case "md":
+		obs.Format = "md"
+		if v.MD.ID == 0 {
 			s.fail(w, r, store.ErrNotFound)
 			return
 		}
-		data, err := s.reader.ReadArtifact(ctx, a)
-		if err != nil {
-			if !damaged(err) {
-				s.fail(w, r, err)
-				return
-			}
-			if selected == 0 && s.store != nil && !isUI(r) && !apiOnly {
-				err = s.store.MarkCorrupt(ctx, id, v.ID)
-				if errors.Is(err, store.ErrConflict) {
-					continue
-				}
-				if err != nil {
-					s.fail(w, r, err)
-					return
-				}
-			}
-			obs.Reason = "artifact_damaged"
-			s.problem(w, r, 409, "Файл отсутствует или повреждён.")
-			return
-		}
-		if format == "" {
-			s.articleReader(w, r, v, data, expected)
-			return
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.%s"`, id, format))
-		writeArticleBytes(w, r, data)
+		a = v.MD
+	default:
+		s.fail(w, r, store.ErrNotFound)
 		return
 	}
+	data, err := s.reader.ReadArtifact(ctx, a)
+	if err != nil {
+		if !damaged(err) {
+			s.fail(w, r, err)
+			return
+		}
+		obs.Reason = "artifact_damaged"
+		s.problem(w, r, 409, "Файл отсутствует или повреждён.")
+		return
+	}
+	if format == "" {
+		s.articleReader(w, r, v, data, expected)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.%s"`, id, format))
+	writeArticleBytes(w, r, data)
 }
 
 func writeArticleBytes(w http.ResponseWriter, r *http.Request, data []byte) {

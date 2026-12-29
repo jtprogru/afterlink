@@ -118,7 +118,7 @@ func (s *Server) uiArticle(r *http.Request, name string, data any) (any, error) 
 		"Changed": p.Changed, "BadHTML": p.BadHTML, "BadMD": p.BadMD, "MissingCopy": p.MissingCopy,
 		"Latest": latest, "Busy": p.Busy, "SourceOnly": p.SourceOnly, "Error": p.Error,
 		"RetryID": uiID(p.RetryID), "RetryStage": p.RetryStageLabel, "RetryError": p.RetryError,
-		"Heartbeat": p.Heartbeat, "NoSignal": s.store != nil && !p.WorkerRecent, "UploadImmediate": s.actions != nil,
+		"Heartbeat": p.Heartbeat, "NoSignal": false, "UploadImmediate": s.actions != nil,
 		"CanProcess": canQueue && p.RetryID == 0 && p.Current.MD.ID == 0 && p.Status != "check",
 		"CanRefresh": canQueue && (p.MissingCopy || current != nil || p.Status == "check" || j.State == "failed"),
 		"CanRebuild": canQueue && current != nil && !p.BadHTML, "CanRetry": canQueue && p.RetryID != 0,

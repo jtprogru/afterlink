@@ -10,13 +10,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"unicode/utf8"
 
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
-	"golang.org/x/sys/unix"
 )
 
 func digest(data []byte) string {
@@ -48,84 +45,9 @@ func Describe(id source.ArticleID, kind, origin string, data []byte) (store.Arti
 	return a, nil
 }
 
-func Put(ctx context.Context, dir string, id source.ArticleID, kind, origin string, data []byte) (store.Artifact, error) {
-	if err := ctx.Err(); err != nil {
-		return store.Artifact{}, err
-	}
-	a, err := Describe(id, kind, origin, data)
-	if err != nil {
-		return store.Artifact{}, err
-	}
-	folder, err := store.OpenArtifactDir(dir, id, true)
-	if err != nil {
-		return store.Artifact{}, err
-	}
-	if err := errors.Join(publish(int(folder.Fd()), filepath.Base(a.Key), data), folder.Close()); err != nil {
-		return store.Artifact{}, err
-	}
-	if _, err := ReadVerified(ctx, dir, a); err != nil {
-		return store.Artifact{}, err
-	}
-	return a, nil
-}
-
-func publish(dir int, name string, data []byte) error {
-	tmp := ".tmp-" + rand.Text()
-	fd, err := unix.Openat(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if err != nil {
-		return err
-	}
-	f := os.NewFile(uintptr(fd), tmp)
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err == nil {
-		err = unix.Linkat(dir, tmp, dir, name, 0)
-	}
-	return errors.Join(err, unix.Unlinkat(dir, tmp, 0), unix.Fsync(dir))
-}
-
-func ReadVerified(ctx context.Context, dir string, a store.Artifact) (data []byte, err error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := a.Validate(); err != nil {
-		return nil, err
-	}
-	folder, err := store.OpenArtifactDir(dir, a.ArticleID, false)
-	if err != nil {
-		return nil, err
-	}
-	closeFile := func(f *os.File) {
-		if closeErr := f.Close(); err == nil && closeErr != nil {
-			data, err = nil, closeErr
-		}
-	}
-	defer closeFile(folder)
-	parent := int(folder.Fd())
-	name := filepath.Base(a.Key)
-	// Reject devices, FIFOs and hard links (including the SQLite file) before open.
-	var entry unix.Stat_t
-	if err := unix.Fstatat(parent, name, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return nil, err
-	}
-	if entry.Mode != unix.S_IFREG|0600 || entry.Nlink != 1 || int(entry.Uid) != os.Geteuid() {
-		return nil, store.ErrInvalid
-	}
-	fd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), name)
-	defer closeFile(f)
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, err
-	}
-	if st.Dev != entry.Dev || st.Ino != entry.Ino || st.Mode != entry.Mode || st.Nlink != 1 || st.Uid != entry.Uid || st.Size != a.Size {
-		return nil, store.ErrInvalid
-	}
-	return readContent(ctx, f, a)
+// Damaged distinguishes missing or invalid content from an operational I/O failure.
+func Damaged(err error) bool {
+	return errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound)
 }
 
 // BlobReader opens one object without giving the reader permission to change it.

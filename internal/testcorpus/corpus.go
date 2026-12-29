@@ -1,4 +1,4 @@
-// Package testcorpus задаёт общие контрольные запросы и тексты для FTS5 и PostgreSQL.
+// Package testcorpus задаёт общие контрольные запросы и тексты для проверки поиска PostgreSQL.
 package testcorpus
 
 import (
@@ -15,10 +15,10 @@ var Cases = []struct{ Query, Section, Text string }{
 	{"HTTP 429", "Повторы", "Ответ HTTP со статусом 429"},
 	{"C++", "Languages", "Modern C++"},
 	{"откат версии", "Релизы", "Откат новой версии"},
-	{"WAL checkpoint", "SQLite", "WAL mode: automatic checkpoint"},
+	{"WAL checkpoint", "Журнал", "WAL mode: automatic checkpoint"},
 	{`"read only"`, "Permissions", "Read only storage"},
 	{"SIGTERM", "Shutdown", "Handle SIGTERM safely"},
-	{"индекс FTS5", "Поиск", "Индекс на базе FTS5"},
+	{"индекс GIN", "Поиск", "Индекс на базе GIN"},
 	{"p95", "Latency", "Report p95 in milliseconds"},
 	{`"часовой пояс"`, "Таймер", "Настроить часовой пояс"},
 	{"резервная копия", "Архив", "Резервная локальная копия"},

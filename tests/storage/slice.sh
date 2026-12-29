@@ -3,8 +3,8 @@
 set +x
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if (( $# > 1 )) || [[ $# == 1 && ! $1 =~ ^--(failures|restore|preview|web|feeds|feeds-web|feed-poll|feed-load|app|app-web|processing|index|search|migrate|compare|backup|compose|recover|upgrade)$ ]]; then
-  echo "Использование: $0 [--failures | --restore | --preview | --web | --feeds | --feeds-web | --feed-poll | --feed-load | --app | --app-web | --processing | --index | --search | --migrate | --compare | --backup | --compose | --recover | --upgrade]" >&2
+if (( $# > 1 )) || [[ $# == 1 && ! $1 =~ ^--(failures|restore|preview|web|feeds|feeds-web|feed-poll|feed-load|app|app-web|processing|index|search|backup|compose|recover|upgrade)$ ]]; then
+  echo "Использование: $0 [--failures | --restore | --preview | --web | --feeds | --feeds-web | --feed-poll | --feed-load | --app | --app-web | --processing | --index | --search | --backup | --compose | --recover | --upgrade]" >&2
   exit 2
 fi
 unset "${!PG@}" "${!AWS_@}" AFTERLINK_INSTALLATION AFTERLINK_UI AFTERLINK_DELETE_ID AFTERLINK_DELETE_SECRET
@@ -108,7 +108,7 @@ require_pass() {
     END { if (!passed || skipped) { fflush(); print "Нет подтверждения прохождения " name > "/dev/stderr"; exit 1 } }'
 }
 
-test_tags=slice,pgapp
+test_tags=slice
 test_package=./internal/postgres
 run_checked() {
   local name=$1
@@ -160,8 +160,7 @@ SQL
 }
 
 use_object_client() {
-  local put_status=403 list_status=403
-  if [[ ${1-} == --compare ]]; then list_status=200; fi
+  local put_status=403
   if [[ ${1-} == --app-web ]]; then put_status=412; fi
   AWS_ACCESS_KEY_ID=$(openssl rand -hex 10)
   AWS_SECRET_ACCESS_KEY=$(openssl rand -hex 20)
@@ -171,11 +170,8 @@ export HOME
 rc alias set local http://127.0.0.1:9000 "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY"
 actions='"s3:GetObject"'
 if [ "$1" = --app-web ]; then actions='"s3:GetObject","s3:PutObject"'; fi
-list=''
-if [ "$1" = --compare ]; then list='{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":["arn:aws:s3:::afterlink-slice"]},'; fi
 cat >"$HOME/policy.json" <<JSON
 {"Version":"2012-10-17","Statement":[
-  $list
   {"Effect":"Allow","Action":[$actions],"Resource":["arn:aws:s3:::afterlink-slice/*"]}
 ]}
 JSON
@@ -191,50 +187,10 @@ SH
   # Даже при ошибке в политике условный PUT не заменит существующий маркер.
   local marker="$AWS_ENDPOINT_URL_S3/$S3_BUCKET/afterlink-library"
   if [[ $(s3_status "$marker") != 200 || $(s3_status -H 'If-None-Match: *' -X PUT -d '' "$marker") != "$put_status" ||
-    $(s3_status "$AWS_ENDPOINT_URL_S3/$S3_BUCKET?list-type=2&max-keys=1") != "$list_status" ]]; then
+    $(s3_status "$AWS_ENDPOINT_URL_S3/$S3_BUCKET?list-type=2&max-keys=1") != 403 ]]; then
     echo 'Права на чтение, запись или просмотр списка ключей RustFS не соответствуют сценарию' >&2
     exit 1
   fi
-}
-
-compare_copy() {
-  PGUSER=afterlink_auditor
-  PGPASSWORD=$(openssl rand -hex 24)
-  local sql=(docker exec -i "$pg" psql -Xq -U postgres -d afterlink_slice -v ON_ERROR_STOP=1)
-  if ! "${sql[@]}" 2>/dev/null <<SQL
-CREATE ROLE afterlink_auditor LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '$PGPASSWORD';
-REVOKE ALL ON DATABASE postgres, template0, template1 FROM PUBLIC;
-REVOKE CREATE, TEMP ON DATABASE afterlink_slice FROM PUBLIC;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO afterlink_auditor;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO afterlink_auditor;
-SQL
-  then
-    echo 'Не удалось ограничить права сверки' >&2
-    exit 1
-  fi
-  use_object_client --compare
-  unset AFTERLINK_TARGET_BYTES
-  local compare=(/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-write*)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))'
-    "$AFTERLINK_MIGRATOR" --from-dir "$AFTERLINK_COMPARE_DIR")
-  local queries=(--compare='"Текущий контур"' --compare=Прежний --compare=Проверка --compare=Многотомник)
-  reject_compare() {
-    local reason=$1 code=0
-    shift
-    "${compare[@]}" "$@" >"$work/rejected" 2>&1 || code=$?
-    if [[ $code != 1 ]] || ! grep -Fq "сверка не пройдена: $reason" "$work/rejected" || grep -Eq 'https?://|password|\.example|контур|Подмена' "$work/rejected"; then
-      echo "Нет безопасного отказа: $reason" >&2
-      exit 1
-    fi
-  }
-  "${compare[@]}" "${queries[@]}" | tee "$work/compared"
-  grep -q 'queries=4 hits=53 fragments=52' "$work/compared"
-  reject_compare 'нужен хотя бы один запрос с цитатой' --compare=Проверка
-  # Каждое изменение — только в одноразовой БД и только между проверками.
-  "${sql[@]}" -c "UPDATE public.snapshots SET metadata=jsonb_set(metadata,'{Title}','\"Подмена\"') WHERE id=2"
-  reject_compare 'не совпадает карточка или история' "${queries[@]}"
-  "${sql[@]}" -c "UPDATE public.snapshots SET metadata=jsonb_set(metadata,'{Title}','\"Проверка переноса\"') WHERE id=2; DELETE FROM public.search_parts"
-  reject_compare 'не подтверждены индексы, выдача или цитаты запроса №1' "${queries[@]}"
 }
 
 s3_status() {
@@ -274,11 +230,11 @@ run_preview() {
     server=(/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-write*)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))' "$work/pgapp" serve --port 0)
   elif [[ $1 == --feeds || $1 == --feeds-web ]]; then
     scenario=direct
-    go build -tags=slice,pgapp -o "$work/direct" ./tests/storage/direct
+    go build -tags=slice -o "$work/direct" ./tests/storage/direct
     server=("$work/direct" serve)
   else
     use_reader
-    go build -tags=pgapp -o "$work/preview" ./tests/storage/preview
+    go build -o "$work/preview" ./tests/storage/preview
     server=("$work/preview")
   fi
   (cd "$work" && exec "${server[@]}") >"$work/url" 2>&1 &
@@ -336,7 +292,7 @@ if [[ $# == 1 ]]; then
   work=$(mktemp -d)
   work=$(cd "$work" && pwd -P)
   if [[ $1 == --app || $1 == --app-web || $1 == --restore || $1 == --feed-poll || $1 == --failures ]]; then
-    CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -o "$work/pgapp" ./cmd/afterlink
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$work/pgapp" ./cmd/afterlink
   fi
 fi
 if [[ $# == 1 && $1 != --failures ]]; then
@@ -346,7 +302,7 @@ if [[ $# == 1 && $1 != --failures ]]; then
   fi
   check_restored() {
     local report
-    CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -o "$work/pgapp" ./cmd/afterlink
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$work/pgapp" ./cmd/afterlink
     "$work/pgapp" verify
     "$work/pgapp" status
     report=$("$work/pgapp" search status)
@@ -362,42 +318,8 @@ if [[ $# == 1 && $1 != --failures ]]; then
     check_restored
     exit 0
   fi
-  if [[ $1 == --migrate || $1 == --compare ]]; then
-    test_tags=slice
-    test_package=./internal/migrate
-    if [[ $1 == --migrate ]]; then
-      test_package=./cmd/afterlink-migrate run_checked TestRejectUnknownFormatBeforeTarget -race
-      for scenario in TestCheckSourceFormat TestPrepareRejectsUnrepresentableSource TestCheckSourceRegisteredObjects \
-        TestReadFeeds TestFeedUnsupported TestReadLegacyDiscovery TestReadGenericDiscoveries TestReadGenericDiscoveryWrongArticleURL TestFeedConflicts \
-        TestJobHistory TestJobManual TestReadGenericJobRedirect TestJobScheduleAndRetry; do
-        run_checked "$scenario" -race
-      done
-    fi
-    export AFTERLINK_MIGRATOR="$work/afterlink-migrate" AFTERLINK_RETRY_COPY="$work/retry-copy"
-    go build -mod=readonly -trimpath -buildvcs=false -o "$AFTERLINK_MIGRATOR" ./cmd/afterlink-migrate
-    scenarios=(TestMigrationInterrupted TestMigrationDatabaseFailure TestMigrationQueue TestMigrationManualCheckpoint TestMigrationRehearsal TestMigrationSwap TestMigrationMismatch)
-    if [[ $1 == --compare ]]; then
-      scenarios=(TestCompareFixture)
-      export AFTERLINK_COMPARE_DIR="$work/copy"
-    fi
-    for scenario in "${scenarios[@]}"; do
-      if [[ $scenario != "${scenarios[0]}" ]]; then
-        remove_services
-        start_services
-      fi
-      # Оба тома могут использовать один диск виртуальной машины Docker.
-      AFTERLINK_TARGET_BYTES=$( { docker exec "$pg" df -Pk /var/lib/postgresql; docker exec "$s3" df -Pk /data; } |
-        awk 'NR==2 {min=$4} NR==4 && $4<min {min=$4} END {if (NR!=4 || min<=0) exit 1; printf "%.0f", min*1024}')
-      export AFTERLINK_TARGET_BYTES
-      run_checked "$scenario" -race -timeout=5m
-    done
-    if [[ $1 == --compare ]]; then
-      compare_copy
-    fi
-    exit 0
-  fi
   if [[ $1 == --backup || $1 == --feed-poll ]]; then
-    CGO_ENABLED=0 go build -mod=readonly -tags=pgapp -trimpath -buildvcs=false -ldflags "-X main.version=${AFTERLINK_BUILD:-slice}" -o "$work/backup" ./cmd/afterlink-backup
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X main.version=${AFTERLINK_BUILD:-slice}" -o "$work/backup" ./cmd/afterlink-backup
     if [[ $1 == --backup ]]; then
       test_package=./internal/backup run_checked TestUpgradeSchema -race
       run_checked TestBackupFixture -race
@@ -466,7 +388,7 @@ if [[ $# == 1 && $1 != --failures ]]; then
     fi
   fi
   if [[ $1 == --search ]]; then
-    test_tags=slice,pgapp,pgcorpus
+    test_tags=slice,pgcorpus
     search_resources idle
     run_checked TestSearchLoad -timeout=10m
     search_resources load
@@ -516,7 +438,7 @@ if [[ $# == 1 && $1 != --failures ]]; then
     start_services
     run_checked TestPollSetup -race
     use_object_client
-    go build -tags=slice,pgapp -o "$work/direct" ./tests/storage/direct
+    go build -tags=slice -o "$work/direct" ./tests/storage/direct
     code=0
     report=$("$work/direct" feeds poll 2>&1) || code=$?
     [[ $code == 1 && $report == *'HTTP 404'* && $report == *'Записей: 0'* && $report == *'Лент: 2; ошибок: 1'* &&

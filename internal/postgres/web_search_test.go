@@ -205,7 +205,7 @@ func testWebSearchSites(t *testing.T, ctx context.Context, l *Library) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err := catalog.New(snapshot.Articles, q, true).Select(q); err != nil || p.Total != 1 || p.Items[0].Original() != addresses[100].URL {
+	if p, err := catalog.New(snapshot.Articles, q).Select(q); err != nil || p.Total != 1 || p.Items[0].Original() != addresses[100].URL {
 		t.Fatal("последний сайт в каталоге", p, err)
 	}
 	v.Set("q", "Вебпоиск")

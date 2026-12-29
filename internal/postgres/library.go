@@ -114,19 +114,6 @@ func CheckUnused(ctx context.Context, conn *pgx.Conn, objects Objects) error {
 
 // Init is explicit and requires an unused target. A failed initialization is never resumed automatically.
 func Init(ctx context.Context, conn *pgx.Conn, objects Objects) error {
-	return initialize(ctx, conn, objects, nil, nil)
-}
-
-// Import закрывает установку для Open до сверки файлов и пересборки поиска.
-// Сбой оставляет занятую цель: повтор возможен только на новой паре.
-func Import(ctx context.Context, conn *pgx.Conn, objects Objects, load func(pgx.Tx) error, verify func(*Library) error) error {
-	if load == nil || verify == nil {
-		return store.ErrInvalid
-	}
-	return initialize(ctx, conn, objects, load, verify)
-}
-
-func initialize(ctx context.Context, conn *pgx.Conn, objects Objects, load func(pgx.Tx) error, verify func(*Library) error) error {
 	if err := CheckUnused(ctx, conn, objects); err != nil {
 		return err
 	}
@@ -141,19 +128,13 @@ func initialize(ctx context.Context, conn *pgx.Conn, objects Objects, load func(
 	if err := l.checkMarker(ctx); err != nil {
 		return err
 	}
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, schema); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO public.library_meta(instance_id,schema_version,ready) VALUES ($1,$2,$3)`, id, SchemaVersion, load == nil); err != nil || load == nil {
-			return err
-		}
-		return load(tx)
-	})
-	if err != nil || verify == nil {
+		_, err := tx.Exec(ctx, `INSERT INTO public.library_meta(instance_id,schema_version,ready) VALUES ($1,$2,true)`, id, SchemaVersion)
 		return err
-	}
-	return l.complete(ctx, verify)
+	})
 }
 
 func (l *Library) complete(ctx context.Context, verify func(*Library) error) error {

@@ -33,7 +33,7 @@ const usage = usageHeader + `
   --help, --version              без открытия библиотеки`
 
 type options struct {
-	command, dir      string
+	command           string
 	output, format    string
 	port, resumed     int
 	worker, pollFeeds bool
@@ -53,6 +53,11 @@ func parse(args []string) (options, error) {
 	unknown := errors.New("неизвестная команда; см. afterlink --help")
 	if len(args) == 0 {
 		return o, unknown
+	}
+	for _, arg := range args {
+		if arg == "--data-dir" || strings.HasPrefix(arg, "--data-dir=") {
+			return o, errors.New("--data-dir больше не поддерживается: настройте PostgreSQL и RustFS")
+		}
 	}
 	o.command, args = args[0], args[1:]
 	if (o.command == "search" || o.command == "feeds" || o.command == "export") && len(args) > 0 {
@@ -74,15 +79,10 @@ func parse(args []string) (options, error) {
 			fs.StringVar(&o.format, "format", "", "")
 		}
 	case "worker":
-		if !localLibrary {
-			fs.BoolVar(&o.pollFeeds, "poll-feeds", false, "")
-		}
+		fs.BoolVar(&o.pollFeeds, "poll-feeds", false, "")
 	case "init", "status", "verify", "work-once", "feeds poll", "search status", "search update", "search rebuild":
 	default:
 		return o, unknown
-	}
-	if localLibrary {
-		fs.StringVar(&o.dir, "data-dir", "", "")
 	}
 	seen := map[string]bool{}
 	for _, arg := range args {
@@ -97,9 +97,6 @@ func parse(args []string) (options, error) {
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return o, errors.New("неверные параметры; см. afterlink --help")
 	}
-	if localLibrary && !absolutePath(o.dir) {
-		return o, errors.New("укажите --data-dir: абсолютный физический путь к каталогу, не корень диска")
-	}
 	if strings.HasPrefix(o.command, "export ") && !absolutePath(o.output) {
 		return o, errors.New("укажите --output: абсолютный физический путь к новому файлу")
 	}
@@ -108,7 +105,7 @@ func parse(args []string) (options, error) {
 	}
 	if o.command == "serve" {
 		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || localLibrary && n == 0 {
+		if err != nil {
 			return o, errors.New("неверный локальный порт")
 		}
 		o.port = int(n)
@@ -166,11 +163,7 @@ func runWith(ctx context.Context, args []string, out, diag io.Writer, execute ex
 	}
 	service := o.command == "serve" || o.command == "worker"
 	if service {
-		storage := "postgres"
-		if localLibrary {
-			storage = "sqlite"
-		}
-		logger, asJSON, err := logging.New(out, o.command, storage)
+		logger, asJSON, err := logging.New(out, o.command, "postgres")
 		if err != nil {
 			_, _ = fmt.Fprintln(diag, err)
 			return 2

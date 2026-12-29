@@ -1,5 +1,3 @@
-//go:build pgapp
-
 package main
 
 import (

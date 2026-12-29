@@ -52,6 +52,29 @@ func TestPublishExportWithoutLocalLibrary(t *testing.T) {
 	}
 }
 
+func TestPublishExportRejectsUnsafePath(t *testing.T) {
+	parent := physicalTemp(t)
+	t.Chdir(parent)
+	dir := filepath.Join(parent, "backup")
+	rootOK(t, os.Mkdir(dir, 0700))
+	rootOK(t, os.Symlink(parent, filepath.Join(parent, "link")))
+	reject := func(path string) {
+		t.Helper()
+		err := PublishExport(t.Context(), path, func(io.Writer) error {
+			t.Errorf("начата запись по небезопасному пути %q", path)
+			return ErrInvalid
+		})
+		if err == nil {
+			t.Fatalf("принят небезопасный путь %q", path)
+		}
+	}
+	reject("backup/result")
+	reject(dir + "/../backup/result")
+	reject(filepath.Join(parent, "link", "backup", "result"))
+	rootOK(t, os.Chmod(dir, 0755))
+	reject(filepath.Join(dir, "result"))
+}
+
 func TestPublishExportInterrupted(t *testing.T) {
 	backup := filepath.Join(physicalTemp(t), "backup")
 	rootOK(t, os.Mkdir(backup, 0700))

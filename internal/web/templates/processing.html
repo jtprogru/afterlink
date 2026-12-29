@@ -81,7 +81,7 @@
         {{end}}
       {{end}}
     </div>
-    <p class="hint">Внешний таймер должен вызывать <code>{{if .Installed}}make docker-schedule-once{{else}}afterlink schedule-once{{if not .Direct}} --data-dir DIR{{end}}{{end}}</code>. Команда только ставит задания в очередь.</p>
+    <p class="hint">Внешний таймер должен вызывать <code>{{if .Installed}}make docker-schedule-once{{else}}afterlink schedule-once{{end}}</code>. Команда только ставит задания в очередь.</p>
   </div>
 </details>
 {{end}}
@@ -110,11 +110,7 @@
       {{else if or (index $counts "queued") (index $counts "running") (index $counts "retry_wait")}}
         <div>Ограничений HTTP нет.</div>
       {{end}}
-      {{if $.Direct}}
-        <div id="worker">{{if $.WorkerEnabled}}Этот сервер запущен с обработчиком.{{else}}{{template "directWorkerHint" $}}{{end}}</div>
-      {{else}}
-        <div {{if not .Recent}}class="stale"{{end}}><strong id="worker">{{if .Recent}}Обработчик активен{{else}}Нет свежего сигнала обработчика{{end}}</strong>. Последний сигнал: {{with .Heartbeat}}{{date .}}{{else}}нет данных{{end}}.{{if not .Recent}} {{template "workerHint"}}{{end}}</div>
-      {{end}}
+      <div id="worker">{{if $.WorkerEnabled}}Этот сервер запущен с обработчиком.{{else}}{{template "workerHint" $}}{{end}}</div>
     </div>
   </section>
 {{end}}
@@ -193,7 +189,7 @@
               </ul>
             </details>
             <span class="badge {{$tone}} {{template "processingTone" $tone}}">{{$.Data.Result .}}</span>
-            {{if or (eq .State "paused") (and (eq .State "active") (or (not $.Direct) (not $single)))}}
+            {{if or (eq .State "paused") (and (eq .State "active") (not $single))}}
               <form class="actions" method="post" action="/processing/batches/{{.ID}}/{{if eq .State "active"}}pause{{else}}resume{{end}}" aria-labelledby="batch-title-{{.ID}}">
                 {{template "csrf" $}}
                 {{$action := "Продолжить"}}{{if eq .State "active"}}{{$action = "Пауза"}}{{end}}

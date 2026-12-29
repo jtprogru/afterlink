@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -26,8 +25,6 @@ type page struct {
 	Name                                                   string
 	Data                                                   any
 }
-
-func (p page) Postgres() bool { return p.ReadOnly || p.Direct }
 
 func withReturn(target, back string) string {
 	if back == "" {
@@ -143,7 +140,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrInvalid):
 		s.problem(w, r, 422, "Проверьте параметры запроса.")
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, store.ErrNotFound):
 		s.problem(w, r, 404, "Страница не найдена.")
 	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrLease):
 		s.problem(w, r, 409, "Состояние изменилось. Обновите страницу.")
@@ -161,10 +158,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		s.problem(w, r, 503, "Хранилище файлов недоступно.")
 	case s.installed:
 		s.problem(w, r, 503, "Не удалось выполнить запрос к библиотеке.")
-	case s.store == nil:
-		s.problem(w, r, 503, "Не удалось прочитать тестовую библиотеку.")
 	default:
-		s.problem(w, r, 500, "Не удалось выполнить запрос.")
+		s.problem(w, r, 503, "Не удалось прочитать тестовую библиотеку.")
 	}
 }
 

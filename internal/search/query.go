@@ -1,10 +1,7 @@
 package search
 
 import (
-	"context"
 	"crypto/sha256"
-	"database/sql"
-	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -48,12 +45,9 @@ type Results struct {
 type condition struct{ prose, code *regexp.Regexp }
 
 type Query struct {
-	match, site, author, from, to string
-	subscription                  int64
-	conditions                    []condition
+	site, author string
+	conditions   []condition
 }
-
-func literal(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 func word(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) }
 
@@ -66,7 +60,7 @@ func ValidateQuery(v url.Values) error {
 }
 
 func ParseQuery(v url.Values, r *Results) (Query, error) {
-	q := Query{site: v.Get("site"), author: FoldAuthor(v.Get("author")), from: v.Get("published_from"), to: v.Get("published_to")}
+	q := Query{site: v.Get("site"), author: FoldAuthor(v.Get("author"))}
 	r.Page = 1
 	r.Size = 25
 	for key, vals := range v {
@@ -105,7 +99,6 @@ func ParseQuery(v url.Values, r *Results) (Query, error) {
 				if err != nil || n == 0 {
 					return q, store.ErrInvalid
 				}
-				q.subscription = int64(n)
 			}
 		case "published_from", "published_to":
 			if s != "" {
@@ -119,24 +112,22 @@ func ParseQuery(v url.Values, r *Results) (Query, error) {
 		}
 	}
 	text := v.Get("q")
-	if q.to != "" && q.from > q.to || utf8.RuneCountInString(text) > 512 {
+	if to := v.Get("published_to"); to != "" && v.Get("published_from") > to || utf8.RuneCountInString(text) > 512 {
 		return q, store.ErrInvalid
 	}
 	parts := strings.Split(strings.TrimSpace(text), `"`)
 	if len(parts)%2 == 0 {
 		return q, store.ErrInvalid
 	}
-	var literals []string
 	for i, part := range parts {
 		words := strings.Fields(part)
 		if i%2 == 1 {
 			words = []string{strings.TrimSpace(part)}
 		}
 		for _, term := range words {
-			if len(literals) == 16 || strings.IndexFunc(term, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
+			if len(q.conditions) == 16 || strings.IndexFunc(term, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
 				return q, store.ErrInvalid
 			}
-			literals = append(literals, literal(term))
 			pattern := strings.Join(strings.Fields(regexp.QuoteMeta(term)), `[\s\p{Z}]+`)
 			re, err := regexp.Compile(`(?i)` + pattern)
 			if err != nil {
@@ -152,8 +143,7 @@ func ParseQuery(v url.Values, r *Results) (Query, error) {
 			q.conditions = append(q.conditions, condition{re, code})
 		}
 	}
-	q.match = strings.Join(literals, " AND ")
-	r.Empty = q.match == ""
+	r.Empty = len(q.conditions) == 0
 	return q, nil
 }
 
@@ -189,163 +179,8 @@ func (q Query) IncludeSite(r *Results, exists func(string) (bool, error)) error 
 	return nil
 }
 
-func (q Query) sites(ctx context.Context, db *sql.DB, r *Results) error {
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT adapter FROM articles ORDER BY adapter LIMIT 100`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var site string
-		if err := rows.Scan(&site); err != nil {
-			return err
-		}
-		r.Sites = append(r.Sites, site)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return q.IncludeSite(r, func(site string) (bool, error) {
-		var found bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM articles WHERE adapter=?)`, site).Scan(&found)
-		return found, err
-	})
-}
-
-func Find(ctx context.Context, s *store.Store, v url.Values) (Results, error) {
-	var r Results
-	q, err := ParseQuery(v, &r)
-	if err != nil {
-		return r, err
-	}
-	budget, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	if err := q.sites(budget, s.DB, &r); err != nil {
-		return r, safeError(err)
-	}
-	err = readIndex(budget, s, func(tx *sql.Tx) error {
-		var err error
-		r.Coverage, err = coverage(budget, tx)
-		if err != nil {
-			return err
-		}
-		r.BindGeneration(v)
-		if r.Empty || r.Changed || r.Documents == 0 {
-			return nil
-		}
-		return q.collect(budget, s, tx, &r)
-	})
-	if ctx.Err() == nil && errors.Is(budget.Err(), context.DeadlineExceeded) {
-		if r.Completed == 0 {
-			return r, ErrBusy
-		}
-		r.Incomplete = true
-		return r, nil
-	}
-	return r, safeError(err)
-}
-
-const candidatesSQL = `SELECT ` + fields + ` FROM documents_fts JOIN documents d ON d.seq=documents_fts.rowid
- WHERE documents_fts MATCH ? AND (?='' OR d.site=?)
- AND (?='' OR substr(d.published_at,1,10)>=?) AND (?='' OR (d.published_at!='' AND substr(d.published_at,1,10)<=?))
- ORDER BY bm25(documents_fts,8.0,3.0,1.0),d.seq`
-
 func (q Query) MatchesAuthor(author string) bool {
 	return q.author == "" || FoldAuthor(author) == q.author
-}
-
-func (q Query) collect(ctx context.Context, s *store.Store, tx *sql.Tx, r *Results) error {
-	rows, err := tx.QueryContext(ctx, candidatesSQL, q.match, q.site, q.site, q.from, q.from, q.to, q.to)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	skip := (r.Page - 1) * r.Size
-	files := 0
-	for {
-		var docs []store.SearchDocument
-		var ids []source.ArticleID
-		limit := min(64, skip+r.Size+1-len(r.Hits))
-		for len(docs) < limit && rows.Next() {
-			d, err := scanDocument(rows)
-			if err != nil {
-				return err
-			}
-			if !q.MatchesAuthor(d.Author) {
-				continue
-			}
-			docs = append(docs, d)
-			ids = append(ids, d.ID)
-		}
-		if err = rows.Err(); err != nil || len(docs) == 0 {
-			return err
-		}
-		before, err := store.SearchRecords(ctx, s.DB, ids, q.subscription)
-		if err != nil {
-			return err
-		}
-		var verified []Hit
-		for _, d := range docs {
-			record := before[d.ID]
-			if record.SearchDocument != d {
-				r.Skipped = true
-				continue
-			}
-			if !record.Subscribed {
-				continue
-			}
-			if addr, err := source.Resolve(d.URL); err != nil || addr.ArticleID() != d.ID || addr.URL != d.URL || addr.Adapter != d.Site {
-				r.Skipped = true
-				continue
-			}
-			if files >= 4096 {
-				r.Incomplete = true
-				break
-			}
-			files++
-			md, err := markdown(ctx, s, d)
-			if err != nil {
-				r.Skipped = true
-				continue
-			}
-			blocks, err := extract(ctx, md)
-			if err != nil {
-				r.Skipped = true
-				continue
-			}
-			h, ok := q.evidence(d, blocks)
-			if ok {
-				verified = append(verified, h)
-			}
-		}
-		if len(verified) > 0 {
-			after, err := store.SearchRecords(ctx, s.DB, ids, q.subscription)
-			if err != nil {
-				return err
-			}
-			for _, h := range verified {
-				current := after[h.ID]
-				if before[h.ID].SearchDocument != current.SearchDocument || !current.Subscribed {
-					r.Skipped = true
-					continue
-				}
-				if skip > 0 {
-					skip--
-					continue
-				}
-				if len(r.Hits) == r.Size {
-					r.More = r.Page < 1000
-					r.Incomplete = !r.More
-					return nil
-				}
-				h.Origins = current.Origins
-				r.Hits = append(r.Hits, h)
-			}
-		}
-		if r.Incomplete || len(docs) < limit {
-			return nil
-		}
-	}
 }
 
 type span struct{ start, end int }

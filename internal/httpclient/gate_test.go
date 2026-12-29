@@ -104,16 +104,16 @@ func testGetGate(t *testing.T) {
 		resp.Header.Set("Retry-After", "10")
 		return resp, nil
 	})
+	for _, kind := range []string{"html", "img", "feed", "blog"} {
+		r := testRequest(kind, nil)
+		if kind == "blog" {
+			r.Groups = []string{"habr.com"}
+		}
+		if out, err := c.Get(ctx, r); !errors.Is(err, store.ErrInvalid) || out.Sent || calls != 0 {
+			t.Fatal("нет допуска", kind, out, err)
+		}
+	}
 	r := testRequest("html", g)
-	r.Authorize = store.FeedLease{}.Authorize
-	if out, err := c.Get(ctx, r); !errors.Is(err, store.ErrInvalid) || out.Sent {
-		t.Fatal("Gate вместе с Authorize", out, err)
-	}
-	r.Authorize, r.Gate = nil, nil
-	if out, err := c.Get(ctx, r); !errors.Is(err, store.ErrInvalid) || out.Sent {
-		t.Fatal("нет допуска", out, err)
-	}
-	r.Gate = g
 	r.URL = "https://habr.com/ru/articles/2/"
 	if out, err := c.Get(ctx, r); !errors.Is(err, ErrUnsafe) || out.Sent {
 		t.Fatal("чужая статья", out, err)

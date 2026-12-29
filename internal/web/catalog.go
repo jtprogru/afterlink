@@ -3,7 +3,6 @@ package web
 import (
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jtprogru/afterlink/internal/catalog"
 	"github.com/jtprogru/afterlink/internal/source"
@@ -51,22 +50,7 @@ func (s *Server) addArticle(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, "/articles/"+string(saved[0].ID), flash)
 }
 
-type libraryHeader struct {
-	Heartbeat *int64
-	Online    bool
-}
-
-func newLibraryHeader(l store.Library, now time.Time) libraryHeader {
-	var h libraryHeader
-	if l.Heartbeat.Valid {
-		h.Heartbeat = &l.Heartbeat.Int64
-		h.Online = *h.Heartbeat > now.Add(-30*time.Second).UnixMilli()
-	}
-	return h
-}
-
 type dashboardData struct {
-	libraryHeader
 	catalog.Library
 	Input         string
 	Invalid       bool
@@ -93,11 +77,11 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, status 
 		s.fail(w, r, err)
 		return
 	}
-	l := catalog.New(snapshot.Articles, catalog.Query{}, s.store == nil)
+	l := catalog.New(snapshot.Articles, catalog.Query{})
 	q := r.URL.Query()
 	now := s.now()
 	old := l.Older(now, source.ArticleID(q.Get("older")))
-	d := dashboardData{libraryHeader: newLibraryHeader(snapshot, now), Input: input, Invalid: status == 422,
+	d := dashboardData{Input: input, Invalid: status == 422,
 		Library: l, Peak: make(map[string]int), Recent: l.Articles[:min(3, len(l.Articles))], Older: old[:min(3, len(old))],
 		Suggestion: l.Suggest(source.ArticleID(q.Get("suggestion")), source.ArticleID(q.Get("another"))), CanChange: len(l.Candidates) > 1}
 	if len(old) > 3 {
@@ -127,7 +111,7 @@ func (s *Server) collection(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	items := c.Pick(catalog.New(snapshot.Articles, catalog.Query{}, s.store == nil).Candidates)
+	items := c.Pick(catalog.New(snapshot.Articles, catalog.Query{}).Candidates)
 	// A theme change or a return from a card must replay this draw, not the original seed.
 	if len(items) > 0 {
 		ids := make([]string, len(items))

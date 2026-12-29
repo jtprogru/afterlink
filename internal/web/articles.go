@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jtprogru/afterlink/internal/archive"
 	"github.com/jtprogru/afterlink/internal/source"
 	"github.com/jtprogru/afterlink/internal/store"
 )
@@ -103,14 +102,6 @@ func (s *Server) articleSeq(v url.Values) ([]int64, bool) {
 	return []int64{seq}, ok
 }
 
-func (s *Server) enqueueCard(r *http.Request, id source.ArticleID, mode string, failed, expected int64, upload *store.Artifact) (int64, error) {
-	enqueue := s.store.EnqueueCard
-	if isUI(r) {
-		enqueue = s.store.EnqueueCheckedCard
-	}
-	return enqueue(r.Context(), id, mode, failed, expected, upload, s.now().UnixMilli())
-}
-
 func (s *Server) articleJob(w http.ResponseWriter, r *http.Request) {
 	id, err := source.ParseArticleID(r.PathValue("id"))
 	if err != nil {
@@ -148,12 +139,9 @@ func (s *Server) articleJob(w http.ResponseWriter, r *http.Request) {
 	obs := observation(r)
 	obs.Mode = mode
 	var jobID int64
-	switch {
-	case s.actions == nil:
-		jobID, err = s.enqueueCard(r, id, mode, failed, expected, nil)
-	case mode == "rebuild":
+	if mode == "rebuild" {
 		jobID, err = s.actions.QueueRebuild(r.Context(), id, expected, seq...)
-	default:
+	} else {
 		jobID, err = s.actions.QueueArticle(r.Context(), id, mode, failed, expected, seq...)
 	}
 	if err != nil {
@@ -218,18 +206,14 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 	obs := observation(r)
 	obs.Mode = "browser"
 	ctx := r.Context()
-	addr, current, busy, err := s.reader.ArticleTarget(ctx, id)
+	addr, current, _, err := s.reader.ArticleTarget(ctx, id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if (isUI(r) || expected != 0 || s.actions != nil) && current != expected {
+	if current != expected {
 		obs.Reason = "snapshot_changed"
 		s.problem(w, r, 409, "Редакция изменилась, откройте карточку заново.")
-		return
-	}
-	if busy && s.actions == nil {
-		s.problem(w, r, 409, "Дождитесь окончания обработки статьи.")
 		return
 	}
 	// The shared POST parser already checked the multipart envelope and file size.
@@ -249,32 +233,18 @@ func (s *Server) browserHTML(w http.ResponseWriter, r *http.Request) {
 		s.browserHTMLFailure(w, r, raw, err)
 		return
 	}
-	if s.actions != nil {
-		version, err := s.actions.SaveBrowserHTML(ctx, id, expected, raw, seq...)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		obs.SnapshotID, obs.Outcome = version, "published"
-		s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), version), back(r)), "HTML и Markdown сохранены")
-		return
-	}
-	var jobID int64
-	h, err := archive.Put(ctx, s.store.Dir, id, "html", "manual", raw)
-	if err == nil {
-		jobID, err = s.enqueueCard(r, id, "browser", 0, expected, &h)
-	}
+	version, err := s.actions.SaveBrowserHTML(ctx, id, expected, raw, seq...)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	obs.JobID, obs.Outcome = jobID, "queued"
-	s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), expected), back(r)), "HTML передан на обработку")
+	obs.SnapshotID, obs.Outcome = version, "published"
+	s.redirect(w, r, withReturn(withSnapshot("/articles/"+string(id), version), back(r)), "HTML и Markdown сохранены")
 }
 
 type articlePage struct {
 	store.ArticleCard
-	BadHTML, BadMD, Changed, WorkerRecent, SourceOnly, CanDelete               bool
+	BadHTML, BadMD, Changed, SourceOnly, CanDelete                             bool
 	State, StateLabel, StatusLabel, Stage, RetryStageLabel, BackLabel, ReadURL string
 	Operation, ModifiedAt, FilePrefix                                          string
 	Expected, ExpectedSeq                                                      int64
@@ -325,29 +295,25 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var p articlePage
-	for {
-		c, err := s.reader.Card(ctx, id)
-		if err != nil {
-			s.fail(w, r, err)
+	c, err := s.reader.Card(ctx, id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	p := articlePage{ArticleCard: c}
+	if expected != 0 && expected != c.Current.ID {
+		for _, v := range c.History {
+			if v.ID == expected {
+				p.Changed = true
+				break
+			}
+		}
+		if !p.Changed {
+			s.fail(w, r, store.ErrNotFound)
 			return
 		}
-		p = articlePage{ArticleCard: c}
-		if expected != 0 && expected != c.Current.ID {
-			for _, v := range c.History {
-				if v.ID == expected {
-					p.Changed = true
-					break
-				}
-			}
-			if !p.Changed {
-				s.fail(w, r, store.ErrNotFound)
-				return
-			}
-		}
-		if c.Current.ID == 0 {
-			break
-		}
+	}
+	if c.Current.ID != 0 {
 		_, err = s.reader.ReadArtifact(ctx, c.Current.HTML)
 		if err != nil && !damaged(err) {
 			s.fail(w, r, err)
@@ -362,17 +328,8 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 			}
 			p.BadMD = err != nil
 		}
-		if c.Status == "check" || !p.BadHTML && !p.BadMD {
-			break
-		}
-		if s.store == nil || isUI(r) {
+		if p.BadHTML || p.BadMD {
 			p.Status = "check"
-			break
-		}
-		// Reload the projection after marking damage or losing a race to publication.
-		if err = s.store.MarkCorrupt(ctx, id, c.Current.ID); err != nil && !errors.Is(err, store.ErrConflict) {
-			s.fail(w, r, err)
-			return
 		}
 	}
 	if s.requiresArticleSeq() {
@@ -392,7 +349,6 @@ func (s *Server) articleCard(w http.ResponseWriter, r *http.Request) {
 		p.ModifiedAt = modified.UTC().Format("02.01.2006 15:04 UTC")
 	}
 	p.Stage, p.RetryStageLabel = articleStages[j.Stage], articleStages[p.RetryStage]
-	p.WorkerRecent = p.Heartbeat != nil && *p.Heartbeat > s.now().Add(-30*time.Second).UnixMilli()
 	p.BackLabel = s.cardBackLabel(back(r))
 	p.FilePrefix = r.URL.Path
 	if expected != 0 || searchReturn(r) || s.actions != nil && p.Current.ID != 0 {

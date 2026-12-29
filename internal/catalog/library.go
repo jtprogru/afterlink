@@ -110,9 +110,9 @@ func count(counts map[string]int, a *Article) {
 }
 
 // New отделяет недоступные оригиналы до подсчёта групп и выбора рекомендаций.
-func New(rows []store.LibraryRow, q Query, separateUnavailable bool) Library {
+func New(rows []store.LibraryRow, q Query) Library {
 	missing := q.Values.Has("missing")
-	unavailable := separateUnavailable && q.Values.Has("unavailable")
+	unavailable := q.Values.Has("unavailable")
 	l := Library{Articles: make([]*Article, 0, len(rows)), Counts: make(map[string]int), sites: make(map[string]bool)}
 	for i := range rows {
 		r := &rows[i]
@@ -138,7 +138,7 @@ func New(rows []store.LibraryRow, q Query, separateUnavailable bool) Library {
 			a.Date = stamp.Format(time.DateOnly)
 		}
 		l.Articles = append(l.Articles, a)
-		if a.Readable && a.MDID != 0 && a.Status == "saved" && (!separateUnavailable || !a.Unavailable) {
+		if a.Readable && a.MDID != 0 && a.Status == "saved" && !a.Unavailable {
 			l.Candidates = append(l.Candidates, a)
 		}
 		count(l.Counts, a)

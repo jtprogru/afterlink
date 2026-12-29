@@ -30,7 +30,6 @@ type catalogField struct {
 
 type catalogPage struct {
 	catalog.Result
-	libraryHeader
 	CatalogTotal    int
 	Missing         int
 	Labels, States  map[string]string
@@ -51,20 +50,15 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	postgres := s.store == nil
-	if !postgres && q.Values.Has("missing") {
-		s.fail(w, r, store.ErrInvalid)
-		return
-	}
 	snapshot, err := s.reader.Library(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	l := catalog.New(snapshot.Articles, q, postgres)
+	l := catalog.New(snapshot.Articles, q)
 	requested := q.Page
 	// После удаления последней строки SPA возвращается на ближайшую страницу.
-	// Для старой ссылки без фильтров автономный интерфейс сохраняет 404.
+	// Для старой ссылки без фильтров встроенный интерфейс сохраняет 404.
 	if isUI(r) && !q.Filtered {
 		q.Page = min(q.Page, max(1, (len(l.Articles)+q.Size-1)/q.Size))
 	}
@@ -78,14 +72,14 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	}
 	r.URL.RawQuery = q.Values.Encode()
 	q.Values.Del("page")
-	p := catalogPage{Result: result, RequiresSeq: s.requiresArticleSeq(), libraryHeader: newLibraryHeader(snapshot, s.now()), CatalogTotal: len(l.Articles), Missing: l.Missing,
+	p := catalogPage{Result: result, RequiresSeq: s.requiresArticleSeq(), CatalogTotal: len(l.Articles), Missing: l.Missing,
 		Labels: catalogLabels, States: catalogStates, Statuses: catalog.Statuses, Flags: catalog.Flags, Sizes: catalog.Sizes}
 	p.filters(l, snapshot.Subscriptions, !s.readOnly() || len(snapshot.Subscriptions) > 0)
 	p.navigation()
 	title := "Каталог"
 	if q.Values.Has("missing") {
 		title = catalogLabels["missing"]
-	} else if postgres && q.Values.Has("unavailable") {
+	} else if q.Values.Has("unavailable") {
 		title = "Все недоступные оригиналы"
 	}
 	s.render(w, r, 200, "catalog", title, &p)

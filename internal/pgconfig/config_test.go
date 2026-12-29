@@ -35,7 +35,7 @@ func TestConfigInstallations(t *testing.T) {
 				write, allowed bool
 			}{
 				{"afterlink", true, true}, {"afterlink", false, true},
-				{"afterlink_auditor", false, true}, {"afterlink_auditor", true, false},
+				{"afterlink_auditor", false, false}, {"afterlink_auditor", true, false},
 				{"afterlink_reader", false, pair.name == "slice"}, {"afterlink_reader", true, false},
 				{"other", false, false},
 			} {

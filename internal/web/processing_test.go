@@ -45,6 +45,30 @@ func TestWorkerHint(t *testing.T) {
 	}
 }
 
+func TestLivePageHints(t *testing.T) {
+	s, db := processingServer(t)
+	s.direct, s.installed = nil, false // Как в NewLiveScenario.
+	addr := catalogAddress(t, 42)
+	db.card = store.ArticleCard{ID: addr.ArticleID(), Address: addr, Seq: 1, Busy: true}
+	for path, want := range map[string]string{
+		"/":                               `id="label-total">В каталоге</span>`,
+		"/catalog":                        `id="missing-link"`,
+		"/articles/" + string(db.card.ID): "без обработчика",
+		"/processing":                     "<code>afterlink schedule-once</code>",
+		"/search":                         "Проиндексировано документов: 0",
+	} {
+		body := coreResponse(t, s, coreRequest("GET", path, nil), 200).Body.String()
+		if !strings.Contains(body, want) || strings.Contains(body, "/static/live.js") != (path != "/search") {
+			t.Errorf("%s: проверьте автообновление и подсказку %q", path, want)
+		}
+		for _, hidden := range []string{"--data-dir", "Последний сигнал", "Нет сигнала", "make docker-"} {
+			if strings.Contains(body, hidden) {
+				t.Errorf("%s: показано %q", path, hidden)
+			}
+		}
+	}
+}
+
 func TestProcessingSignedBatch(t *testing.T) {
 	s, db := processingServer(t)
 	cookie, csrf, _ := coreSession(t, s)
@@ -122,7 +146,7 @@ func TestProcessingActivityETagAndRetry(t *testing.T) {
 	job := &db.page.History[0].Jobs[0]
 	job.State, job.NextAt, job.Error = "retry_wait", 160000, "HTTP 503"
 	db.page.Counts = map[string]int{"retry_wait": 1}
-	db.page.NextRetry, db.page.Heartbeat = &job.NextAt, new(int64(70000))
+	db.page.NextRetry = &job.NextAt
 	db.page.Limits = []store.ProcessingLimit{
 		{Key: "x.example", Reason: "spacing", Until: 104000, Remaining: 1},
 		{Key: "y.example", Reason: "rate_limit", Until: 143000, Remaining: 40},

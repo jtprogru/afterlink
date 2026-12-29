@@ -12,37 +12,16 @@ import (
 )
 
 // PublishExport создаёт новый файл, не заменяя даже висячую ссылку.
-func (s *Store) PublishExport(ctx context.Context, path string, write func(io.Writer) error) error {
-	return publishExport(ctx, path, write, &s.binding)
-}
-
-// PublishExport публикует выгрузку из хранилища без локального корня библиотеки.
-func PublishExport(ctx context.Context, path string, write func(io.Writer) error) error {
-	return publishExport(ctx, path, write, nil)
-}
-
-func publishExport(ctx context.Context, path string, write func(io.Writer) error, exclude *rootBinding) (err error) {
+func PublishExport(ctx context.Context, path string, write func(io.Writer) error) (err error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
 		return ErrInvalid
 	}
-	dir, err := openRoot(filepath.Dir(path), false)
+	dir, err := openExportDir(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
 	fd := int(dir.Fd())
-	// На томе без учёта регистра сравнения строк путей недостаточно.
-	ancestor := "."
-	for p := dir.Name(); exclude != nil && p != "/"; p = filepath.Dir(p) {
-		var st unix.Stat_t
-		if err := unix.Fstatat(fd, ancestor, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return err
-		}
-		if int64(st.Dev) == exclude.dev && st.Ino == exclude.rootIno {
-			return ErrInvalid
-		}
-		ancestor += "/.."
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

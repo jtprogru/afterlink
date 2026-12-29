@@ -37,7 +37,6 @@ type Server struct {
 	actions       cardActions
 	deleter       articleDeleter
 	workerEnabled bool
-	store         *store.Store
 	client        *httpclient.Client
 	now           func() time.Time
 	host          string
@@ -46,22 +45,6 @@ type Server struct {
 	protection    *http.CrossOriginProtection
 	mux           *http.ServeMux
 	pages         map[string]*template.Template
-}
-
-func New(db *store.Store, client *httpclient.Client, host string) (http.Handler, error) {
-	if db == nil {
-		return nil, store.ErrInvalid
-	}
-	s, err := newServer(localReader{db}, host)
-	if err != nil {
-		return nil, err
-	}
-	s.store, s.intake, s.processing, s.client = db, db, db, client
-	s.sections = db
-	if client != nil && client.Now != nil {
-		s.now = client.Now
-	}
-	return s.routes()
 }
 
 // NewReadOnly serves the inspection subset. Theme changes only set a browser cookie.

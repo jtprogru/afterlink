@@ -1,4 +1,4 @@
-//go:build smoke && (!sqlitesmoke || pgapp)
+//go:build smoke
 
 package smoke
 
@@ -35,11 +35,12 @@ func TestAfterlinkBinary(t *testing.T) {
 	s.scenario = "binary"
 	contains(t, s.cli(0, "--version"), "afterlink ")
 	help := s.cli(0, "--help")
-	contains(t, help, "serve", "worker", "--version")
+	contains(t, help, "serve", "worker", "--version", "PostgreSQL", "RustFS")
 	if strings.Contains(help, "import") {
 		t.Fatal("устаревшая команда в справке")
 	}
 	contains(t, s.cli(2, "import"), "неизвестная команда")
+	contains(t, s.cli(2, "status", "--data-dir=/old"), "--data-dir", "PostgreSQL")
 	contains(t, s.cli(2, "serve", "--unknown"), "неверные параметры")
 
 	s.scenario = "intake"
@@ -140,7 +141,7 @@ func runWorker(t *testing.T, closed bool) {
 		defer func() { check(t, w.Close()) }()
 		cmd.Stdout = w
 	}
-	// В pgapp нет heartbeat SQLite. Ждём двух реальных обращений RunQueue.
+	// Ждём двух реальных обращений RunQueue.
 	reader, writer, err := os.Pipe()
 	check(t, err)
 	defer func() { check(t, reader.Close()) }()

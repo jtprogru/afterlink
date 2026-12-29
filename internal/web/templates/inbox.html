@@ -39,7 +39,7 @@
     <label class="field" for="sort"><span class="sr">Порядок</span><select id="sort" name="sort">
       <option value="seen" {{if eq .Filter.Sort "seen"}}selected{{end}}>Сначала новые находки</option>
       <option value="published" {{if eq .Filter.Sort "published"}}selected{{end}}>По дате публикации</option>
-      <option value="source" {{if eq .Filter.Sort "source"}}selected{{end}}>{{if $.Postgres}}По ленте{{else}}По источнику{{end}}</option>
+      <option value="source" {{if eq .Filter.Sort "source"}}selected{{end}}>По ленте</option>
     </select></label>
   </form>
   {{template "views"}}
@@ -83,9 +83,7 @@
       <span>{{if .PublishedAt}}Опубликовано: <time datetime="{{.PublishedAt}}">{{.PublishedAt}}</time>{{else}}Дата публикации неизвестна{{end}}</span>
       {{if and $.Data.Reactions .Reaction}}<span>Отметка: {{if eq .Reaction "like"}}Нравится{{else}}Не нравится{{end}}</span>{{end}}
     </div>
-    {{if $.Postgres}}
-      {{if .Feeds}}{{template "feedOrigins" .Feeds}}{{else if .OriginRemoved}}<div class="hint">Удалённая подписка</div>{{end}}
-    {{else}}<p class="hint">Откуда: {{.Origins}}</p>{{end}}
+    {{if .Feeds}}{{template "feedOrigins" .Feeds}}{{else if .OriginRemoved}}<div class="hint">Удалённая подписка</div>{{end}}
     <div id="effect-{{.ID}}" class="hint">{{with .Site}}<span>{{.}}</span>{{end}}{{if and .Site .Hint}} · {{end}}{{.Hint}}</div>
   </div>
   {{if .ArticleID}}<span class="badge green">В библиотеке</span>{{else if eq .Decision "skipped"}}<span class="badge">Пропущено</span>{{else}}<span class="badge blue">Новая</span>{{end}}
@@ -129,18 +127,12 @@
         <dt>Впервые замечено:</dt><dd>{{date .FirstSeen}}</dd>
         <dt>Локальная копия</dt><dd>{{if .Local}}Есть локальная копия{{else}}Локальной копии нет{{end}}</dd>
       </dl>
-      {{if $.Postgres}}
       <details><summary>Подробности</summary>
         {{with .Feeds}}<ul>{{range .}}
           <li>{{.Name}} · №{{.ID}}: первое наблюдение: {{with .FirstSeen}}{{date .}}{{else}}неизвестно{{end}}, последнее наблюдение: {{with .LastSeen}}{{date .}}{{else}}неизвестно{{end}}. <a class="btn forward" href="/inbox?state=all&amp;subscription_id={{.ID}}">{{template "icon" "arrow-right"}}Показать находки</a></li>
         {{end}}</ul>{{end}}
         {{with .URL}}<div>{{.}}</div>{{end}}
       </details>
-      {{else}}
-      <details><summary>Откуда: {{.Origins}}</summary>
-        <div>Последнее наблюдение: {{date .LastSeen}} · {{.URL}}</div>
-      </details>
-      {{end}}
       <div class="menu">
         {{with .URL}}<a class="btn" href="{{.}}" target="_blank" rel="noopener noreferrer">{{template "icon" "arrow-up-right"}}Оригинал</a>{{end}}
         {{if and $.Data.Reactions (not $.ReadOnly)}}

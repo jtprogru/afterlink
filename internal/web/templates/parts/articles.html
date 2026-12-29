@@ -13,8 +13,7 @@
         </div>
         <p>{{if .Title}}№{{.Seq}} · {{end}}{{with .Types}}{{join . " · "}} · {{end}}{{if .MissingCopy}}Нет локальной копии{{else}}Сложность: {{complexity .Complexity}}{{end}}</p>
         {{if not $.ReadOnly}}<div class="details hint">{{if eq .Origin "inbox"}}Выбрано из входящих{{else}}Вручную{{end}}</div>{{end}}
-        {{if $.Postgres}}{{template "feedOrigins" .Subscriptions}}
-        {{else}}{{range .Subscriptions}}<p class="hint">{{.Name}} · №{{.ID}}</p>{{end}}{{end}}
+        {{template "feedOrigins" .Subscriptions}}
       </div>
       <div class="states">
         {{if .MissingCopy}}
@@ -23,7 +22,7 @@
           {{with .Active}}<span class="badge {{.}}">{{index $.Data.States .}}</span>{{end}}
           {{if or (not .Active) (ne .Status "waiting")}}<span class="badge {{.Status}}">{{index $.Data.States .Status}}</span>{{end}}
           {{if .Manual}}<span class="badge manual">Из браузера</span>{{end}}
-          {{if .HasError}}<span class="badge failed">{{if and .Unavailable (not .Manual)}}Оригинал недоступен{{else if and $.Postgres .Active}}Предыдущая ошибка{{else}}Ошибка{{end}}</span>{{end}}
+          {{if .HasError}}<span class="badge failed">{{if and .Unavailable (not .Manual)}}Оригинал недоступен{{else if .Active}}Предыдущая ошибка{{else}}Ошибка{{end}}</span>{{end}}
         {{end}}
       </div>
       <div class="actions">

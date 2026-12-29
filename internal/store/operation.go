@@ -20,7 +20,7 @@ type PageCheck struct {
 type Work struct {
 	Publication
 	ImagesOnly   bool
-	LocalOnly    bool // Пересборка или незавершённая ручная копия из SQLite.
+	LocalOnly    bool // Пересборка или незавершённая ручная копия.
 	Attempts     int
 	RedirectURL  string
 	RedirectHops int

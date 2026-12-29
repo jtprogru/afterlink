@@ -12,7 +12,6 @@ import (
 )
 
 func TestUISingleJobResult(t *testing.T) {
-	s := &Server{}
 	for _, tc := range []struct{ batch, job, label string }{
 		{"active", "queued", "В очереди"}, {"active", "running", "В работе"},
 		{"active", "retry_wait", "Ждёт повтора"}, {"done", "failed", "Ошибка"},
@@ -24,7 +23,7 @@ func TestUISingleJobResult(t *testing.T) {
 		if tc.batch == "paused" || tc.batch == "stopped" {
 			tone = tc.batch
 		}
-		if got := s.batchSummary(b); got.Result != tc.label || got.Tone != tone || got.State != tc.batch {
+		if got := batchSummary(b); got.Result != tc.label || got.Tone != tone || got.State != tc.batch || got.CanControl != (tc.batch == "paused") {
 			t.Errorf("%s/%s: %+v, нужны %q и %q", tc.batch, tc.job, got, tc.label, tone)
 		}
 	}

@@ -29,10 +29,9 @@
 
 {{define "searchResults"}}
 {{with .Data}}
-  {{if and (not $.Postgres) .Partial}}<p role="alert">Часть текстов пропущена: не удалось подтвердить актуальность или целостность. Повторите проверку: <code>afterlink search update --data-dir DIR</code>.</p>{{end}}
   {{if .Incomplete}}<p role="alert">Проверка не завершена. Уточните запрос, чтобы сократить число совпадений.</p>{{end}}
   {{if .Changed}}<p class="warning">Индекс или условия изменились. Повторите поиск с первой страницы.</p>
-  {{else if and (not .Documents) (not .Incomplete)}}<p class="empty">В индексе пока нет пригодных текстов.{{if not $.Postgres}} Сохраните локальную копию статьи и выполните <code>afterlink search update --data-dir DIR</code>.{{end}}</p>
+  {{else if and (not .Documents) (not .Incomplete)}}<p class="empty">В индексе пока нет пригодных текстов.</p>
   {{else if .Empty}}
     <section class="empty">
       {{template "icon" "text-search"}}<h2>Поиск по локальным копиям</h2>
@@ -53,8 +52,7 @@
           <div class="copy">
             <h2 id="hit-{{.ID}}"><a class="title" href="{{$card}}">{{or .Title "Без названия"}}</a></h2>
             <div class="meta">{{with .Author}}<span>{{.}}</span>{{end}}<span>{{.Site}}</span><span>Опубликовано: {{or .PublishedAt "неизвестно"}}</span><span>Версия {{.SnapshotID}}</span></div>
-            {{if $.Postgres}}{{template "feedOrigins" .Subscriptions}}
-            {{else}}{{with .Origins}}<p class="hint">Подписки: {{.}}</p>{{end}}{{end}}
+            {{template "feedOrigins" .Subscriptions}}
             {{if .BlockNo}}
               {{with .Section}}<h3>{{.}}</h3>{{end}}
               <p>{{range .Excerpt}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</p>
@@ -85,12 +83,7 @@
     <a class="btn outline" href="/catalog">{{template "icon" "library-big"}} По названию и автору</a>
   </header>
   <div class="lead">
-    {{if $.Postgres}}
-      {{if not (or .Invalid .Problem)}}<p role="status">Проиндексировано документов: {{.Documents}}.{{if .Partial}} <strong>Индекс отстаёт или часть текстов пропущена. Результаты могут быть неполными.</strong>{{if $.Installed}} Обновить индекс: <code>make docker-search-update</code>.{{end}}{{end}}</p>{{end}}
-    {{else}}
-      <p>Поиск только по текущим локальным копиям с Markdown. Ссылки из каталога и находки без текста сюда не попадают.</p>
-      {{if .Completed}}<p class="hint">Последний полный проход: {{date .Completed}} · Проверено {{.Verified}} из {{.Total}} · Сейчас в индексе: {{.Documents}}</p>{{end}}
-    {{end}}
+    {{if not (or .Invalid .Problem)}}<p role="status">Проиндексировано документов: {{.Documents}}.{{if .Partial}} <strong>Индекс отстаёт или часть текстов пропущена. Результаты могут быть неполными.</strong>{{if $.Installed}} Обновить индекс: <code>make docker-search-update</code>.{{end}}{{end}}</p>{{end}}
   </div>
   <section class="listing" aria-label="Поиск по локальным копиям">
     {{if .Invalid}}<p role="alert" tabindex="-1" autofocus>Проверьте запрос и фильтры. Укажите до 16 слов или фраз и до 512 символов. Закройте кавычки и проверьте порядок дат.</p>{{end}}
@@ -109,7 +102,7 @@
     <p class="hint" id="search-help">Все слова должны встретиться в одной статье. Для точной фразы используйте прямые кавычки: <samp>"свежесть данных"</samp>.</p>
     <p class="hint" id="search-history">Запрос и фильтры могут остаться в истории браузера.</p>
     {{if .Problem}}
-      <p class="warning">Поиск: {{.Problem}}.{{if $.Installed}} Проверьте состояние: <code>make docker-search-status</code>.{{else if not $.Postgres}} Проверьте состояние: <code>afterlink search status --data-dir DIR</code>. Для сборки: <code>afterlink search rebuild --data-dir DIR</code>.{{end}}</p>
+      <p class="warning">Поиск: {{.Problem}}.{{if $.Installed}} Проверьте состояние: <code>make docker-search-status</code>.{{end}}</p>
     {{else if not .Invalid}}{{template "searchResults" $}}{{end}}
   </section>
 {{end}}

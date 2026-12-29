@@ -97,10 +97,8 @@
     <div class="row">
       {{if .Values.Has "missing"}}
         <a class="btn outline" href="/catalog">Вернуться в каталог</a>
-      {{else if $.Postgres}}
-        <a class="btn" id="missing-link" data-live href="/catalog?missing=1">Недоступны без копии: {{.Missing}}</a>
       {{else}}
-        <a class="signal hint" href="/processing"><span id="worker" data-live data-announce {{if .Online}}class="online"{{end}} title="Последний сигнал: {{with .Heartbeat}}{{date .}}{{else}}нет данных{{end}}">{{if .Online}}Обработчик активен{{else}}Нет сигнала обработчика{{end}}</span></a>
+        <a class="btn" id="missing-link" data-live href="/catalog?missing=1">Недоступны без копии: {{.Missing}}</a>
       {{end}}
       <a class="btn outline" href="/search">{{template "icon" "text-search"}} По тексту</a>
     </div>

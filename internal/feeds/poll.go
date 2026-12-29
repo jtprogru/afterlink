@@ -30,6 +30,7 @@ func Digest(value string) string {
 type FeedStore interface {
 	DueFeeds(context.Context, int64) ([]int64, error)
 	ClaimFeed(context.Context, int64, int64, func() time.Time, time.Duration, int) (store.FeedLease, error)
+	FeedGate(store.FeedLease) httpclient.Gate
 	ReleaseFeed(context.Context, store.FeedLease) error
 	FailFeed(context.Context, store.FeedLease, func() time.Time, string, bool, int64, int) (int64, error)
 	AcceptFeed(context.Context, store.FeedLease, func() time.Time, store.FeedIssue) (store.FeedSummary, int64, error)
@@ -53,7 +54,7 @@ func (r pollRequest) prepareIssue(ctx context.Context, scopes []store.FeedScope,
 			return issue, err
 		}
 		u, err := resolveLink(r.base, item.Link)
-		if err != nil || r.Gate != nil && r.markers.rejects(r.base, u) {
+		if err != nil || r.markers.rejects(r.base, u) {
 			issue.Invalid++
 			continue
 		}
@@ -164,10 +165,6 @@ func PollDue(ctx context.Context, s FeedStore, c *httpclient.Client, out io.Writ
 	return ctx.Err()
 }
 
-type feedGateProvider interface {
-	FeedGate(store.FeedLease) httpclient.Gate
-}
-
 // PollGroups перечисляет общие ограничения издателя ленты и всех активных разделов.
 func PollGroups(host string, scopes []store.FeedScope) []string {
 	groups := []string{Group(host)}
@@ -181,35 +178,23 @@ func PollGroups(host string, scopes []store.FeedScope) []string {
 func newPollRequest(s FeedStore, f store.FeedLease) (pollRequest, error) {
 	r := pollRequest{Request: httpclient.Request{Kind: "feed", URL: f.URL, Attempt: f.Attempts + 1}, direct: f.Direct}
 	var err error
-	if provider, ok := s.(feedGateProvider); ok {
-		r.base, err = NormalizeURL(f.URL)
-		if err != nil || r.base.String() != f.URL || r.base.Host != f.Host || Digest(f.URL) != f.URLDigest {
-			return r, httpclient.ErrUnsafe
-		}
-		r.Gate = provider.FeedGate(f)
-		if r.Gate == nil {
-			return r, store.ErrInvalid
-		}
-		r.markers = markersFor(r.base)
-	} else {
-		r.base, err = httpclient.ValidateURL(f.URL)
-		if err != nil {
-			return r, err
-		}
-		r.Authorize = f.Authorize
+	r.base, err = NormalizeURL(f.URL)
+	if err != nil || r.base.String() != f.URL || r.base.Host != f.Host || Digest(f.URL) != f.URLDigest {
+		return r, httpclient.ErrUnsafe
 	}
+	r.Gate = s.FeedGate(f)
+	if r.Gate == nil {
+		return r, store.ErrInvalid
+	}
+	r.markers = markersFor(r.base)
 	r.Groups = PollGroups(r.base.Host, f.Scopes)
 	if !f.NeedsFullIssue() {
 		headers := make(http.Header)
 		headers.Set("If-None-Match", r.markers.clean(f.ETag))
 		headers.Set("If-Modified-Since", r.markers.clean(f.Modified))
-		if r.Gate != nil {
-			// При 304 можно оставить только валидаторы, реально отправленные клиентом.
-			r.Headers = make(http.Header)
-			httpclient.CopyValidators(r.Headers, headers, "If-None-Match", "If-Modified-Since")
-		} else {
-			r.Headers = headers
-		}
+		// При 304 можно оставить только валидаторы, реально отправленные клиентом.
+		r.Headers = make(http.Header)
+		httpclient.CopyValidators(r.Headers, headers, "If-None-Match", "If-Modified-Since")
 	}
 	return r, nil
 }
@@ -231,7 +216,7 @@ func PollSection(ctx context.Context, s FeedStore, c *httpclient.Client, id, rev
 
 // ImportCurrent запрашивает полный текущий выпуск прямой подписки, даже если его ETag не изменился.
 func ImportCurrent(ctx context.Context, s FeedStore, c *httpclient.Client, id, revision int64) (string, error) {
-	if _, ok := s.(feedGateProvider); !ok || revision <= 0 {
+	if revision <= 0 {
 		return "", store.ErrInvalid
 	}
 	result, err := pollOne(ctx, s, c, id, revision, "import", "direct")
@@ -381,7 +366,7 @@ func pollOne(ctx context.Context, s FeedStore, c *httpclient.Client, id, revisio
 	}
 	// Поиск ленты на странице блога мог только что занять интервал этого хоста.
 	// До первого GET допускаем одно короткое ожидание с повторной проверкой допуска.
-	if err == nil && !resp.Sent && resp.Until > 0 && revision > 0 && req.Gate != nil && (f.NeedsFullIssue() || current) {
+	if err == nil && !resp.Sent && resp.Until > 0 && revision > 0 && (f.NeedsFullIssue() || current) {
 		if wait := time.UnixMilli(resp.Until).Sub(clock()); wait <= 6*time.Second {
 			select {
 			case <-ctx.Done():

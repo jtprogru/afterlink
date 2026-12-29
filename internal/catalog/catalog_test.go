@@ -41,7 +41,7 @@ func TestCatalogQuery(t *testing.T) {
 }
 
 func TestCatalogSite(t *testing.T) {
-	empty := New(nil, Query{}, false)
+	empty := New(nil, Query{})
 	if _, err := empty.Select(parse(t, "site=other.test")); err != store.ErrInvalid {
 		t.Fatalf("сайт не из библиотеки: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestCatalogSite(t *testing.T) {
 	}
 	rows := []store.LibraryRow{{Adapter: "other.test", MissingCopy: true}}
 	q := parse(t, "site=other.test")
-	if p, err := New(rows, q, true).Select(q); err != nil || p.Total != 0 {
+	if p, err := New(rows, q).Select(q); err != nil || p.Total != 0 {
 		t.Fatal("сайт скрыт фильтром, но есть в библиотеке", p, err)
 	}
 }
@@ -81,7 +81,7 @@ func TestCatalogLibrary(t *testing.T) {
 		{Seq: 2, Adapter: "medium.com", Status: "check", HTMLID: 4, MDID: 5, HasError: true, Metadata: source.Metadata{Title: "100%_Straße", Author: "Борис", Labels: []string{"Код"}, PublishedAt: "bad"}},
 		{Seq: 1, Adapter: "habr.com", Status: "waiting", Metadata: source.Metadata{Title: " ", Hubs: []string{"Код"}, PublishedAt: "2019-12-31T23:00:00Z"}},
 	}
-	l := New(rows, Query{}, false)
+	l := New(rows, Query{})
 	if g := l.GroupBy("topic"); len(g) != 2 || g[0].Name != "КОД" || g[0].Total != 2 || g[0].Readable != 1 || g[1].Name != "C*" {
 		t.Fatalf("topics: %+v", g)
 	}
@@ -135,11 +135,11 @@ func TestCatalogMissingCopy(t *testing.T) {
 		}
 		return result
 	}
-	l := New(rows, Query{}, true)
+	l := New(rows, Query{})
 	if ids(l.Articles) != "ACDEF" || l.Missing != 1 || l.Unavailable != 3 || l.Counts["attention"] != 2 || l.Counts["readable"] != 3 || len(l.GroupBy("author")) != 0 || len(l.Older(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), "")) != 0 {
 		t.Fatalf("рабочая выборка: %+v", l)
 	}
-	if ids(l.Candidates) != "F" || l.Suggest("D", "").ID != "F" || ids(New(rows, Query{}, false).Candidates) != "DEF" {
+	if ids(l.Candidates) != "F" || l.Suggest("D", "").ID != "F" {
 		t.Fatal("некорректная подборка")
 	}
 	for raw, want := range map[string]string{
@@ -148,7 +148,7 @@ func TestCatalogMissingCopy(t *testing.T) {
 		"unavailable=1": "BDE", "unavailable=1&status=errors": "BE", "unavailable=1&readable=1": "DE", "missing=1&unavailable=1": "B",
 	} {
 		q := parse(t, raw)
-		p, err := New(rows, q, true).Select(q)
+		p, err := New(rows, q).Select(q)
 		if err != nil || ids(p.Items) != want || p.Page != 1 {
 			t.Errorf("%s: %s на странице %d, ожидали %s на первой: %v", raw, ids(p.Items), p.Page, want, err)
 		}
@@ -161,11 +161,11 @@ func TestCatalogOldCalendar(t *testing.T) {
 		rows = append(rows, store.LibraryRow{Seq: int64(i + 1), Status: "waiting", Metadata: source.Metadata{PublishedAt: stamp}})
 	}
 	now := time.Date(2024, 3, 1, 1, 0, 0, 0, time.FixedZone("test", 3*3600))
-	old := New(rows, Query{}, false).Older(now, "")
+	old := New(rows, Query{}).Older(now, "")
 	if len(old) != 2 || old[0].Seq != 1 || old[1].Seq != 5 {
 		t.Fatalf("older: %+v", old)
 	}
-	if len(New(rows, Query{}, false).Older(now.Add(-24*time.Hour), "")) != 0 {
+	if len(New(rows, Query{}).Older(now.Add(-24*time.Hour), "")) != 0 {
 		t.Fatal("included exact fifth anniversary")
 	}
 }
@@ -180,7 +180,7 @@ func TestCatalogCollection(t *testing.T) {
 	}
 	rows := []store.LibraryRow{{Status: "html", HTMLID: 1}, {Status: "saved", HTMLID: 1}, {Status: "saved", MDID: 2}, {Status: "check", HTMLID: 1, MDID: 2}}
 	for n := 0; n <= 6; n++ {
-		l := New(rows, Query{}, false)
+		l := New(rows, Query{})
 		d, err := ParseCollection(url.Values{"first": {a}})
 		if err != nil {
 			t.Fatal(err)
@@ -203,12 +203,12 @@ func TestCatalogCollection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	picked := fixed.Pick(New(rows, Query{}, false).Candidates)
+	picked := fixed.Pick(New(rows, Query{}).Candidates)
 	if len(picked) != 2 || string(picked[0].ID) != b {
 		t.Fatal(picked)
 	}
 	rows[5].Status = "check"
-	picked = fixed.Pick(New(rows, Query{}, false).Candidates)
+	picked = fixed.Pick(New(rows, Query{}).Candidates)
 	if len(picked) != 1 || string(picked[0].ID) != a {
 		t.Fatal("substituted an unexpected article")
 	}
