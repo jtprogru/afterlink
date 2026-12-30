@@ -1,4 +1,6 @@
+import { fileURLToPath } from 'node:url'
 import { expect } from '@playwright/test'
+import { checkTopbar } from './shared-topbar.mjs'
 
 export async function layout(browser,baseURL) {
   for(const width of [768,1280]) {
@@ -45,7 +47,17 @@ export async function layout(browser,baseURL) {
     await expect(brand).toHaveAttribute('href','/')
     await expect(brand.locator('svg')).toBeInViewport()
     await page.setViewportSize({width:320,height:400});await fits()
-    expect((await page.locator('.topbar').boundingBox()).height).toBeLessThan(80)
+    const screenshot=fileURLToPath(new URL('../../test-results/e2e/topbar.png',import.meta.url))
+    await checkTopbar(page,screenshot)
+    const search=page.locator('.global input')
+    await page.keyboard.press('Control+k');await expect(search).toBeFocused()
+    await search.fill('Длинный запрос '.repeat(30));await fits()
+    await page.emulateMedia({colorScheme:'light'})
+    await checkTopbar(page,screenshot)
+    await page.evaluate(()=>{ document.documentElement.style.fontSize='200%' })
+    await fits();await expect(search).toBeFocused()
+    await page.evaluate(()=>{ document.documentElement.style.fontSize='' })
+    await page.emulateMedia({colorScheme:'dark'})
     await brand.tap();await expect(page.locator('#recent')).toBeVisible()
     await expect(page.locator('aside')).toBeHidden()
     await page.setViewportSize({width,height:640})

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, fits, open, test } from './fixtures';
+import { checkTopbar } from './shared-topbar.mjs';
 
 const item = '/articles/' + createHash('sha256').update('habr.com:1').digest('hex');
 
@@ -17,6 +18,32 @@ test.describe('Обзор', () => {
     await expect(page.locator('#authors, #dashboard-groups, #dashboard a[href*="author"]')).toHaveCount(0);
     await expect(page.getByText('Другие группировки')).toHaveCount(0);
     await fits(page);
+  });
+});
+
+test.describe('Узкая шапка', () => {
+  test.use({ library: 'corpus', hasTouch: true, viewport: { width: 320, height: 400 } });
+  test('Свёрнутое меню с JS или открытая форма в потоке без JS', async ({ page, javaScriptEnabled }) => {
+    await open(page, '/catalog');
+    if (javaScriptEnabled) {
+      await page.locator('[aria-controls="sidebar"]').tap();
+      await expect(page.locator('aside')).toBeHidden();
+      await expect(page.locator('#add')).not.toHaveAttribute('open');
+    } else {
+      await expect(page.locator('aside')).toBeVisible();
+      await page.locator('#add summary').press('Enter');
+      await expect(page.locator('#url')).toBeVisible();
+    }
+    await page.locator('.global input').fill('Длинный запрос '.repeat(30));
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      if (javaScriptEnabled) await checkTopbar(page);
+      else {
+        const bottom = await page.locator('#add form').evaluate(el => el.getBoundingClientRect().bottom);
+        expect(bottom).toBeLessThanOrEqual(await page.locator('main').evaluate(el => el.getBoundingClientRect().top));
+      }
+      await fits(page);
+    }
   });
 });
 

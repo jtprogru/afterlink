@@ -526,6 +526,20 @@ mark {
         gap: 4px;
         min-height: 60px;
     }
+    .collapsed .topbar .wrap {
+        /* Четыре цели по 44 px, поиск 100 px, четыре промежутка и 4 px запаса. */
+        min-width: min(292px, 100% - 4px);
+        column-gap: 3px;
+    }
+    .collapsed .topbar .wrap :is(.brand, .btn):focus-visible {
+        outline-offset: -1px;
+    }
+    @media (pointer: coarse) {
+        .collapsed .topbar summary.primary {
+            min-width: 44px;
+            min-height: 44px;
+        }
+    }
     .global {
         flex: 1;
         padding: 0 8px;
