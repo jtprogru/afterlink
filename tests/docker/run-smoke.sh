@@ -59,12 +59,23 @@ id=$(sql 'SELECT instance_id FROM public.library_meta WHERE ready')
 api=$(containers -q --filter label=com.docker.compose.service=afterlink)
 reply=$(docker exec "$api" wget -qO- --header='Content-Type: text/uri-list' --post-data='https://habr.com/ru/articles/42/' "$url/api/v1/articles")
 [[ $reply == *'"added":1'* ]]
-stop() { COMPOSE_FILE=compose.yaml COMPOSE_PROJECT_NAME="$project" AFTERLINK_CONFIG_DIR="$AFTERLINK_RUN_SMOKE/stand-04" AFTERLINK_INSTALLATION='' make docker-stop SPLIT_UI=1; }
-stop
+project_make() { COMPOSE_FILE=compose.yaml COMPOSE_PROJECT_NAME="$project" AFTERLINK_CONFIG_DIR="$AFTERLINK_RUN_SMOKE/stand-04" AFTERLINK_INSTALLATION='' make "$@"; }
+report=$(project_make docker-status SPLIT_UI=0 AFTERLINK_PORT=18000)
+printf '%s\n' "$report"
+grep -Fxq "Afterlink: $url/" <<<"$report"
+grep -Fxq "API: http://127.0.0.1:$AFTERLINK_API_PORT/" <<<"$report"
+for service in afterlink pg s3 ui worker; do grep -Eq "[[:space:]]${service}[[:space:]]" <<<"$report"; done
+[[ $report == *'(healthy)'* && $report == *"127.0.0.1:$SMOKE_PG_PORT"* ]]
+[[ $report == *'Библиотека и очередь:'$'\n  • Статей: 1,'* && $report != *'articles='* ]]
+grep -Fxq '    В очереди: 0, в работе: 0, ждут повтора: 0' <<<"$report"
+project_make docker-stop SPLIT_UI=1
+if project_make docker-status >"$work/stopped" 2>&1 || ! grep -q 'Exited' "$work/stopped"; then
+  echo 'Ожидались состояния остановленных контейнеров и ошибка получения сводки' >&2; exit 1
+fi
 start
 [[ $(sql 'SELECT instance_id FROM public.library_meta WHERE ready') == "$id" && $(sql 'SELECT count(*) FROM public.articles') == 1 ]]
 if grep -q 'afterlink init' "$work/log"; then echo 'Повторный init' >&2; exit 1; fi
-stop
+project_make docker-stop SPLIT_UI=1
 remove_clients_and_storage
 owned volume "$project-v12-s3"
 docker volume rm "$project-v12-s3" >/dev/null

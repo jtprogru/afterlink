@@ -53,7 +53,8 @@ http=(curl -qsS --noproxy '*' --max-time 5)
 [[ $("${http[@]}" -o /dev/null -w '%{http_code}' -H 'Host: bad.invalid' -H "X-Forwarded-Host: 127.0.0.1:$AFTERLINK_PORT" "$url/healthz") == 400 ]]
 reply=$("${app[@]}" wget -qO- --header='Content-Type: text/uri-list' --post-data='https://habr.com/ru/articles/42/' "$url/api/v1/articles")
 [[ $reply == *'"added":1'* ]]
-[[ $(make -s --no-print-directory docker-status) == *' jobs=0 '* ]] || exit 1
+report=$(make -s --no-print-directory docker-status)
+grep -Fxq '  • Заданий: 0, попыток: 0' <<<"$report"
 card="$url/articles/a23f9f9bad78e2ac1d59ee8a98e38c532b4811b7a6df73296e6944621bb22a52"
 page=$("${app[@]}" wget -S -O- "$url/api/ui/v1/bootstrap" 2>&1)
 [[ $page =~ afterlink_session=[0-9a-f]{64} ]]
@@ -166,6 +167,10 @@ check_browser
 # Откат приложения без восстановления данных, затем возврат к раздельной поставке.
 make SPLIT_UI=0 AFTERLINK_LOG_FORMAT=text AFTERLINK_LOG_LEVEL=info docker-app-up docker-pages
 [[ -z $(docker compose ps -q ui) ]]
+report=$(make -s --no-print-directory docker-status AFTERLINK_PORT=18000)
+grep -Fxq "Afterlink: $url/" <<<"$report"
+grep -Fxq '  • Подписок: 3, активных: 0, на паузе: 1, в архиве: 0' <<<"$report"
+grep -Fxq '    Ждут первой проверки: 2, опрос заблокирован: 1' <<<"$report"
 [[ $("${app[@]}" wget -qO- "$card") == *'id="delete-article"'* ]]
 [[ $("${app[@]}" wget -qO- "$card/read") == *'свежесть данных'* ]]
 "${logs[@]}" SPLIT_UI=0 | node tests/docker/backend-logs.mjs postgres text "$snapshot"

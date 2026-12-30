@@ -93,7 +93,7 @@ make ui-demo
 ```sh
 make docker-check          # Проверить запущенный сервер без перезапуска
 make docker-worker-check   # Проверить образ, настройки и сеансы обработчика
-make docker-status         # Статьи, подписки и очередь
+make docker-status         # Контейнеры, адрес интерфейса, статьи, подписки и очередь
 make docker-search-status  # Покрытие поиска
 make docker-backend-logs SINCE=15m TAIL=300  # Журналы сервера и обработчика
 make docker-worker-stop    # Остановить только обработчик

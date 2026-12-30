@@ -256,8 +256,10 @@ docker-run-smoke: ## Проверить первый и повторный make 
 docker-smoke: docker-pg-smoke docker-run-smoke ## Проверить Compose и make run на одноразовых PostgreSQL и RustFS
 
 .PHONY: docker-status docker-work-once docker-schedule-once docker-feeds-poll docker-verify
-docker-status: ## Показать состояние библиотеки и очереди в запущенном контейнере
-	$(APP_CLI) status
+docker-status: ## Показать контейнеры Compose, адрес интерфейса, библиотеку и очередь
+	@$(COMPOSE) --profile '*' ps -a --format 'table {{.Name}}\t{{.Service}}\t{{.Status}}\t{{.Ports}}' pg s3 afterlink ui worker
+	@bash ops/docker-check.sh $@
+	@report=$$($(APP_CLI) status) && printf '%s\n' "$$report" | awk -f ops/docker-status.awk
 
 docker-work-once: ## Выполнить одно доступное задание (возможны запросы к сайтам)
 	$(APP_CLI) work-once

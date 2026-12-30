@@ -11,16 +11,26 @@ health() {
   [[ $result == '{"status":"ok"} 200 application/json'* ]] || fail "Неожиданный ответ $3 /healthz"
 }
 
-healthy afterlink || fail 'Afterlink не готов. См. make docker-logs'
+if [[ $1 != docker-status ]]; then
+  healthy afterlink || fail 'Afterlink не готов. См. make docker-logs'
+fi
 id=$("${compose[@]}" ps -q afterlink)
+[[ -n $id ]] || fail 'Afterlink не запущен. Сводка библиотеки недоступна.'
 args=$(docker inspect --format '{{join .Args " "}}' "$id")
 port=${args##*--port }
 [[ $port =~ ^[0-9]+$ ]] || fail 'Не удалось определить порт Afterlink'
 public=$(docker exec "$id" sh -c 'echo "${AFTERLINK_UI_PORT:-}"')
-url="http://127.0.0.1:${public:-$port}"
-services=(afterlink)
 if [[ -n $public ]]; then
   [[ $public =~ ^[0-9]+$ && $public != "$port" ]] || fail 'Порты UI и API должны различаться'
+fi
+url="http://127.0.0.1:${public:-$port}"
+if [[ $1 == docker-status ]]; then
+  echo "Afterlink: $url/"
+  if [[ -n $public ]]; then echo "API: http://127.0.0.1:$port/"; fi
+  exit 0
+fi
+services=(afterlink)
+if [[ -n $public ]]; then
   services+=(ui)
   healthy ui || fail 'UI не готов. См. make docker-logs'
   ports=$("${compose[@]}" exec -T ui sh -c 'echo "$AFTERLINK_PORT:$AFTERLINK_API_PORT"')
